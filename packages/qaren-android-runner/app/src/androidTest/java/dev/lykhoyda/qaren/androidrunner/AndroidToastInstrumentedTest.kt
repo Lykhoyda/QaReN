@@ -17,6 +17,7 @@ import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -68,6 +69,7 @@ class AndroidToastInstrumentedTest {
         instrumentation.runOnMainSync { activity.showTextToast(markedWords) }
         val shown = awaitToastState("shown", 5_000L)
         assertEquals(markedWords, shown.optString("text"))
+        assertFalse(JSONObject(snapshotOverHttp(includeToast = false)).getJSONObject("data").has("toast"))
 
         instrumentation.runOnMainSync { activity.cancelToast() }
         awaitToastState("absent", 6_000L)
@@ -133,11 +135,12 @@ class AndroidToastInstrumentedTest {
         return last
     }
 
-    private fun snapshotOverHttp(): String {
+    private fun snapshotOverHttp(includeToast: Boolean = true): String {
         val body = JSONObject()
             .put("command", "snapshot")
             .put("appBundleId", testPackage)
             .put("qaReadOnly", true)
+            .apply { if (includeToast) put("includeToast", true) }
             .toString().toByteArray(Charsets.UTF_8)
         val head = "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json; charset=UTF-8\r\n" +
             "Authorization: Bearer $CAPABILITY\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"

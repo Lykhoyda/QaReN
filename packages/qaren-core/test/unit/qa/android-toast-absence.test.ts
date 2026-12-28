@@ -135,6 +135,7 @@ function harness(toastAt: (timeMs: number, readIndex: number) => unknown) {
   let time = 0;
   let generation = 0;
   let reads = 0;
+  const requests: { includeToast?: boolean }[] = [];
   _setFetchForTest(async (url, init) => {
     if (String(url).endsWith('/health'))
       return Response.json({
@@ -144,10 +145,12 @@ function harness(toastAt: (timeMs: number, readIndex: number) => unknown) {
         commands: REQUIRED_ANDROID_COMMANDS,
         capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
       });
-    assert.equal(JSON.parse(String(init?.body)).command, 'snapshot');
+    const body = JSON.parse(String(init?.body)) as { command?: string; includeToast?: boolean };
+    assert.equal(body.command, 'snapshot');
+    requests.push({ includeToast: body.includeToast });
     generation += 1;
     reads += 1;
-    const toast = toastAt(time, reads);
+    const toast = body.includeToast === true ? toastAt(time, reads) : undefined;
     return Response.json({
       ok: true,
       data: {
@@ -162,7 +165,7 @@ function harness(toastAt: (timeMs: number, readIndex: number) => unknown) {
     });
   });
 
-  const capture = async () => {
+  const capture: WalkerDeps['captureScreen'] = async (options) => {
     time += 100;
     return captureScreen({
       appId: APP_ID,
@@ -175,6 +178,7 @@ function harness(toastAt: (timeMs: number, readIndex: number) => unknown) {
             deviceId: DEVICE_ID,
             bundleId: APP_ID,
             qaReadOnly: true,
+            ...(options?.absent !== undefined ? { includeToast: true } : {}),
           }),
         );
         assert.equal(result.ok, true, JSON.stringify(result));
@@ -213,7 +217,7 @@ function harness(toastAt: (timeMs: number, readIndex: number) => unknown) {
   const deps: WalkerDeps = {
     platform: 'android',
     judge: scriptedJudge(() => assert.fail('an absence check never asks Jev')),
-    captureScreen: () => capture(),
+    captureScreen: (options) => capture(options),
     async press() {
       return { ok: true, proven: false };
     },
@@ -245,6 +249,7 @@ function harness(toastAt: (timeMs: number, readIndex: number) => unknown) {
   return {
     deps,
     capture,
+    requests,
     clock: () => time,
     walk: async (markdown: string): Promise<Ledger> => {
       const parsed = parsePlan(markdown);
@@ -327,16 +332,19 @@ test('a leaving Android toast does not count as the effect of a no-op Tap or non
   const run = harness((_t, read) =>
     read <= 2 ? { state: 'shown', text: 'Earlier toast' } : { state: 'absent' },
   );
-  const withToast = await run.capture();
-  const withoutToast = await run.capture();
-  const afterLeaving = await run.capture();
+  const ordinaryRead = await run.capture();
+  assert.equal(ordinaryRead.toast, undefined);
+  assert.equal(run.requests[0]?.includeToast, undefined);
+
+  const withToast = await run.capture({ absent: 'Earlier toast' });
+  const afterLeaving = await run.capture({ absent: 'Earlier toast' });
+  assert.equal(run.requests[1]?.includeToast, true);
   assert.equal(screenSignature(withToast), screenSignature(afterLeaving));
   assert.deepEqual(absenceEvidence(withToast, 'Earlier toast'), { verdict: 'absent' });
   assert.deepEqual(
     absenceEvidence(withToast, 'Earlier toast', undefined, 'required', 'android', true),
     { verdict: 'present', via: 'toast' },
   );
-  assert.equal(withoutToast.toast?.state, 'shown');
 
   const tapRun = harness((_t, read) =>
     read <= 2 ? { state: 'shown', text: 'Earlier toast' } : { state: 'absent' },
@@ -345,6 +353,7 @@ test('a leaving Android toast does not count as the effect of a no-op Tap or non
     '1. Wait for "Board ready"\n2. Tap "back-out"\n3. Wait for "Menu ready"\n',
   );
   assert.equal(ledger.verdict, 'FAIL');
+  assert.ok(tapRun.requests.every((req) => req.includeToast === undefined));
   const tapRow = ledger.steps.find((step) => step.line === 2);
   assert.ok(tapRow);
   const seen = JSON.stringify(ledger.failure?.seen ?? []);
@@ -402,6 +411,7 @@ test('openSession maps Android runner toast replies and fails closed when a snap
       {ref: 'e2', index: 2, parentIndex: 1, depth: 2, type: 'android.widget.TextView', identifier: 'note-screen', label: 'Board ready', packageName: 'com.example.synthetic', visibleToUser: true, hittable: true, enabled: true, rect: {x: 20, y: 80, width: 400, height: 60}},
     ];
     let currentExtra = {};
+    const snapshotRequests = [];
     let now = Date.now();
     const session = await openSession(
       {runId: 'synthetic-toast', t0: now, walkBudgetMs: 60_000, attachBudgetMs: 8_000, plan,
@@ -412,9 +422,13 @@ test('openSession maps Android runner toast replies and fails closed when a snap
           metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(repoRoot)}, warmLane: true}},
       () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined,
       async () => 'loaded',
-      () => async () => okResult(
-        {nodes, pointScale: 2.75, truncated: false, normalizationDroppedNodes: 0, keyboardVisible: false, ...currentExtra},
-        {meta: {snapshotVerdict: {state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: []}}}),
+      () => async (args) => {
+        snapshotRequests.push(Boolean(args.includeToast));
+        const extra = args.includeToast ? currentExtra : {};
+        return okResult(
+          {nodes, pointScale: 2.75, truncated: false, normalizationDroppedNodes: 0, keyboardVisible: false, ...extra},
+          {meta: {snapshotVerdict: {state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: []}}});
+      },
       undefined, async () => 41, async () => undefined, async () => ({status: 'deferred', ms: 0}));
     const realCapture = session.deps.captureScreen;
     session.deps.now = () => now;
@@ -425,9 +439,10 @@ test('openSession maps Android runner toast replies and fails closed when a snap
       return realCapture(opts);
     };
     const runCase = async (extra) => {
+      snapshotRequests.length = 0;
       currentExtra = extra;
       const ledger = await runPlan(parsed.blocks, session.deps);
-      return {verdict: ledger.verdict, seen: ledger.failure?.seen ?? []};
+      return {verdict: ledger.verdict, seen: ledger.failure?.seen ?? [], requests: [...snapshotRequests]};
     };
     const omitted = await runCase({});
     const shown = await runCase({toast: {state: 'shown', text: 'Tulip total'}});
@@ -463,23 +478,64 @@ test('openSession maps Android runner toast replies and fails closed when a snap
   assert.ok(out, child.stderr + child.stdout);
   const { omitted, shown, absent } = JSON.parse(out);
   assert.equal(omitted.verdict, 'FAIL');
+  assert.equal(omitted.requests[0], false);
+  assert.ok(omitted.requests.slice(1).every(Boolean));
   assert.match(
     JSON.stringify(omitted.seen),
     /CHECK_UNSURE.*could not check whether the app was showing a toast/,
   );
   assert.equal(shown.verdict, 'FAIL');
+  assert.equal(shown.requests[0], false);
+  assert.ok(shown.requests.slice(1).every(Boolean));
   assert.match(JSON.stringify(shown.seen), /still on screen in a toast/);
   assert.equal(absent.verdict, 'PASS');
+  assert.equal(absent.requests[0], false);
+  assert.ok(absent.requests.slice(1).every(Boolean));
 });
 
-test('an Android toast echoing a typed value latches screenshot withholding', async () => {
-  const run = harness(() => ({ state: 'shown', text: 'Code typed-secret-42 rejected' }));
-  const screen = await run.capture();
-  const privacy = new ObservedPrivacy(['typed-secret-42']);
-  assert.equal(privacy.canScreenshot(), true);
-  privacy.observe(screen);
-  assert.equal(privacy.canScreenshot(), false);
-  assert.deepEqual(privacy.latched(), { reason: 'echo', source: 'typed' });
+test('absence-read Android toasts latch post-login media withholding by policy, while non-absence reads do not probe toasts', async () => {
+  const run = harness(() => ({ state: 'shown', text: 'Signed in as pilot-login-user' }));
+  const ordinary = await run.capture();
+  const cleanAfterLogin = await run.capture();
+  const privacy = new ObservedPrivacy(['pilot-login-user']);
+  // Simulate saved sign-in ending on a clean post-login screen before starting the publishable window.
+  privacy.didFill('pilot-login-user');
+  privacy.observe(cleanAfterLogin);
+  privacy.startWindow();
+  assert.equal(privacy.windowClean(), true);
+  assert.equal(privacy.screenshotLatch('non-strict'), undefined);
+
+  // Ordinary non-absence reads do not request toast state.
+  privacy.observe(ordinary);
+  assert.equal(privacy.windowClean(), true);
+
+  // An absence read requests toast state: in strict mode it latches the publishable window for any typed login value,
+  // while non-strict mode keeps screenshots and video open for a non-secret login value.
+  const absenceWithTypedEcho = await run.capture({ absent: 'Other words' });
+  privacy.observe(absenceWithTypedEcho);
+  assert.equal(privacy.windowClean(), false);
+  assert.deepEqual(privacy.windowLatched(), { reason: 'echo', source: 'typed' });
+  assert.equal(privacy.screenshotLatch('non-strict'), undefined);
+
+  // When an absence read sees a secret (such as a secure password) repeated in a toast, non-strict mode withholds too.
+  const secretRun = harness(() => ({ state: 'shown', text: 'Rejected hunter2-pass' }));
+  const secretPrivacy = new ObservedPrivacy();
+  const loginScreen = await secretRun.capture();
+  loginScreen.elements.push({
+    ref: '@pw',
+    kind: 'input',
+    secure: true,
+    value: 'hunter2-pass',
+  });
+  secretPrivacy.observe(loginScreen);
+  secretPrivacy.observe(cleanAfterLogin);
+  secretPrivacy.startWindow();
+  assert.equal(secretPrivacy.screenshotLatch('non-strict'), undefined);
+  secretPrivacy.observe(await secretRun.capture({ absent: 'Other words' }));
+  assert.deepEqual(secretPrivacy.screenshotLatch('non-strict'), {
+    reason: 'echo',
+    source: 'secret',
+  });
 });
 
 test('an Android runner without ANDROID_TOAST_V1 classifies as missing-features for rebuild', () => {

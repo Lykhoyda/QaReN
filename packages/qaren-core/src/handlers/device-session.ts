@@ -106,6 +106,8 @@ interface SnapshotArgs {
   presenceBudgetMs?: number;
   /** iOS: list every view, also one with no label, testID or value. */
   everyView?: boolean;
+  /** Android: read NotificationManagerService's active toast queue for an absence check. */
+  includeToast?: boolean;
 }
 
 /**
@@ -967,6 +969,7 @@ export function createDeviceSnapshotHandler(
       args.presenceBudgetMs,
       args.qaTiming,
       args.everyView,
+      args.includeToast,
     );
     const nodes = parseSnapshotNodes(result);
 
@@ -1025,6 +1028,7 @@ export function createDeviceSnapshotHandler(
               args.presenceBudgetMs,
               args.qaTiming,
               args.everyView,
+              args.includeToast,
             ),
           parseNodes: parseSnapshotNodes,
           reacquire:
@@ -1157,6 +1161,7 @@ async function rawSnapshot(
   presenceBudgetMs?: number,
   qaTiming?: TimingContext,
   everyView?: boolean,
+  includeToast?: boolean,
 ): Promise<ToolResult> {
   const platform = getActiveSession()?.platform;
   return runNative(
@@ -1165,7 +1170,13 @@ async function rawSnapshot(
       : everyView === true && platform === 'ios'
         ? ['snapshot', '--raw']
         : ['snapshot', '-i'],
-    { qaContext, qaReadOnly, presenceBudgetMs, qaTiming },
+    {
+      qaContext,
+      qaReadOnly,
+      presenceBudgetMs,
+      qaTiming,
+      ...(includeToast ? { includeToast: true } : {}),
+    },
   );
 }
 

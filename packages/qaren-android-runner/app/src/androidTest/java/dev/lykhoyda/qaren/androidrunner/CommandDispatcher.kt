@@ -227,7 +227,11 @@ class CommandDispatcher(
                 if (cmd.has("labelProvenance")) {
                     qaLabelProvenance(appPackage!!, cmd)
                 } else {
-                    qaSnapshot(appPackage!!, if (cmd.has("platformPresence")) cmd.getInt("presenceBudgetMs") else null)
+                    qaSnapshot(
+                        appPackage!!,
+                        if (cmd.has("platformPresence")) cmd.getInt("presenceBudgetMs") else null,
+                        includeToast = cmd.optBoolean("includeToast", false),
+                    )
                 }
             } else {
                 snapshot(appPackage)
@@ -739,7 +743,11 @@ class CommandDispatcher(
     }
 
     // presenceBudgetMs: when set, the A11Y_PRESENCE_V2 pass runs after enumeration within that budget.
-    private fun qaSnapshot(appPackage: String, presenceBudgetMs: Int?): JSONObject {
+    private fun qaSnapshot(
+        appPackage: String,
+        presenceBudgetMs: Int?,
+        includeToast: Boolean = false,
+    ): JSONObject {
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
         val deadline = started + 10_000
@@ -783,8 +791,8 @@ class CommandDispatcher(
                 .put("normalizationDroppedNodes", assembled.droppedNodes)
                 .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
-                .put("toast", toastJson(readToast(appPackage)))
                 .apply {
+                    if (includeToast) put("toast", toastJson(readToast(appPackage)))
                     QaHierarchy.statusBarBottom(windows, appPackage, displayBounds())?.let { put("statusBarBottom", it) }
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
@@ -818,10 +826,7 @@ class CommandDispatcher(
     internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
     internal var beforeQaReadStage: ((String) -> Unit)? = null
     internal var sampleNanoTime: () -> Long = System::nanoTime
-    internal var toastReader: ((String) -> ToastProbe.State)? = null
-
     private fun readToast(appPackage: String): ToastProbe.State {
-        toastReader?.let { return it(appPackage) }
         val queue = try {
             val fd = instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP)
             ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->

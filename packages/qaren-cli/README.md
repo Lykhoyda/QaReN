@@ -5060,10 +5060,12 @@ response adds after the check passed is outside what one check can prove.
 On Android, a native toast (`Toast` / `ToastAndroid`, unlike a banner or snackbar
 drawn inside the app's own window) uses a non-touchable window that Android omits
 from the accessibility window list, so a literal `✓ "…"` check and a `Wait for "…"`
-do not read it. For `✓ "…" is not on screen`, the Android runner
-(`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads Android's
-notification toast queue for the app under test. On Android 11 and newer, when the
-app targets Android 11 (API 30) or higher and its front text toast carries the
+do not read it. For `✓ "…" is not on screen` (and only on those absence-check
+reads; taps, waits, scrolls and other steps do not read toasts), the Android
+runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads
+Android's notification toast queue for the app under test. On Android 11 and
+newer, when the app targets Android 11 (API 30) or higher and its front text
+toast carries the
 quoted words in its first two lines (with unseen characters dropped as above), the
 target counts as present (`in a toast`): the check never passes while that toast
 remains active, and fails with
@@ -6868,9 +6870,16 @@ masked whole. Structural masking remains unioned with value-based fragment maski
 Opaque tokens preserve complete-value identity for model comparisons. An
 unobserved protected value or hidden input content cannot prove an assertion.
 In strict mode, once sensitive input pixels, code rows or a protected
-value's visible echo (including in an active or queued Android text toast of the
-app read during the walk) are observed, screenshots are withheld for the rest of
-the walk. Non-strict screenshots follow the [effective media policy](#video-publication). See the
+value's visible echo are observed, screenshots are withheld for the rest of the walk.
+Non-strict screenshots follow the [effective media policy](#video-publication). On
+Android, active and queued text toasts of the app are read only during
+`✓ "…" is not on screen` checks (usually screenshots have already stopped earlier —
+in `video: strict` when the plan types text, and in the default mode at a password
+field — so toast echo checks mainly protect post-login media after a saved sign-in
+reset the publishable window when the plan itself types nothing: `video: strict`
+then keeps the recording from being published if that check reads a toast repeating
+any value typed during sign-in, while the default mode withholds further screenshots
+and the recording only when the toast repeats a secret such as a password or code). See the
 [structural privacy regression cases](../qaren-core/test/unit/qa/split-digit-privacy.test.ts)
 and [Saved blocks](#saved-blocks).
 

@@ -202,6 +202,7 @@ export function getAndroidRunnerState(): AndroidRunnerState | null {
 export interface RunAndroidArgs {
   qaContext?: QaDispatchContext;
   qaReadOnly?: boolean;
+  includeToast?: boolean;
   command:
     | 'snapshot'
     | 'tap'
@@ -3320,7 +3321,10 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   }
 
   const body: Record<string, unknown> = { command: args.command };
-  if (qaReadOnly) body.qaReadOnly = true;
+  if (qaReadOnly) {
+    body.qaReadOnly = true;
+    if (args.includeToast === true) body.includeToast = true;
+  }
   if (edgeScoped && edgeCapable) body.qaFrontEdge = true;
   if (presenceRequested) {
     body.platformPresence = true;

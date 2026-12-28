@@ -2061,6 +2061,7 @@ async function dispatchNative(
     qaTiming?: TimingContext;
     qaContext?: QaDispatchContext;
     qaReadOnly?: boolean;
+    includeToast?: boolean;
     presenceBudgetMs?: number;
     skipSession?: boolean;
     platform?: 'ios' | 'android' | null;
@@ -2344,6 +2345,7 @@ async function dispatchNative(
     }
     android.qaContext = opts.qaContext;
     android.qaReadOnly = opts.qaReadOnly;
+    if (opts.includeToast) android.includeToast = true;
     if (android.platformPresence) android.presenceBudgetMs = opts.presenceBudgetMs;
     if ((android.command === 'type' || android.command === 'verifyInput') && opts.exactTarget) {
       const decorated = decorateExactTargetAndroid(android, opts.exactTarget);
