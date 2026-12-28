@@ -5,6 +5,7 @@ import {
   interruptibleSleep,
   reconnect,
 } from '../../dist/cdp/reconnection.js';
+import { ownClock } from '../helpers/own-clock.ts';
 
 // Minimal mock ReconnectContext — interruptibleSleep only touches isDisposed / isSoftReconnectRequested
 function makeMockCtx(overrides = {}) {
@@ -176,13 +177,14 @@ test('interruptibleSleep: exits within one slice when disposed mid-sleep', async
   assert.ok(elapsed < 350, `should exit within ~250ms of dispose, got ${elapsed}`);
 });
 
-test('interruptibleSleep: returns false immediately when flag already set before call', async () => {
+test('interruptibleSleep: returns false immediately when flag already set before call', async (t) => {
   const { ctx } = makeMockCtx({ softReconnectRequested: true });
-  const start = Date.now();
-  const completed = await interruptibleSleep(1000, ctx, 100);
-  const elapsed = Date.now() - start;
+  // The clock stands still, so a sleep that waits even one slice is still pending at the check.
+  const advance = ownClock(t);
+  let completed;
+  void interruptibleSleep(1000, ctx, 100).then((result) => (completed = result));
+  await advance(0);
   assert.equal(completed, false);
-  assert.ok(elapsed < 50, `should return almost instantly, got ${elapsed}ms`);
 });
 
 test('interruptibleSleep: zero or negative delay returns true immediately', async () => {
