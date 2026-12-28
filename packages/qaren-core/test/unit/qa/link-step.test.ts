@@ -19,6 +19,7 @@ import {
   type NativeObservation,
 } from '../../../dist/qa/capture.js';
 import { sendLink, type LinkCommand } from '../../../dist/handlers/app-lifecycle.js';
+import { androidAppProcessId } from '../../../dist/handlers/device-session.js';
 import { tapSystemAlertOnce } from '../../../dist/handlers/device-system-dialog.js';
 import { admitPlannedLinks, createLinkSession } from '../../../dist/qa/link-session.js';
 import { linkValues } from '../../../dist/qa/open-link.js';
@@ -126,6 +127,8 @@ interface World {
   alertReply?(label: string, world: World): Parameters<typeof reply>[0];
   sendFails?: boolean;
   pid?(world: World): number;
+  // Used instead of `pid`: QaReN's own reader takes these `pidof` and `ps` answers, and its pause moves `now`.
+  adb?(args: string[], world: World): string;
   renderErrorAt?: number;
   front?: string;
   runner?: 'alive' | 'app-changed' | 'down' | 'relaunched';
@@ -176,7 +179,19 @@ async function walk(plan: string, given: Partial<World> & Pick<World, 'platform'
     {
       track: (operation) => operation(),
       ...(world.platform === 'android'
-        ? { appProcess: async () => world.pid?.(world) ?? 4242 }
+        ? {
+            appProcess: async () =>
+              world.adb
+                ? androidAppProcessId(APP, SERIAL, {
+                    run: async (args) => ({
+                      code: 0,
+                      stdout: world.adb!(args, world),
+                      stderr: '',
+                    }),
+                    pause: deps.sleep,
+                  })
+                : (world.pid?.(world) ?? 4242),
+          }
         : {}),
       openLink: async (url) => {
         assert.equal(url, LINK);
@@ -234,6 +249,31 @@ test('Android: the link goes out once in the same process and nothing is tapped'
   assert.equal(world.sentAt.length, 1);
   assert.deepEqual(world.taps, []);
   assert.deepEqual(link, { start: 'open', prompt: 'none' });
+});
+
+// Source: the report that Open link refused a healthy Android app because a process it had just forked was listed
+// beside it. 8195 and its child 8321 were recorded on an API 34 emulator; the restarted app's child 4902 is made up.
+test('Android: a process the app has just forked does not stop the link, and a restarted app still does', async () => {
+  const forked = (args: string[]) =>
+    args.includes('ps') ? '  PID  PPID\n 8195   349\n 8321  8195\n' : '8195 8321\n';
+  const healthy = await walk(`1. ${line}`, {
+    platform: 'android',
+    screen: () => showing('android', 'Welcome'),
+    adb: forked,
+  });
+  assert.equal(healthy.ledger.verdict, 'PASS', JSON.stringify(healthy.ledger));
+  assert.equal(healthy.world.sentAt.length, 1);
+
+  const restarted = await walk(`1. ${line}`, {
+    platform: 'android',
+    screen: () => blank('android'),
+    adb: (args, { reads }) => {
+      if (reads < 2) return forked(args);
+      return args.includes('ps') ? '  PID  PPID\n 4813   349\n 4902  4813\n' : '4813 4902\n';
+    },
+  });
+  assert.match(restarted.ledger.failure?.seen ?? '', /^APP_PROCESS_CHANGED: /);
+  assert.equal(restarted.world.sentAt.length, 0);
 });
 
 test('the commands that send a link name one device and app, and quote the link for the device shell', async () => {
