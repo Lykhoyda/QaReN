@@ -985,12 +985,16 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     eprintln!(
         "qaren {}: {}{} (run {}, phase {}, {} commands)",
         receipt.verb,
-        qaren::report::dev_overlay_verdict(
+        qaren::report::qualified_verdict(
             result_str(receipt.result),
             receipt
                 .ledger
                 .as_ref()
-                .map_or(0, |summary| summary.dev_overlay_warnings)
+                .map_or(0, |summary| summary.dev_overlay_warnings),
+            receipt
+                .ledger
+                .as_ref()
+                .map_or(0, |summary| summary.unproven_scrolls())
         ),
         mock_label,
         receipt.run_id,

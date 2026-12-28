@@ -103,6 +103,9 @@ pub struct LedgerSummary {
     // Plain scrolls that passed with no visible change; not proof the content ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_visible_change_scrolls: Vec<u64>,
+    // Plain scrolls that passed although nothing inside the list moved while the screen changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_did_not_move_scrolls: Vec<u64>,
     // Lines whose Double tap the runner confirmed as two taps sent back to back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub double_taps: Vec<u64>,
@@ -196,9 +199,38 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl LedgerSummary {
-    pub fn verdict_label(&self) -> String {
-        dev_overlay_verdict(&self.verdict, self.dev_overlay_warnings)
+    // Every Scroll the verdict calls unproven, once per step, whatever left it unproven.
+    pub fn unproven_scrolls(&self) -> u64 {
+        (self.no_visible_change_scrolls.len() + self.list_did_not_move_scrolls.len()) as u64
     }
+
+    pub fn verdict_label(&self) -> String {
+        qualified_verdict(
+            &self.verdict,
+            self.dev_overlay_warnings,
+            self.unproven_scrolls(),
+        )
+    }
+
+    // A failure after the walk ends the run without a pass, so the walk's PASS keeps no Scroll qualifier.
+    fn final_label(&self, failure: Option<&Failure>) -> String {
+        match failure {
+            None => self.verdict_label(),
+            Some(_) => dev_overlay_verdict(&self.verdict, self.dev_overlay_warnings),
+        }
+    }
+}
+
+// The one place that says what a PASS leaves unproven; any other verdict is returned as given.
+pub fn qualified_verdict(verdict: &str, overlay_warnings: u64, unproven_scrolls: u64) -> String {
+    let label = dev_overlay_verdict(verdict, overlay_warnings);
+    if unproven_scrolls == 0 || !verdict.eq_ignore_ascii_case("pass") {
+        return label;
+    }
+    format!(
+        "{label} · {unproven_scrolls} unproven Scroll step{}",
+        if unproven_scrolls == 1 { "" } else { "s" }
+    )
 }
 
 pub fn dev_overlay_verdict(verdict: &str, warnings: u64) -> String {
@@ -266,6 +298,16 @@ pub struct DialogEvidence {
     pub rect: crate::core::DialogRect,
 }
 
+fn unproven_scroll_lines(ledger: &Ledger, wanted: impl Fn(ScrollStatus) -> bool) -> Vec<u64> {
+    ledger
+        .steps
+        .iter()
+        .filter(|row| row.unproven_scroll())
+        .filter(|row| row.scroll_detail.is_some_and(|detail| wanted(detail.status)))
+        .map(|row| row.line)
+        .collect()
+}
+
 pub fn summarize(ledger: &Ledger) -> LedgerSummary {
     summarize_final(ledger, None)
 }
@@ -327,17 +369,12 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect(),
-        no_visible_change_scrolls: ledger
-            .steps
-            .iter()
-            .filter(|row| {
-                row.outcome == "pass"
-                    && row
-                        .scroll_detail
-                        .is_some_and(|detail| detail.status != ScrollStatus::ListDidNotMove)
-            })
-            .map(|row| row.line)
-            .collect(),
+        no_visible_change_scrolls: unproven_scroll_lines(ledger, |status| {
+            status != ScrollStatus::ListDidNotMove
+        }),
+        list_did_not_move_scrolls: unproven_scroll_lines(ledger, |status| {
+            status == ScrollStatus::ListDidNotMove
+        }),
         double_taps: ledger
             .steps
             .iter()
@@ -519,7 +556,13 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .filter(|text| !text.trim().is_empty())
         .map(|text| format!(": {}", prose(text)))
         .unwrap_or_default();
+    let still = row.still_scroll();
+    let place = match still {
+        Some(_) => crate::core::owned_line(row.origin, row.operation_id, row.line),
+        None => format!("line {}", row.line),
+    };
     let (mark, declaration) = match row.outcome.as_str() {
+        "pass" if still.is_some() => ("?", ""),
         "pass" => ("✓", ""),
         "declared" => ("·", DECLARATION_NOTE),
         _ => ("✗", ""),
@@ -529,9 +572,14 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
     } else {
         String::new()
     };
-    let reason = row
-        .scroll_detail
-        .and_then(|detail| detail.status.warning())
+    let unproven = still
+        .filter(|_| row.unproven_scroll())
+        .map(|detail| detail.status.unproven_note());
+    let reason = unproven
+        .as_deref()
+        .or(row
+            .scroll_detail
+            .and_then(|detail| detail.status.warning()))
         .or(row.reason.as_deref())
         .map(|r| format!(" — {}", prose(r)))
         .unwrap_or_default();
@@ -608,8 +656,7 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
     let first_touch = row.first_touch_note();
     let pace = row.pace_note();
     format!(
-        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{first_touch}{pace}{declaration}\n",
-        row.line
+        "- {mark} {place}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{first_touch}{pace}{declaration}\n"
     )
 }
 
@@ -786,7 +833,7 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         if final_failure.is_some_and(|failure| failure.code.is_refusal()) {
             "REFUSED".to_string()
         } else {
-            prose(&summary.verdict_label())
+            prose(&summary.final_label(final_failure))
         },
         mock_heading,
         reconnect_note(&summary),
@@ -1403,7 +1450,7 @@ fn verdict_label(ledger: &Ledger, refusal: Option<&Failure>) -> String {
         _ => "REFUSED",
     };
     let mut out = if verdict == "PASS" {
-        summarize(ledger).verdict_label()
+        summarize(ledger).final_label(refusal)
     } else {
         verdict.to_string()
     };

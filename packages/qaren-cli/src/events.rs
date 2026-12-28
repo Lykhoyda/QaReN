@@ -1,5 +1,5 @@
 use crate::client::Client;
-use crate::core::{PersonCue, Row, RowTiming, StepStart};
+use crate::core::{PersonCue, Row, RowOrigin, RowTiming, StepStart};
 use crate::mock_scenario::MockSummary;
 use crate::receipt::Receipt;
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,11 @@ struct RowEvent<'a> {
     outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing: Option<&'a RowTiming>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unproven_scroll: bool,
+    // Only a still Scroll carries it, so a watcher never blames the plan for a login plan's line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<RowOrigin>,
 }
 
 struct Shared {
@@ -336,6 +341,8 @@ impl Events {
             t: row.t,
             outcome: token(&row.outcome),
             timing: row.timing.as_ref(),
+            unproven_scroll: row.unproven_scroll(),
+            origin: row.still_scroll().and(row.origin),
         };
         if let Ok(payload) = serde_json::to_value(event) {
             self.submit("row", payload);
@@ -382,6 +389,14 @@ impl Events {
             .filter(|summary| summary.dev_overlay_warnings > 0)
         {
             payload["devOverlayWarnings"] = summary.dev_overlay_warnings.into();
+        }
+        // From the receipt, not from the rows sent: a full queue may have dropped some.
+        let unproven = receipt
+            .ledger
+            .as_ref()
+            .map_or(0, |summary| summary.unproven_scrolls());
+        if unproven > 0 {
+            payload["unprovenScrolls"] = unproven.into();
         }
         if let Some(mock) = &receipt.mock {
             payload["mock"] = serde_json::json!(mock);
@@ -696,6 +711,44 @@ mod tests {
                 assert_eq!(end["devOverlayWarnings"], count);
             }
         }
+    }
+
+    // Intent: a watcher learns that a Scroll moved nothing and whose line it was, and no text comes with it
+    // (the chosen rule for unchanged plain Scroll steps).
+    #[test]
+    fn a_still_scroll_streams_only_its_mark_and_its_origin() {
+        let detail = json!({"status": "no_visible_change", "attempts": 2});
+        let dir = temp("still-scroll");
+        let path = dir.join("events.jsonl");
+        let mut events = Events::start(None).unwrap();
+        events.attach(&path);
+        for extra in [
+            json!({"kind": "step", "origin": "support", "scrollDetail": detail, "reason": "private-canary"}),
+            json!({"kind": "step", "origin": "plan"}),
+            json!({"kind": "step", "origin": "plan", "scrollDetail": detail, "outcome": "fail"}),
+            json!({"kind": "step", "origin": "plan", "scrollDetail": {"status": "list_did_not_move", "attempts": 1}}),
+        ] {
+            events.row(&row(21, extra));
+        }
+        let mut r = receipt(ReceiptResult::Pass);
+        r.ledger = Some(
+            serde_json::from_value(json!({
+                "verdict": "PASS", "path": "walk", "steps": 3, "jev_calls": 0, "jev_median_ms": 0,
+                "llm_turns": 0, "escapes": 0, "recoveries": 0, "no_visible_change_scrolls": [21],
+                "list_did_not_move_scrolls": [21],
+            }))
+            .unwrap(),
+        );
+        events.end(&r, 0);
+        events.finish();
+        let sent: Vec<Value> = lines(&path).into_iter().map(|e| e.payload).collect();
+        let mark = |at: usize| (sent[at].get("unprovenScroll"), sent[at].get("origin"));
+        assert_eq!(mark(0), (Some(&json!(true)), Some(&json!("support"))));
+        assert_eq!(mark(1), (None, None));
+        assert_eq!(mark(2), (None, Some(&json!("plan"))));
+        assert_eq!(mark(3), (Some(&json!(true)), Some(&json!("plan"))));
+        assert_eq!(sent[4]["unprovenScrolls"], 2);
+        assert!(!json!(sent).to_string().contains("private-canary"));
     }
 
     #[test]

@@ -1620,7 +1620,51 @@ pub enum ScrollStatus {
     ListDidNotMove,
 }
 
+impl Row {
+    // Typed stillness of a finished plain Scroll. The reason never counts: it is text, and may be withheld.
+    pub fn still_scroll(&self) -> Option<ScrollDetail> {
+        self.scroll_detail.filter(|detail| {
+            let attempts = match detail.status {
+                ScrollStatus::ListDidNotMove => 1..=2,
+                _ => 2..=2,
+            };
+            attempts.contains(&detail.attempts)
+                && self.line > 0
+                && self.kind == "step"
+                && matches!(self.outcome.as_str(), "pass" | "fail")
+        })
+    }
+
+    // The step passed, but nothing shows that the scroll did anything.
+    pub fn unproven_scroll(&self) -> bool {
+        self.outcome == "pass" && self.still_scroll().is_some()
+    }
+}
+
+// A line number alone never says whose line it is: a login plan has lines too.
+pub fn owned_line(origin: Option<RowOrigin>, operation_id: u64, line: u64) -> String {
+    match origin {
+        Some(RowOrigin::Plan) => format!("plan line {line}"),
+        Some(RowOrigin::Support) => format!("support line {line}"),
+        None if operation_id > 0 => format!("operation {operation_id} · line {line}"),
+        None => format!("line {line} · origin unknown"),
+    }
+}
+
 impl ScrollStatus {
+    // Fixed words, so a report that withholds the row's reason still says what was not proven.
+    pub fn unproven_note(self) -> String {
+        let detail = self.warning().map_or(
+            "SCROLL_NO_VISIBLE_CHANGE, not proof that the end of the content was reached".into(),
+            |message| format!("warning: {message}"),
+        );
+        match self {
+            // The screen did change here, so the words for an unchanged screen would be false.
+            Self::ListDidNotMove => format!("unproven: {detail}"),
+            _ => format!("unproven: no visible change after two scrolls; {detail}"),
+        }
+    }
+
     pub fn warning(self) -> Option<&'static str> {
         match self {
             Self::NoVisibleChange => None,

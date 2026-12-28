@@ -240,6 +240,55 @@ fn a_narrow_terminal_shows_what_a_verdict_is_worth() {
     }
 }
 
+// The chosen rule for unchanged plain Scroll steps: whatever the terminal's size, a person reads that a
+// Scroll is unproven and the whole verdict, also when the queue dropped the Scroll's own event.
+#[test]
+fn every_terminal_size_shows_the_whole_unproven_verdict() {
+    let verdict = "VERDICT PASS (1 development overlay warning) · 1 unproven Scroll step  (expected exit 0)  cleanup unclean  telemetry incomplete (1 dropped events)";
+    for dropped in [false, true] {
+        let home = common::temp_repo();
+        let mut events: Vec<Value> = (2..=40)
+            .map(|n| json!({"operationId":n,"line":n + 30,"attempt":1,"kind":"step","resolvedBy":"exact","outcome":"pass"}))
+            .collect();
+        if !dropped {
+            events.insert(0, json!({"operationId":1,"line":21,"attempt":2,"kind":"step","resolvedBy":"exact","outcome":"pass","unprovenScroll":true,"origin":"plan"}));
+        }
+        let mut lines: Vec<Value> = events
+            .into_iter()
+            .map(|row| json!({"event":"row","payload":row}))
+            .collect();
+        lines.insert(0, json!({"event":"run","payload":{"runId":"check-watch","verb":"check","platform":"ios","ownerPid":1}}));
+        lines.push(json!({"event":"end","payload":{"result":"pass","phase":"cleaned","timingsMs":{},"cleanup":{"core":"unresolved"},"expectedExit":0,"droppedEvents":1,"devOverlayWarnings":1,"unprovenScrolls":1}}));
+        let text: String = lines
+            .iter_mut()
+            .zip(1..)
+            .map(|(line, seq)| {
+                line["v"] = 1.into();
+                line["seq"] = seq.into();
+                line["at"] = seq.into();
+                format!("{line}\n")
+            })
+            .collect();
+        std::fs::write(stream(&home, true).join("logs/events.jsonl"), text).unwrap();
+        for (width, height) in [(32, 18), (64, 24), (80, 24), (200, 60)] {
+            let mut viewer = qaren(&home);
+            viewer
+                .env_remove("CI")
+                .env_remove("NO_COLOR")
+                .env_remove("QAREN_PROGRESS")
+                .args(["watch", "check-watch"]);
+            let drawn = common::shown(viewer, width, height);
+            let at = format!("{width}x{height} dropped {dropped}: {drawn}");
+            assert_eq!(drawn.matches(verdict).count(), 1, "{at}");
+            assert_eq!(drawn.matches("VERDICT").count(), 1, "{at}");
+            let marks = drawn.matches("? plan line 21 unproven").count();
+            assert_eq!(marks, usize::from(!dropped), "{at}");
+            // Only the widest terminal holds the whole verdict on one line, so only it keeps the frame.
+            assert_eq!(drawn.contains('\u{1b}'), width == 200, "{at}");
+        }
+    }
+}
+
 #[test]
 fn json_live_snapshot_is_immediate_and_ignores_private_fields_and_early_ledger() {
     let home = common::temp_repo();

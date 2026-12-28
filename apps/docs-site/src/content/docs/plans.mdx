@@ -75,6 +75,9 @@ copy, as long as Git does not track that link; see the [saved-block contract](ht
 | Request  | fail or delay the app's next request (or every one) to a quoted URL part, iOS only | `Fail the next POST request to "/save" with status 503` |
 | Answer   | answer the app's next request (or every one) to a quoted URL part from a JSON file, iOS only | `Answer the next GET request to "/items" with fixture "three-items.json"` |
 
+A plain Scroll that changes nothing on screen does not fail: the line is marked `?` as
+unproven and the run ends as `PASS · 1 unproven Scroll step`. On iOS the same mark is used when
+the screen changes but nothing inside the list moves.
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
 

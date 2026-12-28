@@ -98,6 +98,7 @@ impl Progress {
             return;
         }
         let glyph = match row.outcome.as_str() {
+            "pass" if row.unproven_scroll() => '?',
             "pass" => '✓',
             "fail" => '✗',
             "declared" => '·',
@@ -108,15 +109,22 @@ impl Progress {
         } else {
             String::new()
         };
-        let warning = row
-            .scroll_detail
-            .and_then(|detail| detail.status.warning())
-            .map(|message| format!(" — warning: {message}"))
-            .unwrap_or_default();
+        let warning = match row.scroll_detail {
+            Some(detail) if row.unproven_scroll() => {
+                format!(" — {}", detail.status.unproven_note())
+            }
+            detail => detail
+                .and_then(|detail| detail.status.warning())
+                .map(|message| format!(" — warning: {message}"))
+                .unwrap_or_default(),
+        };
+        let place = match row.still_scroll() {
+            Some(_) => crate::core::owned_line(row.origin, row.operation_id, row.line),
+            None => format!("{:>3}", row.line),
+        };
         // Streamed rows are value-free; plan text stays out of live progress.
         self.commit(&format!(
-            "  {glyph} {:>3}  ({}{retry}){}{}{warning}",
-            row.line,
+            "  {glyph} {place}  ({}{retry}){}{}{warning}",
             row.resolved_by,
             row.first_touch_note(),
             row.pace_note()
@@ -348,6 +356,33 @@ mod tests {
         let output = plain(|p, now| p.row(&warning, now));
         assert!(output.contains("warning: two scrolls were dispatched inside the scroll view"));
         assert!(output.contains("nothing moved although content extends beyond it"));
+    }
+
+    // Intent: live progress never shows a check mark for a Scroll that moved nothing (the chosen rule for
+    // unchanged plain Scroll steps).
+    #[test]
+    fn a_still_scroll_is_unproven_in_live_progress() {
+        let mut still = row(20, "pass", "1. Scroll up");
+        still.kind = "step".into();
+        still.attempt = 2;
+        still.origin = Some(crate::core::RowOrigin::Plan);
+        still.scroll_detail = Some(crate::core::ScrollDetail {
+            status: crate::core::ScrollStatus::NoVisibleChange,
+            attempts: 2,
+        });
+        assert_eq!(
+            plain(|p, now| p.row(&still, now)),
+            "  ? plan line 20  (exact attempt 2) — unproven: no visible change after two scrolls; SCROLL_NO_VISIBLE_CHANGE, not proof that the end of the content was reached\n"
+        );
+        still.attempt = 1;
+        still.scroll_detail = Some(crate::core::ScrollDetail {
+            status: crate::core::ScrollStatus::ListDidNotMove,
+            attempts: 1,
+        });
+        assert_eq!(
+            plain(|p, now| p.row(&still, now)),
+            "  ? plan line 20  (exact) — unproven: warning: the screen changed but nothing inside the scroll view moved; it may be at its end, or a view over it may have taken the touch\n"
+        );
     }
 
     #[test]
