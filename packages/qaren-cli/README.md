@@ -5780,8 +5780,9 @@ The step keeps the centred window drag when no layout read has named a cover:
 A cover's own list inside an accessible group is not scrolled either when the page behind
 the cover has a list too. iOS lists neither of them, so the step names the cover and sends
 no drag, although a person could scroll the list in it. A plain `Scroll down` step still
-sends one drag there, near the middle of the screen. It moves that list when it starts on
-it, and it does not look for a target.
+drags there. It aims near the middle of the screen without looking for a row, so it can
+miss that list and land on a background that closes on a press. If nothing changes, it may
+drag once more.
 
 On a list that iOS still lists under a cover, the band rules above apply, and they know
 only the views that iOS lists. Under some full-screen views, such as a see-through
