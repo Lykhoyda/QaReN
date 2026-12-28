@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -406,6 +407,138 @@ for (const [signal, code] of [
     assert.equal(await Promise.race([ready, ended, late()]), 'ready');
     child.kill(signal);
     assert.equal(await Promise.race([ended, late()]), code);
+    assert.deepEqual(readdirSync(outer), []);
+  });
+}
+
+// Preemption between uv_spawn (or mkdtempSync) and the guard's next JavaScript line is made
+// deterministic by blocking on fd 3 inside a builtin wrapper; syncBuiltinESMExports propagates the
+// wrapper to test-tmp-guard.mts's static named imports before the entry module links.
+const holdBeforeSpawnReturns = `data:text/javascript,${encodeURIComponent(
+  [
+    "import cp from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const realSpawn = cp.spawn;',
+    'cp.spawn = function (...args) {',
+    '  const spawned = realSpawn.apply(this, args);',
+    '  fs.readSync(3, Buffer.alloc(1));',
+    '  fs.closeSync(3);',
+    '  return spawned;',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join('\n'),
+)}`;
+
+const holdAfterMkdtemp = `data:text/javascript,${encodeURIComponent(
+  [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const realMkdtempSync = fs.mkdtempSync;',
+    'fs.mkdtempSync = function (...args) {',
+    '  const created = realMkdtempSync.apply(this, args);',
+    "  fs.writeSync(4, '1');",
+    '  fs.closeSync(4);',
+    '  fs.readSync(3, Buffer.alloc(1));',
+    '  fs.closeSync(3);',
+    '  return created;',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join('\n'),
+)}`;
+
+for (const [signal, code] of [
+  ['SIGTERM', 143],
+  ['SIGINT', 130],
+  ['SIGHUP', 129],
+] as const) {
+  test(`${signal} arriving before spawn returns in the guard reaches the command and removes the temp folder`, async (t) => {
+    const outer = outerTmp(t);
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        holdBeforeSpawnReturns,
+        guard,
+        '--',
+        process.execPath,
+        '-e',
+        `require('node:fs').mkdirSync(${inTmp('held')}); console.log('ready'); setInterval(() => {}, 1000);`,
+      ],
+      { env: environment(outer), stdio: ['ignore', 'pipe', 'pipe', 'pipe'], detached: true },
+    );
+    const release = child.stdio[3] as Writable;
+    release.on('error', () => {});
+    t.after(() => {
+      release.destroy();
+      try {
+        process.kill(-child.pid!, 'SIGKILL');
+      } catch {
+        // The group has already ended.
+      }
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    const ended = new Promise<number | null>((done) => child.once('exit', done));
+    const ready = new Promise<'ready'>((done) => child.stdout.once('data', () => done('ready')));
+    const late = () => sleep(10_000, 'timed out' as const, { ref: false });
+    assert.equal(await Promise.race([ready, ended, late()]), 'ready');
+    child.kill(signal);
+    release.end();
+    assert.equal(await Promise.race([ended, late()]), code);
+    assert.throws(() => process.kill(-child.pid!, 0), { code: 'ESRCH' });
+    assert.equal(
+      stderr,
+      'test-tmp-guard: the command failed and left 1 entries in its temp folder: held\n',
+    );
+    assert.deepEqual(readdirSync(outer), []);
+  });
+
+  test(`${signal} arriving right after the temp folder is created still reaches a running command and removes the temp folder`, async (t) => {
+    const outer = outerTmp(t);
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        holdAfterMkdtemp,
+        guard,
+        '--',
+        process.execPath,
+        '-e',
+        'setInterval(() => {}, 1000);',
+      ],
+      {
+        env: environment(outer),
+        stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+        detached: true,
+      },
+    );
+    const release = child.stdio[3] as Writable;
+    const createdPipe = child.stdio[4] as Readable;
+    release.on('error', () => {});
+    t.after(() => {
+      release.destroy();
+      createdPipe.destroy();
+      try {
+        process.kill(-child.pid!, 'SIGKILL');
+      } catch {
+        // The group has already ended.
+      }
+    });
+    const ended = new Promise<number | null>((done) => child.once('exit', done));
+    const created = new Promise<'created'>((done) =>
+      createdPipe.once('data', () => done('created')),
+    );
+    const late = () => sleep(10_000, 'timed out' as const, { ref: false });
+    assert.equal(await Promise.race([created, ended, late()]), 'created');
+    assert.equal(readdirSync(outer).length, 1);
+    child.kill(signal);
+    release.end();
+    assert.equal(await Promise.race([ended, late()]), code);
+    assert.throws(() => process.kill(-child.pid!, 0), { code: 'ESRCH' });
     assert.deepEqual(readdirSync(outer), []);
   });
 }
