@@ -3576,7 +3576,8 @@ first try makes no second one. If the launcher is still in front at the end, the
 refusal is `launcher`, and its detail adds whether the app is running and how long QaReN
 waited. Otherwise the run refuses `DEVICE_UNAVAILABLE` with `subreason: app-not-ready`
 and `ANDROID_APP_NOT_READY` in the detail. Each decision is one `open-wait` line in
-`core.log`. If QaReN's own runner stops answering during the wait, the check ends with
+`core.log`; a run with a SECRET [runtime input](#runtime-inputs) withholds these lines
+with the rest of that log. If QaReN's own runner stops answering during the wait, the check ends with
 `RN_ANDROID_RUNNER_DOWN` instead. With less than 10 seconds of the attach budget left
 after the first try, QaReN reads the focused window only once more, for up to a second,
 and a receipt that cannot name it still says `CORE_REFUSED` with `RN_ANDROID_RUNNER_DOWN`.
