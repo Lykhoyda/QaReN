@@ -9,10 +9,11 @@ and the evidence behind it.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![X](https://img.shields.io/badge/X-%40qaren__agent-black?logo=x)](https://x.com/qaren_agent)
 
-A coding agent checks its work with types, lint and unit tests. It does not tap through
-the app, so a screen that never appears or a flow that breaks halfway reaches review, or
-your users. QaReN is the QA engineer on your agent's team: ask your agent to QA a change,
-it writes a short plan of what to check, and QaReN runs that plan in the real app.
+Types, lint and unit tests do not show that a screen appears or that a flow finishes. A
+coding agent can tap through the app, but that alone does not settle which cases to try,
+and the agent is grading its own change. QaReN is the QA engineer on your agent's team:
+ask your agent to QA a change, and it scopes the cases, writes plans, has QaReN run them
+in the real app and reports what was covered.
 
 - **A verdict, not a summary.** Every run ends in PASS, FAIL or a refusal with a typed
   reason and the next action, as JSON for your agent and an exit code for your scripts.
@@ -36,6 +37,32 @@ agent. Follow updates on [X](https://x.com/qaren_agent).
 If QaReN saves you time, a star helps other React Native developers find it.
 
 ## How it works
+
+QaReN is a QA harness for your coding agent: a staged QA process, a project profile and a
+verdict. Your agent runs the process. The `qaren` command-line tool drives the device and
+decides PASS, FAIL or a typed refusal. Each stage hands something you can read to the
+next:
+
+| Stage | What happens | What you get |
+| --- | --- | --- |
+| **Discover** | Drafts the project profile and tour plans from your app's source, for you to review. Optional. | `.qaren/QA.md` and tour plans |
+| **Scope** | Settles what to test and ranks the cases of a feature or change by harm. | Case charter |
+| **Plan** | Reuses saved plans and drafts the missing journeys. | Markdown plans |
+| **Run** | `qaren check` or `qaren pr` walks a plan in the real app. | Receipt and evidence |
+| **Triage** | Names the supported cause of each non-pass and the next step, or says what is still unknown. | Cause and next step |
+| **Report** | Joins the cases to the run evidence and says what was not covered. | QA report |
+
+**The project profile** adapts the process to your app. It is one optional Markdown file,
+`.qaren/QA.md`, that holds the journeys worth testing, the names of test inputs, writes
+never to run, known screens on the path, edge cases and your lessons. Discover drafts it,
+nothing is written until you say yes, and later sessions read it before they plan.
+Playbooks in `.qaren/playbooks/` add your own cases and steps. See
+[Teach QaReN your app](apps/docs-site/src/content/docs/profile.mdx).
+
+**The QA report** has one row per case with the expected and actual result, the CLI
+verdict and the evidence behind it, then lists what is not covered and why. A plan you run
+without a charter is labelled plan-only. Nothing in the report is posted; publishing a pull
+request run is a separate step you ask for.
 
 Under the hood, QaReN is the `qaren` command-line tool and a plugin that teaches Claude
 Code, Codex and Cursor to drive it. `qaren check` borrows a device, walks a plan on the device,
@@ -211,21 +238,23 @@ PATH linking and existing-command protection.
 
 Once setup has passed, ask your agent in plain words:
 
-- "QA this feature": it checks a matching saved plan against the feature's screens in
-  source, writes a temporary plan for the journeys it lacks, then runs them on your working tree.
+- "QA this feature": it ranks the cases by risk, reuses saved plans and drafts temporary
+  ones for the journeys they lack, runs them on your working tree and reports what the
+  evidence covers.
 - "QA PR #12": it runs the plan at the pull request's head, and posts the result to the
   pull request only when you ask, after you confirm the plan and recording may be posted.
 - "Follow the run": it follows the latest run live.
 - "Report a QaReN bug": it drafts a sanitized GitHub issue about QaReN, shows it in full,
   and files it only after you confirm.
 
-What comes back: a verdict (PASS, FAIL, or a refusal that says what to fix); a report with
-one line per step and screenshots when available; on a pull request, a comment with the
-verdict, the tested commit, the plan lines and the video when it can be published.
+What comes back: a verdict (PASS, FAIL, or a refusal that says what to fix); a run report
+with one line per step and screenshots when available; for feature QA, a local QA report
+with one row per case and what is not covered; on a pull request you ask to publish, a
+comment with the verdict, the tested commit, the plan lines and the video when it can be
+published.
 
-The `using-qaren` skill writes plans for a feature and runs them. The optional `discover`
-skill drafts a project QA profile, `.qaren/QA.md`, that later sessions read; you review
-the draft before anything is written.
+The `using-qaren` skill takes a request through the [stages above](#how-it-works). The
+optional `discover` skill drafts the project profile.
 
 ## Keep it working
 
