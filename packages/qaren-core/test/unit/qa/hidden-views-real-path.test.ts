@@ -2044,8 +2044,8 @@ const stillPage = (...more: Fiber[]) => scrolled(() => ({}), ...more);
 const header = () => host('RNSScreenStackHeaderConfig', { title: '' });
 const sheetPage = (...more: Fiber[]) => pushed(formPage(...more), header());
 const stillSheetPage = (...more: Fiber[]) => pushed(stillPage(...more), header());
-const movedLabel = (words: string) =>
-  pressable(
+const movedLabel = (words: string, holder: typeof pressable = control) =>
+  holder(
     { accessible: true },
     text(words, { style: { transform: [{ translateY: -8 }] } }, [28, 210, 120, 20]),
     emptyField(''),
@@ -2126,10 +2126,13 @@ test('on iOS words behind an open native sheet never pass as gone beside a view 
       wrap({ animatedProps: {} }, text('0')),
     ),
     behindSheet('as a spoken number on a view that is not accessible', '40', 'RCTView', progress()),
-    // Device QA saw this pass on iOS 27.2: the page under a form sheet is hidden from accessibility.
     // Device QA saw this stay unsure on iOS 27.2: a field's label that a transform centres.
     overSheet('a field label that a transform moves', 'Copper refund', 'PASS', () => [
       sheetPage(movedLabel('Account name')),
+      trueSheet(),
+    ]),
+    overSheet('that label in a view without a press handler', 'Copper refund', 'PASS', () => [
+      sheetPage(movedLabel('Account name', pressable)),
       trueSheet(),
     ]),
     overSheet('that label holding the words', HARBOR, 'mounted', () => [
@@ -2140,6 +2143,7 @@ test('on iOS words behind an open native sheet never pass as gone beside a view 
       sheetPage(movedLabel('Harbor'), text('invoice')),
       trueSheet(),
     ]),
+    // Device QA saw this pass on iOS 27.2: the page under a form sheet is hidden from accessibility.
     overSheet(
       'split over two texts of a hidden page under a form sheet',
       'invoice Ledger',

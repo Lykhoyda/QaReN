@@ -5070,14 +5070,14 @@ and the scroll wrapper of `react-native-keyboard-controller` are kinds QaReN kno
 view. The app also answers for every other view in sight, except a nested text and a text QaReN
 cannot read as plain: it compares that view's text, label, title, placeholder or spoken value
 with the quoted words. A view it says does not hold them settles, also inside another element,
-and behind an open sheet or `Modal`. The app answers too for a text that only an animated view
-around it keeps from being plain, such as one in an animated scroll view, also when a transform
-moves it, such as a field's label, and also on a page hidden from accessibility under a form
-sheet: that animation moves the text and cannot change its words. QaReN gets no content of such a
-text, so the app joins
-these texts with the plain ones, and when they can show the words together it does not tell QaReN
-of any of these texts that it lacks the words. So the check can pass while a part-height native
-sheet is open and the words are nowhere.
+and behind an open sheet or `Modal`. The app also retries a text inside an animated view, such as
+an animated scroll view, that only that view, alone or with a static transform of the text's own,
+keeps from being plain. The transform may be the one that centres a field's label. Neither the
+animation of the view nor that transform changes the words. The retry runs on a page hidden from
+accessibility too, such as one under a form sheet. QaReN gets no content of a retried text, so the
+app joins these texts with the plain ones, and when they can show the words together it does not
+tell QaReN of any of these texts that it lacks the words. So the check can pass while a part-height
+native sheet is open and the words are nowhere.
 The check stays unsure, even when the words are nowhere, while the screen shows:
 
 - a view of a kind QaReN does not know, such as SVG text, or a web page: the phone does not
@@ -5153,7 +5153,7 @@ The sheet rules have these other limits:
 - A share sheet's row that repeats a text of the open sheet, up to 10 percent smaller, still
   counts as that text, as a row of exactly the size of a text of the page does.
 - With the words nowhere, the check stays unsure when a text behind the sheet animates itself or
-  has a style QaReN cannot read (a transform in an animated view is not one), when the texts around
+  has a style QaReN cannot read (a static transform on a text in an animated view is not one), when the texts around
   it can show the words together (such as the names of two tabs, one after the other), and over a
   form sheet whose page no navigator hides from accessibility.
 - Beside a view without a size on iOS, the app no longer vouches for a text on a control that
@@ -5189,13 +5189,11 @@ Beside such a view the check also stays unsure when a shown view that the phone
 may leave out holds words QaReN cannot read, such as animated text under an
 accessibility label. On iOS the app answers for such a text when it is on a
 control: it compares the quoted words with all text of that control. Without a
-control it answers only for a text that only an animated view around it keeps
-from being plain. The check therefore passes above a bottom tab bar when no tab holds the words. It stays
+control it answers only for a text it can retry, as described above. The check therefore passes above a bottom tab bar when no tab holds the words. It stays
 unsure when the texts of one tab hold them, also together, such as a badge number
 and the name after it, or when a view around the control has a label of its own.
 Native tab titles are never put together, nor are tab names drawn in a style QaReN cannot read.
-Tab names that only an animated view around them keeps from being plain are read like other such
-texts, so words that two of them can show together keep the check unsure.
+Tab names that the app can retry are read like other retried texts, so words that two of them can show together keep the check unsure.
 
 The check can still pass in these cases. Text behind a modal or an alert, or
 under another accessibility label, is missed when it is inside an animated view
