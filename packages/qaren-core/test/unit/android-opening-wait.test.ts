@@ -432,6 +432,10 @@ test('without time to look at the window the check looks once more, and the runn
       code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
       message: 'front: system-dialog; reason: not-responding; process: system-ui',
     });
+    assert.deepEqual(checked(opening.body, LAUNCHER), {
+      code: 'ANDROID_WALK_LAUNCHER_IN_FRONT',
+      message: `front: launcher; app: unknown; waited ${waited} s`,
+    });
     assert.deepEqual(checked(opening.body, APP_WINDOW), {
       code: 'ANDROID_APP_NOT_READY',
       message: `the app was opened, but QaReN could not read its screen; front: unknown; waited ${waited} s`,

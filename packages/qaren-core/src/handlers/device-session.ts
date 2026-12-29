@@ -18,6 +18,8 @@ import {
   type AndroidFrontRefusalCode,
   type AndroidOpenAdmission,
   type AndroidOpeningFront,
+  openingRefusalMessage,
+  openingWaited,
 } from '../qa/android-front.js';
 import type { AndroidFrontHold } from '../qa/walker.js';
 import { promisify } from 'node:util';
@@ -326,8 +328,8 @@ class AndroidOpeningError extends Error {
   constructor(
     readonly code: AndroidFrontRefusalCode | 'ANDROID_APP_NOT_READY',
     message: string,
-    // The opening could not tell the window, often for lack of time, so the walk may still name it.
-    readonly frontUnread = false,
+    // How long the opening waited without telling the window, often for lack of time; the walk may still name it.
+    readonly unreadMs?: number,
   ) {
     super(message);
     this.name = 'AndroidOpeningError';
@@ -367,18 +369,18 @@ function androidOpeningError(
   seen: AndroidOpeningFront | undefined,
   waitedMs: number,
 ): AndroidOpeningError {
-  const waited = `waited ${Math.round(waitedMs / 1_000)} s`;
   const front = seen?.front ?? 'unknown';
   if (!seen?.named)
     return new AndroidOpeningError(
       'ANDROID_APP_NOT_READY',
-      `the app was opened, but QaReN could not read its screen; front: ${front}; ${waited}`,
-      front === 'unknown',
+      `the app was opened, but QaReN could not read its screen; front: ${front}; ${openingWaited(waitedMs)}`,
+      front === 'unknown' ? waitedMs : undefined,
     );
-  const { code, message } = seen.named.refusal;
-  if (seen.front !== 'launcher') return new AndroidOpeningError(code, message);
-  const app = seen.appAlive === undefined ? 'unknown' : seen.appAlive ? 'running' : 'not running';
-  return new AndroidOpeningError(code, `${message}; app: ${app}; ${waited}`);
+  const { refusal } = seen.named;
+  return new AndroidOpeningError(
+    refusal.code,
+    openingRefusalMessage(refusal, waitedMs, seen.appAlive),
+  );
 }
 
 interface DeviceSnapshotDependencies {
@@ -821,7 +823,9 @@ export function createDeviceSnapshotHandler(
         if (err instanceof AndroidOpeningError && cleanupFailure === undefined)
           return failResult(err.message, err.code, {
             androidOpeningRefusal: true,
-            ...(err.frontUnread ? { androidUiReadRefused: true } : {}),
+            ...(err.unreadMs === undefined
+              ? {}
+              : { androidUiReadRefused: true, androidOpeningUnreadMs: err.unreadMs }),
           });
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(

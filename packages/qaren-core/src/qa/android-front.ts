@@ -114,6 +114,21 @@ export interface AndroidFailureFront {
   refusal: { code: AndroidFrontRefusalCode; message: string };
 }
 
+/** An opening's refusal in full: only the launcher in front leaves open what became of the app. */
+export function openingRefusalMessage(
+  { code, message }: AndroidFailureFront['refusal'],
+  waitedMs: number,
+  appAlive?: boolean,
+): string {
+  if (code !== FRONT_REFUSALS.launcher) return message;
+  const app = appAlive === undefined ? 'unknown' : appAlive ? 'running' : 'not running';
+  return `${message}; app: ${app}; ${openingWaited(waitedMs)}`;
+}
+
+export function openingWaited(waitedMs: number): string {
+  return `waited ${Math.round(waitedMs / 1_000)} s`;
+}
+
 // An advisory observation on a failure already decided by the walker. Neither an app
 // window nor an unreadable focus is a foreign front. This never obtains a UI hierarchy.
 export async function readAndroidFailureFront(
