@@ -258,6 +258,11 @@ export class QaDispatchContext {
     return false;
   }
 
+  // Whether the caller looks in the settle reads for words that may not stay.
+  get settleReadsWatched(): boolean {
+    return false;
+  }
+
   // Called with the reply of each settle read; ignored unless the caller of the action overrides it.
   async onSettleRead(_read: unknown): Promise<void> {}
 

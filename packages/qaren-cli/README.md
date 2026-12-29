@@ -6188,8 +6188,11 @@ On iOS that covers every alert and action sheet of the app, also one without a t
 Android an alert without any button is not recognised, and a `Modal` whose page still
 shows through is not an alert: words in one, or on the page behind it, count. A later
 step cannot rely on those words still being there. A message shorter than the gap
-between two readings (about 0.9 s on a busy iOS screen) can still be missed, and so can
-a message the platform does not list, such as an Android system toast. On iOS the early
+between two readings (about 0.9 s on a busy iOS screen and 0.7 s on an Android emulator,
+more on a slower device) can still be missed, and so can a message the platform does not
+list, such as an Android system toast. When the first reading after such a Tap shows no
+change, Android takes up to four more within about two seconds and stops at the first
+change; other Taps get no additional readings. On iOS the early
 readings carry no field values. Words already on screen before the Tap do not pass this
 way, also when the phone left them out of its list and React's part of that reading held
 them, such as the text of a control with a label of its own. A development build's

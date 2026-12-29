@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
+import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { DigestEntry, Screen } from '../../../dist/qa/screen.js';
 import {
@@ -317,6 +318,28 @@ test('G5: a step between gets no early reading', async () => {
 test('G5: a check on the next line gets no early reading', async () => {
   const plan = `1. Tap "save"\n✓ "${WORDS}"`;
   failedAt(await walkAfterTap({ after: during(0, 2_000, ...ONLY_EFFECT), plan }), 1);
+});
+
+test('G11: only a Tap directly before a quoted Wait asks for more settle readings', async () => {
+  const asked = async (plan: string): Promise<unknown> => {
+    let watched: unknown;
+    await walkAfterTap({
+      plan,
+      after: screens.gone,
+      setup: (deps) => {
+        const press = deps.press!;
+        deps.press = async (ref, context, ...rest) => {
+          watched = (context as QaDispatchContext).settleReadsWatched;
+          return press(ref, context, ...rest);
+        };
+      },
+    });
+    return watched;
+  };
+  const wait = `Wait for "${WORDS}" to appear`;
+  assert.equal(await asked(`1. Tap "save"\n2. ${wait}`), true);
+  assert.equal(await asked('1. Tap "save"'), false);
+  assert.equal(await asked(`1. Tap "save"\n✓ "Reminders"\n2. ${wait}`), false);
 });
 
 test('G7: a dead Tap still fails at the Tap', async () => {

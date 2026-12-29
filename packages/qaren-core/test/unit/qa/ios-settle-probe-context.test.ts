@@ -184,21 +184,23 @@ const label = {
   rect: { x: 21, y: 151, width: 360, height: 30 },
 };
 
+const health = (platform: 'ios' | 'android') =>
+  Response.json({
+    ok: true,
+    protocolVersion: 2,
+    commands: platform === 'ios' ? REQUIRED_IOS_COMMANDS : REQUIRED_ANDROID_COMMANDS,
+    capabilities: [
+      ...(platform === 'ios' ? REQUIRED_IOS_FEATURES : REQUIRED_ANDROID_FEATURES),
+      'PLATFORM_PRESENCE_V2',
+      'QA_READ_ONLY_V1',
+    ],
+  });
+
 // The runner answers every snapshot with one label; `settle` returns what the settle asked, hashed and decided.
 function answering(platform: 'ios' | 'android') {
   const requests: Record<string, unknown>[] = [];
   const answer = async (url: unknown, init?: { body?: unknown }) => {
-    if (String(url).endsWith('/health'))
-      return Response.json({
-        ok: true,
-        protocolVersion: 2,
-        commands: platform === 'ios' ? REQUIRED_IOS_COMMANDS : REQUIRED_ANDROID_COMMANDS,
-        capabilities: [
-          ...(platform === 'ios' ? REQUIRED_IOS_FEATURES : REQUIRED_ANDROID_FEATURES),
-          'PLATFORM_PRESENCE_V2',
-          'QA_READ_ONLY_V1',
-        ],
-      });
+    if (String(url).endsWith('/health')) return health(platform);
     const { commandId: _random, ...body } = JSON.parse(String(init?.body));
     requests.push(body);
     return Response.json({ ok: true, data: { nodes: [label] } });
@@ -252,7 +254,7 @@ class Listening extends QaDispatchContext {
   }
 }
 
-// QARE-1752: the early reading adds no device read and cannot change the settle.
+// QARE-1752: hearing the settle reads adds no device read and cannot change the settle.
 for (const platform of ['ios', 'android'] as const) {
   test(`S1: ${platform} settle asks and decides the same whether its reads are heard, ignored or fail in the hearer`, async () => {
     const settle = answering(platform);
@@ -289,3 +291,72 @@ for (const platform of ['ios', 'android'] as const) {
     );
   });
 }
+
+// An Android screen on a virtual clock, with the timing of a real emulator run: the settle starts 348 ms after the
+// send and a reading takes 300 ms and shows the screen as it was when it began. As on the device, a wait for a
+// window update notices only one that comes while it runs.
+async function androidSettle(
+  watched: boolean,
+  message?: { drawn: number; gone: number },
+  redrawEvery?: number,
+) {
+  answering('android');
+  let now = 348;
+  let reads = 0;
+  const app = (text: string) => ({ ...label, label: text, packageName: 'com.test' });
+  setAndroidFetch((async (url: unknown, init?: { body?: unknown }) => {
+    if (String(url).endsWith('/health')) return health('android');
+    const body = JSON.parse(String(init?.body)) as { command: string; timeoutMs?: number };
+    if (body.command === 'snapshot') {
+      reads += 1;
+      const open = message !== undefined && now >= message.drawn && now < message.gone;
+      now += 300;
+      return Response.json({ ok: true, data: { nodes: [app(open ? 'Reminder set' : 'Home')] } });
+    }
+    const end = now + body.timeoutMs!;
+    const updates = message ? [message.drawn, message.gone] : [];
+    if (redrawEvery && now >= 498) updates.push(now + redrawEvery);
+    const next = updates.filter((at) => at >= now && at < end).sort((a, b) => a - b)[0];
+    now = next ?? end;
+    return Response.json({ ok: true, data: { updating: next !== undefined } });
+  }) as typeof fetch);
+  class Watching extends Listening {
+    override get settleReadsWatched(): boolean {
+      return watched;
+    }
+  }
+  const context = new Watching(10_000, () => 0);
+  context.authorize();
+  const outcome = await waitForSettle({
+    platform: 'android',
+    capabilities: ['WINDOW_UPDATE'],
+    initialSnapshotHash: hashSnapshotNodes([app('Home')]),
+    probes: {
+      ...buildAndroidProbes('com.test', context),
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+  });
+  context.assertComplete();
+  return { outcome, reads, heard: context.heard.some((read) => read.includes('Reminder set')) };
+}
+
+for (const stays of [930, 2_000]) {
+  test(`S3: a message of ${stays} ms that Android draws during the first settle reading is still read`, async () => {
+    const { outcome, heard } = await androidSettle(true, { drawn: 600, gone: 600 + stays });
+    assert.equal(outcome.method, 'window-gate');
+    assert.equal(heard, true);
+    assert.equal(outcome.hierarchyChanged, true);
+  });
+}
+
+test('S4: a watched Android Tap without effect takes at most four more readings, another Tap none', async () => {
+  const quiet = await androidSettle(true);
+  assert.equal(quiet.outcome.hierarchyChanged, false);
+  assert.equal(quiet.reads, 4);
+  assert.equal((await androidSettle(true, undefined, 50)).reads, 5);
+  assert.equal((await androidSettle(false)).reads, 1);
+  assert.equal((await androidSettle(false, undefined, 50)).reads, 2);
+});

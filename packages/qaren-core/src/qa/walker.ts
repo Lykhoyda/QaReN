@@ -2765,6 +2765,9 @@ async function walkBlockScoped(
       override get coverScreenshotAllowed(): boolean {
         return !picturesWithheld();
       }
+      override get settleReadsWatched(): boolean {
+        return plannedPress && watching !== undefined;
+      }
       override async onSettleRead(read: unknown): Promise<void> {
         if (!plannedPress || !watching) return;
         const seen = await deps.settleScreen?.(read as ToolResult);

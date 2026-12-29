@@ -28,6 +28,8 @@ export interface SettleProbes {
   snapshotHash: () => Promise<string | null>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  // Whether a change that does not stay matters to the caller, such as a message its next step waits for.
+  readAgain?: boolean;
 }
 
 export interface WaitForSettleOpts {
@@ -45,6 +47,9 @@ export const SETTLE_DEFAULT_BUDGET_MS = 6000;
 export const SETTLE_MAX_BUDGET_MS = 30_000;
 const WINDOW_GATE_TIMEOUT_MS = 100;
 const WINDOW_GATE_SETTLED_SLEEP_MS = 50;
+const LATE_UPDATE_MS = 2000;
+const READ_AGAIN_MS = 400;
+const READ_AGAIN_MAX = 4;
 const SNAPSHOT_POLL_MAX = 10;
 const SNAPSHOT_POLL_INTERVAL_MS = 200;
 
@@ -80,13 +85,19 @@ export async function waitForSettle(opts: WaitForSettleOpts): Promise<SettleOutc
       // A busy JS thread can commit the effect after the 100ms gate: before
       // reporting "no change", wait once more for a window update inside the
       // remaining budget (the runner clamps the probe to 0..2000ms).
-      const reprobeMs = Math.min(remaining(), 2000);
-      if (change.hierarchyChanged === false && reprobeMs > 0) {
-        const lateUpdate = await probe(() => probes.isWindowUpdating!(reprobeMs));
-        if (lateUpdate === true) {
+      // That wait counts only an update that arrives while it runs, so one drawn during the read before it is
+      // lost. With readAgain the wait is cut into short ones, each followed by a read.
+      const until = Math.min(budgetMs, elapsed() + LATE_UPDATE_MS);
+      const waitMs = probes.readAgain ? READ_AGAIN_MS : LATE_UPDATE_MS;
+      let left = probes.readAgain ? READ_AGAIN_MAX : 1;
+      while (change.hierarchyChanged === false && elapsed() < until && left-- > 0) {
+        const lateMs = Math.min(until - elapsed(), waitMs);
+        const lateUpdate = await probe(() => probes.isWindowUpdating!(lateMs));
+        if (lateUpdate === true || (lateUpdate === false && probes.readAgain)) {
           const late = await postSettleChange(probes, initialSnapshotHash, probe);
           if (late.hierarchyChanged !== undefined) change = late;
         }
+        if (lateUpdate === null) break;
       }
       return { settled: true, method: 'window-gate', ms: elapsed(), probes: probeCount, ...change };
     }
@@ -243,5 +254,6 @@ export function buildAndroidProbes(bundleId?: string, qaContext?: QaDispatchCont
     },
     sleep: realSleep,
     now: () => Date.now(),
+    readAgain: qaContext?.settleReadsWatched,
   };
 }
