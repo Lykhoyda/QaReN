@@ -1553,6 +1553,22 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
             Some("line 2: "),
         ),
         (
+            "1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n",
+            &[][..],
+            Some("2"),
+            false,
+            IOS,
+            Some("line 2: "),
+        ),
+        (
+            "1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n",
+            &[][..],
+            Some("Metro"),
+            false,
+            IOS,
+            Some("line 2: "),
+        ),
+        (
             MIXED,
             &[][..],
             named,
@@ -1568,6 +1584,8 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
         let before = app.files();
         let copies = reader_copies();
         let mut command = app.development_dry_run(target);
+        // An input no plan names, whose value spells a line number.
+        command.env("QAREN_INPUT_COUNT", "2");
         if login {
             let refused = receipt_of(&app.development_dry_run(target).output().unwrap());
             assert_eq!(
@@ -1675,6 +1693,7 @@ fn a_development_build_dry_run_refuses_what_the_run_refuses() {
     // A usable key is what the core's Jev client accepts: not blank by JavaScript's trim, and one line.
     for key in [None, Some(" "), Some("\n"), Some("\t"), Some("\u{feff}")] {
         let mut command = app.development_dry_run(&[]);
+        command.env("QAREN_INPUT_COUNT", "2");
         if let Some(key) = key {
             command.env("TYPESAFE_API_KEY", key);
         }
@@ -1686,6 +1705,11 @@ fn a_development_build_dry_run_refuses_what_the_run_refuses() {
         assert!(
             detail.starts_with("the model must read line 2 of the plan"),
             "{key:?} {detail}"
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("failure: the model must read line 2 of the plan"),
+            "{key:?} {said}"
         );
     }
     let output = app

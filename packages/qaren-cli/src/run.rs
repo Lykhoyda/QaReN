@@ -422,6 +422,53 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
     )
 }
 
+const NOT_CHECKED_IOS_BUILD: &str = "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro";
+const NOT_CHECKED_ANDROID_BUILD: &str = "the Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro";
+const NOT_CHECKED_IPHONE_APP: &str = "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing";
+const NOT_CHECKED_SIMULATOR_APP: &str =
+    "the simulator, the installed app, its version, the Git worktree, the Xcode tools";
+const NOT_CHECKED_EMULATOR_APP: &str =
+    "the emulator, the installed app, its version, the Git worktree, the Android tools";
+const NOT_CHECKED_APK: &str = ", the APK file";
+const NOT_CHECKED_SIGN_IN: &str = ", the saved sign-in";
+const NEEDS_MODEL_TAIL: &str = ": a dry run sends nothing to the model, so the run can still refuse there; to have a line checked now, quote its target, or write the check as \u{2713} \"text\" without a number";
+const NO_KEY_HEAD: &str = "the model must read ";
+const NO_KEY_TAIL: &str = " of the plan, and no usable TYPESAFE_API_KEY is set";
+
+// A dry run's own words and line numbers, which masking leaves alone: a short key or input value that spells one of
+// them would otherwise hide what was not checked. Only a whole text of one of these forms counts.
+pub fn is_dry_run_fact(pointer: &str, text: &str) -> bool {
+    fn names_lines(text: &str) -> bool {
+        text.strip_prefix("lines ")
+            .or_else(|| text.strip_prefix("line "))
+            .is_some_and(|numbers| {
+                numbers
+                    .split(", ")
+                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    }
+    match pointer {
+        "/outcomes/not_checked" => {
+            let text = text.strip_suffix(NOT_CHECKED_SIGN_IN).unwrap_or(text);
+            let text = text.strip_suffix(NOT_CHECKED_APK).unwrap_or(text);
+            [
+                NOT_CHECKED_IOS_BUILD,
+                NOT_CHECKED_ANDROID_BUILD,
+                NOT_CHECKED_IPHONE_APP,
+                NOT_CHECKED_SIMULATOR_APP,
+                NOT_CHECKED_EMULATOR_APP,
+            ]
+            .contains(&text)
+        }
+        "/outcomes/needs_model" => text.strip_suffix(NEEDS_MODEL_TAIL).is_some_and(names_lines),
+        "/failure/detail" => text
+            .strip_prefix(NO_KEY_HEAD)
+            .and_then(|text| text.strip_suffix(NO_KEY_TAIL))
+            .is_some_and(names_lines),
+        _ => false,
+    }
+}
+
 // Returned before any device read, lease or run folder, so it names what only the run itself can check.
 fn dry_run_receipt(
     runner: &dyn Runner,
@@ -431,11 +478,11 @@ fn dry_run_receipt(
     model_lines: &[u64],
 ) -> Receipt {
     let not_checked = match req.platform {
-        Platform::Ios if !req.installed_app => "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro",
-        Platform::Android if !req.installed_app => "the Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro",
-        Platform::Ios if physical => "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing",
-        Platform::Ios => "the simulator, the installed app, its version, the Git worktree, the Xcode tools",
-        Platform::Android => "the emulator, the installed app, its version, the Git worktree, the Android tools",
+        Platform::Ios if !req.installed_app => NOT_CHECKED_IOS_BUILD,
+        Platform::Android if !req.installed_app => NOT_CHECKED_ANDROID_BUILD,
+        Platform::Ios if physical => NOT_CHECKED_IPHONE_APP,
+        Platform::Ios => NOT_CHECKED_SIMULATOR_APP,
+        Platform::Android => NOT_CHECKED_EMULATOR_APP,
     };
     let mut receipt = Receipt::new(
         verb(req),
@@ -446,10 +493,10 @@ fn dry_run_receipt(
     );
     let mut not_checked = not_checked.to_string();
     if req.app_file.is_some() {
-        not_checked.push_str(", the APK file");
+        not_checked.push_str(NOT_CHECKED_APK);
     }
     if login {
-        not_checked.push_str(", the saved sign-in");
+        not_checked.push_str(NOT_CHECKED_SIGN_IN);
     }
     receipt
         .outcomes
@@ -457,7 +504,7 @@ fn dry_run_receipt(
     if !model_lines.is_empty() {
         receipt.outcomes.insert(
             "needs_model".to_string(),
-            format!("{}: a dry run sends nothing to the model, so the run can still refuse there; to have a line checked now, quote its target, or write the check as \u{2713} \"text\" without a number", named_lines(model_lines)),
+            format!("{}{NEEDS_MODEL_TAIL}", named_lines(model_lines)),
         );
     }
     receipt.next_action = "re-run without --dry-run to test the app".to_string();
@@ -485,15 +532,17 @@ fn model_key_missing(runner: &dyn Runner, model_lines: &[u64]) -> Option<Failure
             !crate::redact::is_blank_key(&key) && !key.contains(['\r', '\n'])
         });
     (!model_lines.is_empty() && !usable).then(|| {
-        Failure::new(
+        let mut failure = Failure::new(
             "preflight",
             FailureCode::JevUnreachable,
-            format!(
-                "the model must read {} of the plan, and no usable TYPESAFE_API_KEY is set",
-                named_lines(model_lines)
-            ),
+            "",
             JEV_NEXT_ACTION,
-        )
+        );
+        failure.detail = crate::redact::OutputText::from_generated(format!(
+            "{NO_KEY_HEAD}{}{NO_KEY_TAIL}",
+            named_lines(model_lines)
+        ));
+        failure
     })
 }
 
