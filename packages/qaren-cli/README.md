@@ -5130,8 +5130,8 @@ open native sheet:
   native header, tab or pull-to-refresh control, a label of an element or a spoken value, such as
   a text and the label of a button, the labels of two buttons or two tabs; and words split over
   two texts when QaReN cannot read one of them as plain and the phone does not list it by its own
-  words, such as, beside a plain text, the text of a `TouchableOpacity` with a label of its own or
-  an animated text hidden from accessibility;
+  words, such as, beside a plain text, a text that animates itself and is hidden from
+  accessibility;
 - words the app stores with a decomposed accent, as on every screen;
 - words with a no-break space, in a label, a placeholder, a title or a spoken value, where the
   plan has a plain one;
@@ -5186,11 +5186,14 @@ as a web view, a map or a kind QaReN does not know, may draw words of its own.
 Beside such a view the check also stays unsure when a shown view that the phone
 may leave out holds words QaReN cannot read, such as animated text under an
 accessibility label. On iOS the app answers for such a text when it is on a
-control: it compares the quoted words with all text of that control. The check
-therefore passes above a bottom tab bar when no tab holds the words. It stays
+control: it compares the quoted words with all text of that control. Without a
+control it answers only for a text that only an animated view around it keeps
+from being plain. The check therefore passes above a bottom tab bar when no tab holds the words. It stays
 unsure when the texts of one tab hold them, also together, such as a badge number
 and the name after it, or when a view around the control has a label of its own.
-Words are never put together over two tabs.
+Native tab titles are never put together, nor are tab names drawn in a style QaReN cannot read.
+Tab names that only an animated view around them keeps from being plain are read like other such
+texts, so words that two of them can show together keep the check unsure.
 
 The check can still pass in these cases. Text behind a modal or an alert, or
 under another accessibility label, is missed when it is inside an animated view

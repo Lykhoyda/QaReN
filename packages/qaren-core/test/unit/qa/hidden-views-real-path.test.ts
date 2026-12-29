@@ -1701,6 +1701,19 @@ test('on iOS a check above a bottom tab bar settles for words that are nowhere',
       capitalsBar(),
       host('TrueSheetView', {}),
     ),
+    onTabs(
+      'a name in capitals beside a hidden Modal',
+      'Report saved',
+      'PASS',
+      capitalsBar(),
+      hidden(modal()),
+    ),
+    onTabs(
+      'a name in capitals in a Modal',
+      'Report saved',
+      'PASS',
+      host('RCTModalHostView', {}, [capitalsBar()]),
+    ),
     // The control's answer is not the text's own, so it lifts no doubt a window or a second element raises.
     onTabs(
       'a name in capitals behind an open sheet',
@@ -2334,6 +2347,12 @@ test('the known limits of the native sheet repair', () => {
     ),
     words('a placeholder with a no-break space', '10 EUR', emptyField('10\u00a0EUR')),
     words('a header title with a no-break space', '10 EUR', header('10\u00a0EUR')),
+    words(
+      'split over a text and a hidden text that animates itself',
+      HARBOR,
+      text('Harbor'),
+      hidden(animated(text('invoice'))),
+    ),
     overSheet(
       'a spoken number on a view that is not accessible, a form sheet over a hidden page',
       '40',

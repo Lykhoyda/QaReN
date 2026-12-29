@@ -490,7 +490,7 @@ const mayBeUnlisted = (
     outsideModal(typography, hosts, path, android)
   );
 };
-// The app compares a shown text it cannot report as plain together with all text of the outermost control around it. A
+// The app compares a text on a control that it cannot report as plain with all text of the outermost control around it. A
 // label on a view around that control hides more text than the app compared. A field's own label it compared too.
 const labelledAroundControl = (
   typography: HostTypography,
@@ -620,7 +620,7 @@ const carrierOf = (text: string): ((line: string) => boolean) => {
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
-// On iOS the same answer settles a shown text on a control that the app cannot report as plain.
+// On iOS the same answer settles a shown text the app cannot report as plain: on a control, or read by itself.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
 // for an alert of the app, 'page' for a page that iOS does not list and 'split' for words that texts may show together.
 function hiddenReactCarrier(

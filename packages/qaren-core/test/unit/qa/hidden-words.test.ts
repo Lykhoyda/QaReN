@@ -141,13 +141,22 @@ test('the app answers for shown views only on iOS beside a view without a size, 
   assert.deepEqual(await sent('android', flat('RCTRefreshControl')), none);
 });
 
+// A reply without what may differ from a read that asked nothing: the answers and the timing.
+const unanswered = (tree: any) => {
+  for (const h of tree.hostEvidence.hosts) delete h.words;
+  tree.hostEvidence.typography.durationMs = 0;
+  delete tree.verdict?.ageMs;
+  return tree;
+};
+
 const flatView = () => {
   const node = host('RCTView', { testID: 'flat' });
   node.stateNode = { measureInWindow: (cb: (...r: number[]) => void) => cb(10, 20, 374, 0) };
   return node;
 };
 
-// Intent: the captain allowed two codes or no answer for a text the app joins inside itself, never its words.
+// Intent: a text the app joins inside itself answers with one of two codes or not at all, and adds nothing else to
+// the reply.
 test('a text on an animated page answers only a code or nothing, joined or unreadable alike', async () => {
   const unreadableStyle = () =>
     host('RCTText', {
@@ -171,10 +180,21 @@ test('a text on an animated page answers only a code or nothing, joined or unrea
         );
         // Past the outer view, the flat one and the animated view that holds the texts.
         const answers = tree.hostEvidence.hosts.slice(2 + beside.length).map((h: Props) => h.words);
+        const unasked = await beginOn(
+          platform,
+          undefined,
+          host('RCTView', {}, [...beside, wrap({ entering: {} }, host('RCTView', {}, under))]),
+        );
         const asked = platform === 'ios' && beside.length > 0;
         assert.deepEqual(answers, asked ? expected : under.map(() => undefined), name);
         for (const words of ['Pewter', 'Walnut', 'Report saved', '"content":'])
           assert.equal(wire.includes(words), false, `${name}: ${words}`);
+        // Nothing but the codes sets this reply apart from a read that asked nothing.
+        assert.deepEqual(
+          unanswered(tree).hostEvidence,
+          unanswered(unasked.tree).hostEvidence,
+          name,
+        );
       }
     }
 });
@@ -188,8 +208,8 @@ test('a fifth long text that no animation reaches gets no answer', async () => {
 
 // Intent: comparing joined texts stays inside the time one read has, and a comparison cut short passes nothing.
 test('joined texts that the read has no time left to compare get no clear', async () => {
-  const spreadRunsLate = `const now = Date.now.bind(Date);
-    Date.now = () => now() + (new Error().stack.includes('at spread') ? 1e9 : 0);`;
+  const spreadRunsLate = (reads: number) => `const now = Date.now.bind(Date); let reads = 0;
+    Date.now = () => now() + (new Error().stack.includes('at spread') && ++reads > ${reads} ? 1e9 : 0);`;
   const page = () =>
     host('RCTView', {}, [
       flatView(),
@@ -197,7 +217,9 @@ test('joined texts that the read has no time left to compare get no clear', asyn
     ]);
   for (const [before, expected] of [
     ['', 'clear'],
-    [spreadRunsLate, undefined],
+    [spreadRunsLate(0), undefined],
+    // Ten places in the words, each asked of two texts, come before the last scan.
+    [spreadRunsLate(20), undefined],
   ] as const) {
     const { tree } = await capture(before, 'ios', 'Report saved', [page()]);
     assert.equal(tree.hostEvidence.hosts.at(-1).words, expected);
@@ -474,13 +496,7 @@ test('only an absence read answers, only for hidden hosts and unreadable text on
   );
   for (const secret of ['Balance', '4,210', 'Private note', 'Report saved'])
     assert.equal(asked.wire.includes(secret), false, secret);
-  const strip = (tree: any) => {
-    for (const h of tree.hostEvidence.hosts) delete h.words;
-    tree.hostEvidence.typography.durationMs = 0;
-    delete tree.verdict?.ageMs;
-    return tree;
-  };
-  assert.deepEqual(strip(asked.tree).hostEvidence, strip(today.tree).hostEvidence);
+  assert.deepEqual(unanswered(asked.tree).hostEvidence, unanswered(today.tree).hostEvidence);
 });
 
 // Hermes answers "Invalid UTF-8 code point" to a request that holds a raw emoji, and the check then ends unsure.

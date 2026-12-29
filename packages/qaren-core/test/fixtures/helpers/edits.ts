@@ -418,28 +418,22 @@ export const DECLARED_EDITS: EditList = {
         '    function spread(apart) {\n' +
         "      var bare = function(t) { return t.replace(asked.unseen, '').replace(/\\s+/g, ''); };\n" +
         '      var words = bare(asked.words), ends = [];\n' +
-        "      var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); });\n" +
+        "      var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); }).filter(Boolean);\n" +
+        '      // Out of time, the split is not ruled out: both scans then answer that a part matches.\n' +
         '      for (var at = 1; at < words.length; at++)\n' +
-        '        // Out of time, the split is not ruled out.\n' +
-        '        if (Date.now() >= deadline) return true;\n' +
-        '        else if (parts.some(function(p) { return p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);\n' +
-        '      return parts.some(function(p) { return ends.some(function(at) { return p.indexOf(words.slice(at)) === 0; }); });\n' +
-        '    }\n' +
-        '\n' +
-        '    // A window in front, as the evidence reads one: a closed sheet holds no view.\n' +
-        '    function framing(r, at) {\n' +
-        "      return asked.windows.test(r.hostType) && (r.hostType !== 'TrueSheetView' || hostRecords.some(function(c) { return c.node.parentHostIndex === at; }));\n" +
+        '        if (parts.some(function(p) { return Date.now() >= deadline || p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);\n' +
+        '      return parts.some(function(p) { return Date.now() >= deadline || ends.some(function(at) { return p.startsWith(words.slice(at)); }); });\n' +
         '    }\n' +
         '\n' +
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;\n' +
+        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, path = {};\n' +
         "      host.words = 'unread';\n" +
         '      var apart;\n' +
         '      try {\n' +
         '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
         '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
-        '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;\n' +
+        '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;\n' +
         '          // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.\n' +
         '          if (flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
         '            plain = false;\n' +
@@ -466,7 +460,10 @@ export const DECLARED_EDITS: EditList = {
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         "        // Behind a window, 'clear' on a shown text React does not hold as plain says the app read that text's own content.\n" +
         '        if (apart) read.push({ content: apart.content, host: host });\n' +
-        "        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear' && (!control || hostRecords.some(framing))) delete host.words;\n" +
+        '        // A window in front, as the evidence reads one: shown, not around this text, and a closed sheet holds no view.\n' +
+        "        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear' && (!control || hostRecords.some(function(r, at) {\n" +
+        "          return !path[at] && !this[at].hidden && asked.windows.test(r.hostType) && (r.hostType !== 'TrueSheetView' || hostRecords.some(function(c) { return c.node.parentHostIndex === at; }));\n" +
+        '        }, this))) delete host.words;\n' +
         '      } catch (_) {}\n' +
         "      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.\n" +
         "      if (plainView && host.words === 'unread') delete host.words;\n" +
