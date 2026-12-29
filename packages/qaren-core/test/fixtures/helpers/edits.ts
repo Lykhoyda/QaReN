@@ -350,6 +350,12 @@ export const DECLARED_EDITS: EditList = {
       to: '    function textStyle(props, inherited) {\n' + '      if (plain) return inherited;\n',
       count: 1,
     },
+    // A transform moves a text and cannot change its words, so the retry for them reads past it.
+    {
+      from: '        || (flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;\n',
+      to: '        || (!own && flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;\n',
+      count: 1,
+    },
     {
       from:
         '    function blockText(owner) {\n' +

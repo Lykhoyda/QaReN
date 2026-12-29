@@ -5071,8 +5071,10 @@ view. The app also answers for every other view in sight, except a nested text a
 cannot read as plain: it compares that view's text, label, title, placeholder or spoken value
 with the quoted words. A view it says does not hold them settles, also inside another element,
 and behind an open sheet or `Modal`. The app answers too for a text that only an animated view
-around it keeps from being plain, such as one in an animated scroll view, also on a page hidden
-from accessibility under a form sheet: that animation moves the text and cannot change its words. QaReN gets no content of such a text, so the app joins
+around it keeps from being plain, such as one in an animated scroll view, also when a transform
+moves it, such as a field's label, and also on a page hidden from accessibility under a form
+sheet: that animation moves the text and cannot change its words. QaReN gets no content of such a
+text, so the app joins
 these texts with the plain ones, and when they can show the words together it does not tell QaReN
 of any of these texts that it lacks the words. So the check can pass while a part-height native
 sheet is open and the words are nowhere.
@@ -5151,9 +5153,9 @@ The sheet rules have these other limits:
 - A share sheet's row that repeats a text of the open sheet, up to 10 percent smaller, still
   counts as that text, as a row of exactly the size of a text of the page does.
 - With the words nowhere, the check stays unsure when a text behind the sheet animates itself or
-  has a style QaReN cannot read, when the texts around it can show the words together (such as the
-  names of two tabs, one after the other), and over a form sheet whose page no navigator hides from
-  accessibility.
+  has a style QaReN cannot read (a transform in an animated view is not one), when the texts around
+  it can show the words together (such as the names of two tabs, one after the other), and over a
+  form sheet whose page no navigator hides from accessibility.
 - Beside a view without a size on iOS, the app no longer vouches for a text on a control that
   animates itself or has a style QaReN cannot read, such as a tab's name in capitals, while a sheet,
   `Modal` or full-window overlay is open, so the check stays unsure there with the words nowhere.

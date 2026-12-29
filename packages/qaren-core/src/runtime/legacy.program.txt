@@ -751,7 +751,7 @@
         || flattened.fontSizeMultiplier != null || flattened.dynamicTypeRamp != null
         || flattened.allowFontScaling != null || flattened.maxFontSizeMultiplier != null
         || (flattened.textTransform != null && flattened.textTransform !== 'none')
-        || (flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;
+        || (!own && flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;
       var size = flattened.fontSize == null ? inherited.fontSize : flattened.fontSize;
       var allow = props.allowFontScaling == null ? inherited.allowFontScaling : props.allowFontScaling;
       var max = props.maxFontSizeMultiplier == null ? inherited.maxFontSizeMultiplier : props.maxFontSizeMultiplier;
