@@ -67,6 +67,7 @@ fn interrupted_finite_build_retains_ownership_until_group_absence_is_proven() {
             std::fs::create_dir(&blocked_save).unwrap();
         }
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         if !pending {
             mock.expect_run(
                 "ps -A",
@@ -104,6 +105,7 @@ fn interrupted_finite_build_retains_ownership_until_group_absence_is_proven() {
         }
         if !pending {
             let mut recovery = MockRunner::new();
+            owner_gone(&mut recovery);
             recovery.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
             recovery.expect_run("simctl list", CmdOutput::success("{\"devices\":{}}"));
             let receipt = cleanup(&mut recovery, &repo, "core-run");
@@ -1315,6 +1317,136 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
     assert_eq!(receipt.cleanup["metro"], "removed", "{:?}", receipt.cleanup);
     assert!(!process_exists(run.core_pid));
     assert!(!process_exists(run.metro_pid));
+}
+
+const OWNER_REFUSAL: &str = "refused: the run's qaren process is alive or unproven gone";
+
+// Gives the run the lock that cleanup reports as `leg`, claimed as a run claims it, and no core.
+fn hold_only(record: &mut RunRecord, repo: &std::path::Path, leg: &str) -> std::path::PathBuf {
+    let lock_root = repo.join("locks");
+    record.resources.core = None;
+    if leg == "device_lease" {
+        let lease = qaren::lease::acquire(
+            &mut MockRunner::new(),
+            &lock_root,
+            qaren::scenario::Platform::Ios,
+            "selected-device",
+            &record.run_id,
+            None,
+        )
+        .unwrap();
+        let lock_dir = lease.lock_dir.clone();
+        record.resources.lease = Some(lease);
+        return lock_dir;
+    }
+    claim_build_lock(record, repo, "native-build-ios")
+}
+
+fn claim_build_lock(record: &mut RunRecord, repo: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let lock_root = repo.join("locks");
+    let holder = qaren::buildplan::LockHolder {
+        holder: format!("qaren-{}", record.run_id),
+        run_id: record.run_id.clone(),
+        identity: None,
+        at: "2026-08-12T16:00:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    assert!(matches!(
+        qaren::buildplan::claim_lock(
+            &mut MockRunner::new(),
+            &lock_root,
+            name,
+            &holder,
+            qaren::buildplan::LockPolicy::Strict,
+        ),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    let lock_dir = qaren::buildplan::lock_dir(&lock_root, name);
+    record.resources.build_lock = Some(qaren::runrecord::BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: holder.holder,
+    });
+    lock_dir
+}
+
+// Until its core starts, a check on an emulator holds only its lease; before and after its build slot, a prepare holds
+// only its build lock. A Metro may already run then.
+#[test]
+fn a_live_run_that_holds_only_one_lock_keeps_it_and_its_metro() {
+    for leg in ["device_lease", "build_lock"] {
+        let mut run = real_run();
+        let lock = hold_only(&mut run.record, &run.repo, leg);
+        run.record.save(&run.repo.join("runs")).unwrap();
+        let before = run.saved();
+
+        let receipt = run.cleanup_in_zone(None);
+        assert_eq!(receipt["result"], "refused", "{receipt}");
+        assert_eq!(receipt["cleanup"][leg], OWNER_REFUSAL, "{receipt}");
+        assert_eq!(receipt["failure"]["code"], "OWNERSHIP_UNPROVEN");
+        assert!(lock.exists());
+        assert!(process_exists(run.metro_pid));
+        assert_eq!(run.saved(), before);
+
+        run.end_owner();
+        let receipt = run.cleanup_in_zone(None);
+        assert_eq!(receipt["result"], "cleaned", "{receipt}");
+        assert_eq!(receipt["cleanup"][leg], "removed", "{receipt}");
+        assert_eq!(receipt["cleanup"]["metro"], "removed", "{receipt}");
+        assert!(!lock.exists());
+        assert!(!process_exists(run.metro_pid));
+    }
+}
+
+#[test]
+fn a_lock_held_alone_is_freed_only_when_the_owner_is_proven_gone() {
+    for leg in ["device_lease", "build_lock"] {
+        for (owner, freed) in [
+            ("unreadable", false),
+            ("unrecorded", false),
+            ("replaced", true),
+            ("ended", true),
+        ] {
+            let repo = common::temp_repo();
+            let mut record = common::base_record(
+                &repo,
+                &common::ios_scenario_yaml(8791),
+                "core-run",
+                Phase::Building,
+            );
+            let lock = hold_only(&mut record, &repo, leg);
+            let mut mock = MockRunner::new();
+            let start = match owner {
+                "unrecorded" => {
+                    record.prepare = None;
+                    None
+                }
+                "unreadable" => Some(CmdOutput::failed(1, "ps denied")),
+                "replaced" => Some(CmdOutput::success("Thu Aug 13 09:00:07 2026")),
+                _ => Some(CmdOutput::success("")),
+            };
+            if let Some(start) = start {
+                mock.expect_run("ps -p 999 -o lstart=", start);
+            }
+            record.save(&repo).unwrap();
+
+            let receipt = cleanup(&mut mock, &repo, "core-run");
+
+            let case = format!("{leg}, owner {owner}: {:?}", receipt.cleanup);
+            let expected = if freed { "removed" } else { OWNER_REFUSAL };
+            assert_eq!(receipt.cleanup[leg], expected, "{case}");
+            assert_eq!(receipt.result == ReceiptResult::Cleaned, freed, "{case}");
+            assert_eq!(lock.exists(), !freed, "{case}");
+            let stored = RunRecord::load(&repo, "core-run").unwrap().resources;
+            assert_eq!(
+                stored.lease.is_some(),
+                leg == "device_lease" && !freed,
+                "{case}"
+            );
+            assert_eq!(mock.remaining(), 0, "{case}");
+        }
+    }
 }
 
 // The two ends of the world's clocks (POSIX signs are reversed): at least one differs from the zone of this test.
@@ -3433,6 +3565,7 @@ fn an_unanswered_mapping_removal_keeps_the_adb_server_safe_until_the_next_cleanu
     assert_eq!(adb.mock.remaining(), 0);
 
     adb.device_answers_removals = true;
+    owner_gone(&mut adb.mock);
     script_borrowed_release_around_reverse(&mut adb.mock);
 
     let receipt = cleanup(&mut adb, &repo, "borrowed-run");
@@ -4505,9 +4638,7 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
         let mut mock = MockRunner::new();
         mock.adb_servers.push((5037, 41));
         owner_gone(&mut mock);
-        if phone {
-            owner_gone(&mut mock);
-        }
+        owner_gone(&mut mock);
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
         mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
         mock.expect_run(
@@ -4607,9 +4738,7 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
             let mut retry = MockRunner::new();
             retry.adb_servers.push((5037, 41));
             owner_gone(&mut retry);
-            if phone {
-                owner_gone(&mut retry);
-            }
+            owner_gone(&mut retry);
             retry.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
             retry.expect_run("shell pkill -INT -f", CmdOutput::failed(1, ""));
             retry.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
@@ -4777,6 +4906,7 @@ fn android_recorder_cleanup_recovers_after_device_rm_before_retirement_is_saved(
             .is_some());
         assert_eq!(runner.mock.remaining(), 0);
         runner.mock.calls.clear();
+        owner_gone(&mut runner.mock);
         owner_gone(&mut runner.mock);
         runner
             .mock
@@ -6489,4 +6619,47 @@ fn an_interrupted_dependency_install_keeps_its_install_lock_until_the_installer_
     assert_eq!(receipt.cleanup["build_lock"], "removed");
     assert!(!lock_dir.exists());
     assert_eq!(recovery.remaining(), 0);
+}
+
+// A qaren that cannot be proven gone may still be waiting for its installer, so an install lock stops the whole cleanup
+// before the installer's group is looked at. Any other build lock keeps itself and the lease, and the group is settled.
+#[test]
+fn an_unproven_owner_stops_the_whole_cleanup_only_during_a_dependency_install() {
+    for (lock_name, installing) in [("deps-install-0123456789abcdef", true), ("native-build-ios", false)] {
+        for owner in ["unreadable", "unrecorded"] {
+            let repo = common::temp_repo();
+            let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "core-run", Phase::Created);
+            let lease = hold_only(&mut record, &repo, "device_lease");
+            let lock = claim_build_lock(&mut record, &repo, lock_name);
+            record.resources.begin_build().unwrap();
+            record
+                .resources
+                .record_build_spawned(5000, Some(common::identity(5000, LSTART)))
+                .unwrap();
+            let mut mock = MockRunner::new();
+            if owner == "unreadable" {
+                mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "ps denied"));
+            } else {
+                record.prepare = None;
+            }
+            if !installing {
+                mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+            }
+            record.save(&repo).unwrap();
+            let before = std::fs::read(RunRecord::path(&repo, "core-run")).unwrap();
+
+            let receipt = cleanup(&mut mock, &repo, "core-run");
+
+            let case = format!("{lock_name}, owner {owner}: {:?}", receipt.cleanup);
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+            assert_eq!(receipt.cleanup["build_lock"], OWNER_REFUSAL, "{case}");
+            assert!(lock.exists() && lease.exists(), "{case}");
+            let after = std::fs::read(RunRecord::path(&repo, "core-run")).unwrap();
+            assert_eq!(after == before, installing, "{case}");
+            let others = ["build_process", "device_lease"].map(|leg| receipt.cleanup.get(leg).map(String::as_str));
+            let expected = if installing { [None, None] } else { [Some("absent"), Some(OWNER_REFUSAL)] };
+            assert_eq!(others, expected, "{case}");
+            assert_eq!(mock.remaining(), 0, "{case}");
+        }
+    }
 }

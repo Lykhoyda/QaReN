@@ -1357,6 +1357,7 @@ fn unbound_metro_groups_retain_worktrees_and_leases_until_positive_absence() {
             record.save(&root).unwrap();
             for attempt in 0..2 {
                 let mut mock = MockRunner::new();
+                mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
                 if signaled && attempt == 0 {
                     mock.expect_run("ps -p 5000", CmdOutput::success(&format!("{LSTART}\n")));
                     mock.expect_run("ps -p 5000", CmdOutput::success("S\n"));
@@ -1386,6 +1387,7 @@ fn unbound_metro_groups_retain_worktrees_and_leases_until_positive_absence() {
                 assert_eq!(runner.0.remaining(), 0);
             }
             let mut mock = MockRunner::new();
+            mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
             mock.expect_run("ps -p 5000", CmdOutput::failed(1, ""));
             mock.expect_run("lsof", CmdOutput::failed(1, ""));
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));

@@ -5086,6 +5086,7 @@ fn a_dead_holders_run_is_cleaned_up_and_its_lease_reclaimed_without_a_manual_ste
         let mut mock = MockRunner::new();
         script_preflight_until_lease(&mut mock, &repo);
         mock.expect_run("ps", CmdOutput::success(holder_ps));
+        mock.expect_run("ps -p 4242 -o lstart=", CmdOutput::success(holder_ps));
         mock.expect_run("lsof", free_port());
         mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
         script_unknown_admission(&mut mock);
@@ -5140,6 +5141,9 @@ fn a_dead_holder_without_a_matching_record_or_clean_proof_keeps_its_lease() {
         let mut mock = MockRunner::new();
         script_preflight_until_lease(&mut mock, &repo);
         mock.expect_run("ps", CmdOutput::success(""));
+        if case == "unproven build process" {
+            mock.expect_run("ps -p 4242 -o lstart=", CmdOutput::success(""));
+        }
         let mut req = request(&repo, &app, 30);
         req.fresh_install = true;
 

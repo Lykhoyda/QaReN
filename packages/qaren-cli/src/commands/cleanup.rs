@@ -561,6 +561,8 @@ fn cleanup_with_authority(
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("deps-install-"))
     });
+    // A run holds its lease before it has a core, and its build lock before and after the build slot.
+    let holds_lock = record.resources.lease.is_some() || record.resources.build_lock.is_some();
     let owner = match (
         producers
             || guarded_simulator
@@ -568,21 +570,25 @@ fn cleanup_with_authority(
             || guarded_iphone
             || cache_owned
             || guarded_build_slot
-            || guarded_install,
+            || holds_lock,
         &record.prepare,
     ) {
         (true, Some(prepare)) => Some(probe_pid_identity(runner, prepare)),
         _ => None,
     };
+    let owner_gone = matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign));
     if owner == Some(PidLiveness::AliveMatching)
         || ((guarded_simulator
             || guarded_phone
             || guarded_iphone
             || guarded_build_slot
             || guarded_install)
-            && !matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign)))
+            && !owner_gone)
     {
-        if had_runner {
+        // Retired drivers can leave their host on the simulator: the receipt names why it stays.
+        let runner_host_owed = record.resources.runner_driver_cleanup.is_some()
+            && !record.resources.runner_host_absent;
+        if had_runner || runner_host_owed {
             mark_runner_reason(&mut record, crate::failure::RecoveryReason::OwnerUnproven);
         }
         let mut legs = vec![(
@@ -596,8 +602,12 @@ fn cleanup_with_authority(
                 "build_slot"
             } else if guarded_install {
                 "build_lock"
-            } else {
+            } else if producers || cache_owned {
                 "core"
+            } else if record.resources.lease.is_some() {
+                "device_lease"
+            } else {
+                "build_lock"
             }
             .to_string(),
             owner_refusal(),
@@ -618,7 +628,6 @@ fn cleanup_with_authority(
     }
 
     if record.resources.core.is_some() {
-        let owner_gone = matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign));
         let outcome = if owner_gone {
             cleanup_core(runner, &mut record, runs_root, false)
         } else {
@@ -637,7 +646,6 @@ fn cleanup_with_authority(
     }
 
     if !record.resources.runner_drivers.is_empty() {
-        let owner_gone = matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign));
         let outcome = if owner_gone {
             cleanup_runner_drivers_with_policy(runner, &mut record, runs_root, policy)
         } else {
@@ -952,7 +960,11 @@ fn cleanup_with_authority(
             && record.resources.can_release_borrowed_ios_stop()
             && unclean.is_empty()
         {
-            release_lease_outcome(crate::lease::release(&lease))
+            if owner_gone {
+                release_lease_outcome(crate::lease::release(&lease))
+            } else {
+                owner_refusal()
+            }
         } else {
             retained_lease_outcome(&unclean, &record.run_id)
         };
@@ -968,10 +980,8 @@ fn cleanup_with_authority(
         .clone()
         .filter(|r| r.reader || r.staging)
     {
-        // Only this leg needs the owner proven gone; an unknown owner keeps its markers.
-        let outcome = if owner_alive
-            || !matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign))
-        {
+        // An unknown owner keeps its markers.
+        let outcome = if owner_alive || !owner_gone {
             owner_refusal()
         } else {
             let cleanup_identity =
@@ -1017,6 +1027,8 @@ fn cleanup_with_authority(
     if let Some(lock) = record.resources.build_lock.clone() {
         let outcome = if !record.resources.can_release_build_ownership() {
             Outcome::Unresolved("build process cleanup is unproven; build lock retained".into())
+        } else if !owner_gone {
+            owner_refusal()
         } else {
             release_recorded_lock(&lock, &record.run_id)
         };

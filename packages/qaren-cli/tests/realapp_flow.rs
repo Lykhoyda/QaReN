@@ -292,6 +292,10 @@ fn usb_prepare_refuses_contended_device_and_cleanup_stays_ownership_safe() {
     // never owned the device (absent), while this run's own build lock is
     // released — interruption leaves nothing dangling.
     let mut cleanup_mock = MockRunner::new();
+    cleanup_mock.expect_run(
+        &format!("ps -p {} -o lstart=", std::process::id()),
+        CmdOutput::success(""), // prepare owner exited
+    );
     let receipt = cleanup::cleanup(&mut cleanup_mock, &repo, &receipt.run_id);
     assert_eq!(
         receipt.result,
