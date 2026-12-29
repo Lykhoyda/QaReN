@@ -1464,8 +1464,8 @@ fn settle_session(left: &AllLeft, label: &str, leader: i32, end: bool) {
             unsafe { libc::kill(-leader, libc::SIGKILL) };
         }
         let members = session_members(leader);
-        // One in doubt gets no further signal and no wait: how long this waits can decide whether a caller gives back
-        // its install lock. The receipt still looks at it again.
+        // One in doubt does not by itself bring another signal or wait: how long this waits can decide whether a caller
+        // gives back its install lock. The receipt still looks at it again.
         let in_group = |members: &Vec<Member>| {
             let runs = |member: &Member| member.group == leader && member.life == Life::Running;
             members.iter().any(runs)
@@ -2634,10 +2634,28 @@ mod session_tests {
         let thread = libc::CLONE_VM | libc::CLONE_SIGHAND | libc::CLONE_THREAD;
         // SAFETY: only system calls, and nothing else uses `stack`.
         unsafe {
+            libc::alarm(60); // Ends it when the test cannot. A child of fork does not get its parent's alarm.
             libc::clone(wait, stack_end, thread, std::ptr::null_mut());
             libc::syscall(libc::SYS_exit, 0);
         }
         unreachable!()
+    }
+
+    // A child of fork that leads a session. However a test ends, this ends the child and its group, and collects it.
+    #[cfg(target_os = "linux")]
+    struct Leader(i32);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Leader {
+        fn drop(&mut self) {
+            // SAFETY: only this collects the child, so nobody else can have its number. The child goes first, because
+            // one that was killed adds no process to its group.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::kill(-self.0, libc::SIGKILL);
+                libc::waitpid(self.0, std::ptr::null_mut(), 0);
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2667,12 +2685,12 @@ mod session_tests {
             let pid = libc::fork();
             if pid == 0 {
                 libc::setsid();
-                libc::alarm(60); // Ends it when this test fails before it can.
                 end_first_thread(&mut stack);
             }
             pid
         };
         assert!(pid > 0);
+        let _ends = Leader(pid);
         let told = || {
             let left = AllLeft::default();
             settle_session(&left, "pnpm-install", pid, true);
@@ -2689,8 +2707,6 @@ mod session_tests {
             super::exited_unreaped(pid).unwrap()
         });
         let once_ended = told();
-        // SAFETY: waitpid writes nothing through a null pointer.
-        unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
         let named = format!("{pid} (from pnpm-install)");
         assert!(
             while_it_runs
@@ -2723,6 +2739,7 @@ mod session_tests {
             leader
         };
         assert!(leader > 0);
+        let _ends = Leader(leader);
         let children = format!("/proc/{leader}/task/{leader}/children");
         let mut worker = 0;
         wait_for("the worker did not start", || {
@@ -2751,14 +2768,14 @@ mod session_tests {
         let took = began.elapsed();
         let left = left.lock().unwrap();
         let while_it_ends = still_running(&left);
-        // SAFETY: the calls only name this process's own children and the thread it holds.
-        unsafe {
-            libc::waitpid(second, std::ptr::null_mut(), libc::__WALL);
-            libc::ptrace(libc::PTRACE_DETACH, second, none, none);
-        }
+        let how = libc::__WALL | libc::WNOHANG;
+        wait_for("the worker was not signalled", || {
+            // SAFETY: waitpid writes nothing through a null pointer.
+            unsafe { libc::waitpid(second, std::ptr::null_mut(), how) == second }
+        });
+        // SAFETY: ptrace gets no memory of this process.
+        unsafe { libc::ptrace(libc::PTRACE_DETACH, second, none, none) };
         wait_for("the worker did not end", || still_running(&left).is_none());
-        // SAFETY: as above.
-        unsafe { libc::waitpid(leader, std::ptr::null_mut(), 0) };
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
         assert_eq!(
             while_it_ends.unwrap(),
