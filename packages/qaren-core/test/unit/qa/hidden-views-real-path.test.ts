@@ -2123,9 +2123,16 @@ test('on iOS words behind an open native sheet never pass as gone beside a view 
     // Device QA saw this pass on iOS 27.2: the page under a form sheet is hidden from accessibility.
     overSheet(
       'split over two texts of a hidden page under a form sheet',
-      'invoice Sheet',
-      'react',
-      () => [hidden(sheetPage(text(HARBOR), text('Sheet'))), formSheet()],
+      'invoice Ledger',
+      'RCTText',
+      () => [hidden(sheetPage(text(HARBOR), text('Ledger'))), formSheet()],
+      listedSheet(0.9602),
+    ),
+    overSheet(
+      'the first of those two texts alone',
+      'invoice Ledger',
+      'PASS',
+      () => [hidden(sheetPage(text(HARBOR))), formSheet()],
       listedSheet(0.9602),
     ),
     behindSheet(
@@ -2157,6 +2164,15 @@ test('on iOS an unsure check beside a view with a testID and no height names tha
   assert.ok(masked.includes('no width or height (•••)'), masked);
   assert.ok(!masked.includes('"hint"'), masked);
   assert.ok(!(await reason(behind, 'android')).includes('no width or height'));
+  // The app withholds its answer for all four texts in the scroll view, which is not an incomplete read.
+  const split = () => [hidden(sheetPage(text(HARBOR), text('Ledger'))), formSheet()];
+  const joined = (privacy?: ObservedPrivacy) =>
+    reasonOf('invoice Ledger', split, 'ios', listed, privacy);
+  const unread = await joined();
+  assert.ok(unread.includes('cannot read all words of 4 views'), unread);
+  assert.ok(unread.includes(named), unread);
+  const hiddenHint = await joined(withheld);
+  assert.ok(hiddenHint.includes('no width or height (•••)'), hiddenHint);
 });
 
 // Intent: an animation that only moves a text, such as a keyboard-aware scroll view's, cannot change its words, so the

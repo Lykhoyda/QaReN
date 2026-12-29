@@ -689,8 +689,9 @@ function hiddenReactCarrier(
       (host.hidden !== true || evidence.hosts[node.text.ownerHostIndex].hidden === true)
     )
       continue;
-    if (host.words === undefined) answered = false;
     const type = node?.hostType ?? '';
+    // Beside a view without a size the iOS app withholds a hidden text's answer when texts may show the words together.
+    if (host.words === undefined && !(flat && platform === 'ios' && isText(type))) answered = false;
     if (
       !compared ||
       host.words !== 'clear' ||
