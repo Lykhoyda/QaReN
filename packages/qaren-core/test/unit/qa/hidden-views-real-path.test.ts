@@ -2126,7 +2126,7 @@ test('on iOS words behind an open native sheet never pass as gone beside a view 
       wrap({ animatedProps: {} }, text('0')),
     ),
     behindSheet('as a spoken number on a view that is not accessible', '40', 'RCTView', progress()),
-    // Device QA saw this stay unsure on iOS 27.2: a field's label that a transform centres.
+    // A fixed offset moves the label without animating its words, so only the scroll view counts as animated.
     overSheet('a field label that a transform moves', 'Copper refund', 'PASS', () => [
       sheetPage(movedLabel('Account name')),
       trueSheet(),
