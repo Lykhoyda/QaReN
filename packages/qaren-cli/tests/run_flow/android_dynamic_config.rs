@@ -35,7 +35,11 @@ fn script_fingerprint(mock: &mut MockRunner, evaluation: Evaluation) {
             CmdOutput::success(
                 &serde_json::json!({
                     "hash": hash,
-                    "sources": [{"type":"contents", "id":"expoConfig", "contents":CANARY}]
+                    "sources": [{
+                        "type": "contents",
+                        "id": "expoConfig",
+                        "contents": serde_json::json!({"extra": {"key": CANARY}}).to_string(),
+                    }]
                 })
                 .to_string(),
             )
