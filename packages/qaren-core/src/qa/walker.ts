@@ -1015,15 +1015,19 @@ interface UntilDrag {
   within: NativeNode['rect'];
 }
 
-// Undefined when the reading lost the frame of the list.
+// Undefined when the reading lost the frame of the list. Where what lies in front leaves the list no room for a drag, so
+// that the step sends none, the drag asked about is the one that the whole list would get.
 function listedDrag(
   { direction, distance, within }: UntilDrag,
   list: Element,
+  target: Target,
   screen: Screen,
   reads: NonNullable<WalkerDeps['coverReads']>,
 ): ListedDrag | undefined {
   const frame = elementFrame(list);
-  const start = reads.dragStart(direction, distance, within);
+  const start =
+    reads.dragStart(direction, distance, within) ??
+    reads.dragStart(direction, distance, scrollUntilStartBand(target, screen));
   if (!frame || !start) return undefined;
   const { x, y } = elementWindowOrigin(list) ?? { x: 0, y: 0 };
   const { testID } = list;
@@ -4910,7 +4914,7 @@ async function walkBlockScoped(
     const listed = screen.elements.some(isScrollContainer);
     // A cover that iOS left the list out for is gone once iOS lists the list, also when nothing tells more.
     const untold = listed && !held ? 'clear' : undefined;
-    const list = drag?.list && listedDrag(drag, drag.list, screen, reads);
+    const list = drag?.list && listedDrag(drag, drag.list, target, screen, reads);
     if (listed && !list) return untold;
     const layout = await layoutRead(reads);
     return (layout && listCover(target, screen, layout, list)) ?? untold;

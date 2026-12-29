@@ -3,7 +3,9 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { HELPERS_VERSION } from '../../../dist/injected-helpers.js';
 import { associateHeadings } from '../../../dist/qa/host-typography.js';
-import { validateReactHostEvidence } from '../../../dist/qa/screen.js';
+import { listCover } from '../../../dist/qa/list-cover.js';
+import { captureQaReact } from '../../../dist/qa/react-capture.js';
+import { join, validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { createSandbox, INJECTED_HELPERS } from '../helpers/inject-harness.js';
 import { devFreeze } from './rn-dev-freeze.ts';
 import { PRIVATE_INPUT_LIMITS } from '../../../dist/qa/private-input-limits.js';
@@ -804,8 +806,8 @@ test('only an initialized canonical renderer export may create a lazy public ins
   }
 });
 
-// Intent: a view with a testID and no height or width, such as a pull-to-refresh control at rest, no longer cuts the whole read short. A text without a size still does.
-test('finite zero-area facts are retained, and of the required measurements only a text still needs a positive area', async () => {
+// Intent: a required view with no height or width, such as a pull-to-refresh control at rest or an empty text, no longer cuts the read of the app short. QaReN marks the read when a text has no size.
+test('finite zero-area facts are retained, and only a text without a size marks the read as cut short', async () => {
   for (const [width, height] of [
     [0, 0],
     [0, 40],
@@ -819,11 +821,53 @@ test('finite zero-area facts are retained, and of the required measurements only
           : host('RCTView', kind === 'named' ? { testID: 'panel' } : {}, [], measure);
       const result = await digest(fixture(node).sandbox);
       const evidence = result.hostEvidence.typography;
-      assert.equal(evidence.complete, kind !== 'text', kind);
+      assert.equal(evidence.complete, true, kind);
       assert.deepEqual(evidence.nodes[0].rect, { x: -10, y: -20, width, height });
-      assert.ok(validateReactHostEvidence(result.hostEvidence), kind);
+      const read = validateReactHostEvidence(result.hostEvidence)?.typography;
+      assert.deepEqual(
+        [read?.complete, read?.zeroSizeOnly],
+        kind === 'text' ? [false, true] : [true, undefined],
+        kind,
+      );
     }
   }
+});
+
+// The bug: one empty text cut the read short, so nothing told of the cover and the drag closed it.
+test('the read of a screen with an empty text tells what covers its list', async () => {
+  const full: Measure = (cb) => cb(0, 0, 402, 874);
+  const list = host('RCTScrollView', { testID: 'list' }, [], (cb) => cb(0, 168, 402, 706));
+  const empty = (height: number) => text('', {}, (cb) => cb(0, 168, 402, height));
+  const dim = host('RCTView', { testID: 'dim', style: { backgroundColor: 'black' } }, [], full);
+  const screen = join(
+    [{ ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 402, height: 874 } }],
+    [],
+    'app',
+    { native: 'complete', react: 'complete' },
+  );
+  const cover = async (...views: Fiber[]) => {
+    const { sandbox } = fixture(host('RCTView', {}, views, full));
+    const client = {
+      isConnected: true,
+      withPrivateHelperWorld: (read: (evaluate: unknown) => unknown) =>
+        read(async (code: string) =>
+          JSON.parse(JSON.stringify(await vm.runInContext(code, sandbox))),
+        ),
+    };
+    // As the walk reads it: the capture checks the app's reply, and the walk checks what the capture returns.
+    const { hostEvidence } = await captureQaReact(client as never, true);
+    const layout = validateReactHostEvidence(hostEvidence);
+    assert.ok(layout);
+    return listCover({ phrase: 'row-20', quoted: 'row-20' }, screen, layout);
+  };
+  const over = {
+    kind: 'view',
+    testID: 'dim',
+    frame: { x: 0, y: 0, width: 402, height: 874 },
+  } as const;
+  assert.deepEqual(await cover(empty(20), list, dim), over);
+  assert.deepEqual(await cover(empty(0), list, dim), over);
+  assert.equal(await cover(empty(0), list), 'clear');
 });
 
 test('missing methods, throws and invalid rectangles omit geometry without invented identities', async () => {

@@ -787,9 +787,7 @@ export function validateReactHostEvidence(
   return {
     hosts,
     complete: value.complete,
-    ...(typography
-      ? { typography: wordsOf === undefined ? typography : markZeroSize(typography) }
-      : {}),
+    ...(typography ? { typography: markZeroSize(typography) } : {}),
     ...(wordsOf === undefined ? {} : { wordsOf }),
   };
 }

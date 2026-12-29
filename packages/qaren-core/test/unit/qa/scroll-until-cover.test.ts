@@ -601,6 +601,12 @@ for (const [name, lose] of Object.entries(LOST))
     await holds(covered, less, await uncovered(), `${NAMELESS} 0,0,402,874`);
   });
 
+test('a clear view that the step has named holds the drag while a view of unknown opacity lies over the list', async () => {
+  const doubtful = await uncovered(overScreen(null, { ...CLEAR, fade: 'unknown' }));
+  const covered = await uncovered(overScreen(null, CLEAR));
+  await holds(covered, doubtful, await uncovered(), `${NAMELESS} 0,0,402,874`);
+});
+
 test('a React Native Modal that the list renders holds the drag while a read loses its frames', async () => {
   const state = recorded('list');
   modalIn('RCTScrollContentView')(state);
@@ -643,6 +649,114 @@ const tabLists =
 const clearOnPage: Cover = (state) => {
   add(state, state.hosts[at(state, 'RCTScrollView')][0]!, 'RCTView', null, PAGE, CLEAR);
 };
+// The app says that a text on the screen has no width or no height. Such a text takes no touch.
+const besideEmptyText = (shown: Shown): Shown => {
+  Object.assign(shown.layout!.typography!, { complete: false, zeroSizeOnly: true });
+  return shown;
+};
+test('a cover beside a text without a size gets no drag, whether iOS lists the list or not', async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  for (const [shown, view] of [
+    [await under(state), 'the view "qa-dim"'],
+    [await uncovered(menu), `${NAMELESS} 0,0,402,874`],
+  ] as const) {
+    const { drags, reason } = await walk(DOWN, besideEmptyText(shown));
+    assert.deepEqual([drags, reason], [[], said(view)]);
+  }
+});
+test('a list beside a text without a size gets its drags', async () => {
+  const { drags, cause } = await walk(DOWN, besideEmptyText(await uncovered()));
+  assert.deepEqual([drags.length, cause], [6, 'scroll_target_absent']);
+});
+
+// iOS lists the two scroll bars of a pager over the list on its page, which leaves that list too little room for a drag.
+// With the target in that list the step has no drag to send; before iOS lists the target it drags the pager.
+async function onPage(listed: boolean | 'pager only', cover: Cover = () => {}): Promise<Shown> {
+  const state = recorded('list');
+  // The pager takes the row of the list, and every row from there on moves down by one.
+  const pager = state.rows.findIndex(([, type]) => type === 'ScrollView');
+  const holder = state.rows[pager][0];
+  for (const row of state.rows) if (row[0]! >= pager) row[0]! += 1;
+  state.rows.splice(pager, 0, [holder, 'ScrollView', 'pager', PAGE]);
+  state.rows[pager + 1][0] = pager;
+  if (listed === true) state.rows.push([pager + 1, 'StaticText', TARGET, [16, 1500, 300, 20]]);
+  if (listed === 'pager only') state.rows[pager + 1][1] = 'Other';
+  const upright = state.rows.push([pager, 'Other', null, [369, 116, 30, 613]]) - 1;
+  const level = state.rows.push([pager, 'Other', null, [0, 758, 402, 30]]) - 1;
+  const list = at(state, 'RCTScrollView');
+  const host = add(state, state.hosts[list][0]!, 'RCTScrollView', 'pager', PAGE);
+  state.hosts[list][0] = add(state, host, 'RCTScrollContentView', null, [0, 116, 804, 675]);
+  cover(state);
+  const bars = {
+    [upright]: 'Vertical scroll bar, 1 page',
+    [level]: 'Horizontal scroll bar, 2 pages',
+  };
+  return { screen: await reading(state, false, bars), layout: layout(state) };
+}
+// Sends no drag that the iPhone has no room for, as the handler of a scroll does.
+const refuseSmallBand = (deps: WalkerDeps) => {
+  const { scroll } = deps;
+  deps.scroll = async (...sent) =>
+    scrollDrag(scrollArgs(sent[0], sent[2], sent[3])).coords
+      ? scroll(...sent)
+      : { ok: false, mutation: 'none', error: 'SCROLL_BAND_TOO_SMALL' };
+};
+for (const [listed, name] of [
+  [true, 'whose target iOS lists'],
+  [false, 'whose target iOS does not list yet'],
+  ['pager only', 'that iOS leaves out while it lists the pager'],
+] as const)
+  test(`a clear view on the page of a pager, over a list ${name}, gets no drag and is named`, async () => {
+    const { drags, reason } = await walk(DOWN, await onPage(listed, clearOnPage), refuseSmallBand);
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
+  });
+for (const name of ['the list', 'what the list holds', 'what the pager holds'])
+  test(`a clear view on the page of a pager still holds the drag when a read loses the frame of ${name}`, async () => {
+    const covered = await onPage(false, clearOnPage);
+    const less = { ...covered, layout: structuredClone(covered.layout!) };
+    const { hosts, typography } = less.layout;
+    const { nodes } = typography!;
+    const lists = nodes.flatMap(({ hostType }, i) => (hostType === 'RCTScrollView' ? [i] : []));
+    const pager = lists.find((i) => hosts[i].testID === 'pager');
+    const list = lists.find((i) => i !== pager);
+    const holder = name === 'what the pager holds' ? pager : list;
+    for (const node of name === 'the list' ? [nodes[list!]] : nodes)
+      if (name === 'the list' || node.parentHostIndex === holder) delete node.rect;
+    const { drags, reason } = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : less));
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
+  });
+test('a short list on the page of a pager is not taken for a cover of the list on the next page', async () => {
+  const shown = await onPage(false, (state) => {
+    const [first, pager] = [at(state, 'RCTScrollView'), at(state, 'pager')];
+    const content = state.hosts.findIndex(([parent]) => parent === first);
+    state.hosts[content][3] = [0, 116, 402, 640];
+    add(state, content, 'RCTView', 'card', [0, 116, 402, 640], CLEAR);
+    const pages = state.hosts.findIndex(([parent]) => parent === pager);
+    const next = add(state, pages, 'RCTScrollView', 'next', [402, 116, 402, 675]);
+    add(state, next, 'RCTScrollContentView', null, [402, 116, 402, 2_000]);
+  });
+  assert.equal((await walk(DOWN, shown, refuseSmallBand)).drags.length, 6);
+});
+test('a page no longer than the screen, with a clear view over its row of cards, gets its drags', async () => {
+  // iOS can scroll such a page by the room it keeps for a header or a tab bar, which React does not report.
+  const shown = await uncovered((state) => {
+    state.hosts[at(state, 'RCTScrollContentView')][3] = [0, 116, 402, 640];
+    const page = at(state, 'RCTScrollContentView');
+    add(state, page, 'RCTScrollView', 'cards', [0, 300, 402, 456]);
+    add(state, page, 'RCTView', null, [0, 300, 402, 456], CLEAR);
+  });
+  assert.equal((await walk(DOWN, shown)).drags.length, 6);
+});
+test('a list on the page of a pager with nothing over it is dragged, or refused at once for its size', async () => {
+  const open = await walk(DOWN, await onPage(false), refuseSmallBand);
+  assert.deepEqual([open.drags.length, open.cause], [6, 'scroll_target_absent']);
+  const small = await walk(DOWN, await onPage(true), refuseSmallBand);
+  assert.deepEqual(small.drags, []);
+  assert.match(small.reason, /^SCROLL_BAND_TOO_SMALL/);
+  assert.ok(small.ms < 5_000, `gave up after ${small.ms} ms`);
+});
+
 test('a covered list in a tab is told from the list of another tab by its testID', async () => {
   const { drags, reason } = await walk(DOWN, await uncovered(tabLists(clearOnPage, 'notes')));
   assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
@@ -699,6 +813,28 @@ for (const line of [RIGHT, `1. Swipe left until "${CHIP}"`])
       [cause, row?.scrollBand],
       ['scroll_container_unreachable', { status: 'unreachable' }],
     );
+  });
+
+// The bug: the drag started on a word of a small menu, and nothing told of the clear view under it, which takes the
+// drag if the word does not.
+for (const [name, type, facts] of [
+  ['a text', 'RCTText', {}],
+  ['a view of unknown opacity', 'RCTView', { ownLayer: true, fade: 'unknown' }],
+] as const)
+  test(`a clear view gets no drag through ${name} of a small menu over it`, async () => {
+    const menu =
+      (under: Cover): Cover =>
+      (state) => {
+        under(state);
+        const box = add(state, at(state, 'app-root'), 'RCTView', null, [206, 280, 180, 87]);
+        add(state, box, type, null, [222, 300, 148, 48], facts);
+      };
+    const { drags, reason } = await walk(
+      RIGHT,
+      await uncovered(chips(menu(overScreen(null, CLEAR)))),
+    );
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+    assert.equal((await walk(RIGHT, await uncovered(chips(menu(() => {}))))).drags.length, 6);
   });
 
 test('a row of chips with nothing over it, or once a clear view has left, scrolls sideways to its chip', async () => {

@@ -6056,6 +6056,12 @@ reads React's layout before each drag on a list that iOS lists too, and asks whi
 takes the touch at the point where that drag starts. A view over the list there stops the
 step as above. A small see-through view elsewhere over the list does not.
 
+In a pager, an up or down drag scrolls the long list on the page, not the pager, so the
+step asks about that list. This also holds while iOS lists only the pager, or does not
+list the target yet. Where the views that iOS lists leave no room for a drag, the step
+asks about the point where a drag on the whole list would start. It names a cover there
+instead of refusing with `SCROLL_BAND_TOO_SMALL`.
+
 The step keeps the centred window drag, or its drag on the list that iOS lists, when no
 layout read has named a cover:
 
@@ -6070,8 +6076,9 @@ layout read has named a cover:
 - A native sheet of another library than `react-native-screens` or
   `@lodev09/react-native-true-sheet`, unless React lays it out over the list.
 - A list that iOS lists, under a view that React does not prove to take the touch, such
-  as one that Reanimated styles, because React does not know its opacity on the phone, or
-  a native view of another library. A drag can then still land on that view.
+  as one that Reanimated styles, because React does not know its opacity on the phone, a
+  text, or a native view of another library. A drag can then still land on that view. The
+  step does name another view between it and the list that is sure to take the touch.
 - A list that iOS lists, inside a page that scrolls up and down and holds the cover too:
   an up or down drag scrolls that page, and that may bring the target.
 - A list that iOS lists, while React has another list at the same place that nothing
@@ -6087,13 +6094,12 @@ drag once more.
 
 On a list that iOS lists, the band rules above apply first, and they know only the views
 that iOS lists. The step does not look for a cover over a list that iOS leaves out while
-iOS lists another scroll view, such as the pager around a page or a row of filter chips
-above the covered list. It drags that scroll view as before, and in a pager the drag can
-land on the cover. If iOS listed the list when a drag went out and leaves it out after a
-cover came, the step ends at once with the refusal `SCROLL_NAVIGATED`. It sends nothing
-more and does not name the cover, because the drag itself may have opened it. When the
-page in front has no list but a page kept behind it has one, a cover over both is named
-as covering that list.
+iOS lists another scroll view beside it, such as a row of filter chips above the covered
+list. It drags that scroll view as before. If iOS listed the list when a drag went out
+and leaves it out after a cover came, the step ends at once with the refusal
+`SCROLL_NAVIGATED`. It sends nothing more and does not name the cover, because the drag
+itself may have opened it. When the page in front has no list but a page kept behind it
+has one, a cover over both is named as covering that list.
 
 On Android, scroll-until ignores one view: the full-screen layer that Expo's
 dev menu keeps in a development build's window while it shows nothing. Android

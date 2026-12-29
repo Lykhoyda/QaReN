@@ -492,10 +492,10 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       count: 1,
     },
-    // Version 119: only a text without a size cuts the read short; the app takes such a view with a testID as measured.
+    // Version 119: the app takes a view with a testID and no size as measured. Version 121: a text without a size too.
     {
       from: '              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;\n',
-      to: "              if (measured.flat = measured.requiredMeasurement && !(width && height)) measured.hostType !== 'RCTText' ? flat = 1 : asked || (evidence.complete = false);\n",
+      to: "              if ((measured.flat = measured.requiredMeasurement && !(width && height)) && measured.hostType !== 'RCTText') flat = 1;\n",
       count: 1,
     },
     {
