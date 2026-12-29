@@ -104,9 +104,9 @@ function layersOf(evidence: ReactHostEvidence, skipped: (host: number) => boolea
 export function reactHitTest(
   evidence: ReactHostEvidence,
   frame: (rect: Rect) => Rect,
-  // Hosts hidden from accessibility still take touches; only the iOS frame-only press opts in.
+  // Hosts hidden from accessibility still take touches.
   hiddenIntercepts = false,
-  // A non-text host with no measured frame may lie over the point: unresolved. Frame-only press only.
+  // A non-text host whose frame the read lost may lie over the point, so a hit that it could take is unresolved.
   unmeasuredIntercepts = false,
 ): (x: number, y: number) => ReactHit {
   const nodes = evidence.typography?.nodes ?? [];

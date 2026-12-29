@@ -173,10 +173,13 @@ const dialog =
     const card = add(state, dim, 'RCTView', testID, [51, 317, 300, 240]);
     add(state, card, 'RCTText', testID && `${testID}-text`, [75, 341, 252, 200]);
   };
-const modal: Cover = (state) => {
-  const host = add(state, at(state, 'app-root'), 'RCTModalHostView', null, FULL);
-  add(state, host, 'RCTView', 'offer-card', [51, 317, 300, 240]);
-};
+const modalIn =
+  (holder: string): Cover =>
+  (state) => {
+    const host = add(state, at(state, holder), 'RCTModalHostView', null, FULL);
+    add(state, host, 'RCTView', 'offer-card', [51, 317, 300, 240]);
+  };
+const modal = modalIn('app-root');
 // react-native-true-sheet lays its host under everything and lets touches through it. The host stays when the sheet
 // closes; the container goes.
 const closedSheet: Cover = (state) => {
@@ -440,6 +443,15 @@ const SEEN_THROUGH: [string, Cover, string][] = [
     `${NAMELESS} 0,0,402,874`,
   ],
   ['a React Native Modal', modal, MODAL],
+  ['a React Native Modal that the list renders', modalIn('RCTScrollContentView'), MODAL],
+  [
+    'a React Native Modal that an animated view renders',
+    (state) => {
+      add(state, at(state, 'app-root'), 'RCTView', 'offers', FULL, { fade: 'unknown' });
+      modalIn('offers')(state);
+    },
+    MODAL,
+  ],
 ];
 for (const [name, cover, words] of SEEN_THROUGH)
   test(`${name} over a list that iOS still lists gets no drag, and the failure names it`, async () => {
@@ -560,32 +572,44 @@ const LOST: Record<string, (shown: Shown, state: Recorded) => Promise<void> | vo
     shown.screen = await reading({ ...state, rows }, false);
   },
 };
+// [covered] shows for 2 s and then [less], which tells less: no drag until the view leaves after 6 s and [open] shows.
+async function holds(covered: Shown, less: Shown, open: Shown, view: string): Promise<void> {
+  const held = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : less));
+  assert.deepEqual([held.drags, held.reason], [[], said(view)]);
+  let first = 0;
+  const left = await walk(
+    DOWN,
+    (_, ms) => (ms < 2_000 ? covered : ms < 6_000 ? less : open),
+    (deps) => {
+      const { scroll } = deps;
+      deps.scroll = async (...drag) => {
+        first ||= deps.now();
+        return scroll(...drag);
+      };
+    },
+  );
+  assert.deepEqual([left.drags.length, left.cause], [6, 'scroll_target_absent']);
+  assert.ok(first >= 6_000, `the first drag went out at ${first} ms`);
+}
 for (const [name, lose] of Object.entries(LOST))
   test(`a clear view that the step has named holds the drag while a read does not tell ${name}`, async () => {
     const state = recorded('list');
-    const open = await uncovered();
     overScreen(null, CLEAR)(state);
     const covered = await listing(state);
     const less = { ...covered, layout: structuredClone(covered.layout) };
     await lose(less, state);
-    const held = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : less));
-    assert.deepEqual([held.drags, held.reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
-    // The view leaves after 6 s, and a whole read says so.
-    let first = 0;
-    const left = await walk(
-      DOWN,
-      (_, ms) => (ms < 2_000 ? covered : ms < 6_000 ? less : open),
-      (deps) => {
-        const { scroll } = deps;
-        deps.scroll = async (...drag) => {
-          first ||= deps.now();
-          return scroll(...drag);
-        };
-      },
-    );
-    assert.deepEqual([left.drags.length, left.cause], [6, 'scroll_target_absent']);
-    assert.ok(first >= 6_000, `the first drag went out at ${first} ms`);
+    await holds(covered, less, await uncovered(), `${NAMELESS} 0,0,402,874`);
   });
+
+test('a React Native Modal that the list renders holds the drag while a read loses its frames', async () => {
+  const state = recorded('list');
+  modalIn('RCTScrollContentView')(state);
+  const covered = await listing(state);
+  const less = { ...covered, layout: structuredClone(covered.layout) };
+  for (const node of less.layout.typography!.nodes.slice(at(state, 'RCTModalHostView')))
+    delete node.rect;
+  await holds(covered, less, await uncovered(), MODAL);
+});
 
 // An app whose window starts 20 points down the screen: iOS counts from the screen, React from the window.
 const lowered = async (change: Cover): Promise<Shown> => {
@@ -605,29 +629,43 @@ test('a clear view gets no drag in a window that starts lower than the screen', 
 });
 
 // Only the testID that iOS and React share tells which of two lists at one place shows.
-const ownList =
-  (...ids: string[]): Cover =>
+const tabLists =
+  (cover: Cover, ...ids: string[]): Cover =>
   (state) => {
     inNativeTabs(state);
-    overPage(state);
-    const cover = state.hosts.at(-1)!;
-    cover[4] = { ...cover[4], ...CLEAR };
+    cover(state);
     ids.forEach((id, i) => {
       if (i === 0) state.rows.find(([, type]) => type === 'ScrollView')![2] = id;
       const lists = state.hosts.filter(([, type]) => type === 'RCTScrollView');
       lists[i][2] = id;
     });
   };
+const clearOnPage: Cover = (state) => {
+  add(state, state.hosts[at(state, 'RCTScrollView')][0]!, 'RCTView', null, PAGE, CLEAR);
+};
 test('a covered list in a tab is told from the list of another tab by its testID', async () => {
-  const { drags, reason } = await walk(DOWN, await uncovered(ownList('notes')));
+  const { drags, reason } = await walk(DOWN, await uncovered(tabLists(clearOnPage, 'notes')));
   assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
+});
+test('a clear view that the step has named holds the drag when the list of another tab takes the testID', async () => {
+  const [covered, less] = [tabLists(clearOnPage, 'notes'), tabLists(clearOnPage, 'notes', 'notes')];
+  const open = tabLists(() => {}, 'notes', 'notes');
+  await holds(
+    await uncovered(covered),
+    await uncovered(less),
+    await uncovered(open),
+    `${NAMELESS} 0,116,402,675`,
+  );
 });
 for (const [name, ids] of [
   ['without a testID', []],
   ['with one testID for both lists', ['notes', 'notes']],
 ] as const)
   test(`a list in a tab gets its drags while the list of another tab may be the one that shows, ${name}`, async () => {
-    assert.equal((await walk(DOWN, await uncovered(ownList(...ids)))).drags.length, 6);
+    assert.equal(
+      (await walk(DOWN, await uncovered(tabLists(clearOnPage, ...ids)))).drags.length,
+      6,
+    );
   });
 
 // A row of chips in the list, as iOS and React place it. The last chip lies beyond its right edge.

@@ -87,6 +87,11 @@ export function listCover(
 
   // The sheet or Modal the list is in, if any: only what is in there with the list can cover it.
   const presentedAround = (list: number) => lineage[list].find((host) => presented.includes(host));
+  // A host with what holds it on the phone. A sheet or Modal lies over the app, whatever renders it: a row of the list too.
+  const drawnIn = (host: number) => {
+    const end = lineage[host].findIndex((at) => presented.includes(at));
+    return end < 0 ? lineage[host] : lineage[host].slice(0, end + 1);
+  };
 
   const presentedOver = (list: number): number | undefined => {
     const around = presentedAround(list);
@@ -138,7 +143,7 @@ export function listCover(
       unmeasured: boolean,
     ): ReactHostEvidence['hosts'][number]['pointerEvents'] => {
       if (apart(host)) return 'none';
-      if (unmeasured && host !== list && holds(list, host)) return 'none';
+      if (unmeasured && host !== list && drawnIn(host).includes(list)) return 'none';
       if (clips(host) && !at(host) && !(unmeasured && !nodes[host].rect)) return 'none';
       const { fade, testID, pointerEvents } = hosts[host];
       if (drag && !holds(host, list)) {
@@ -156,20 +161,22 @@ export function listCover(
       const reached = hosts.map((host, i) => ({ ...host, pointerEvents: passing(i, unmeasured) }));
       return reactHitTest({ ...layout, hosts: reached }, (rect) => rect, true, unmeasured)(x, y);
     };
-    const onList = (hit: ReactHit) => hit === 'none' || (hit !== 'unresolved' && holds(list, hit));
+    const onList = (hit: ReactHit) =>
+      hit === 'none' || (hit !== 'unresolved' && drawnIn(hit).includes(list));
     const hit = hitBy(false);
     if (hit === 'unresolved') return hit;
     // A view whose frame this read lost may still lie over the list.
     if (hit === 'none' || onList(hit)) return onList(hitBy(true)) ? undefined : 'unresolved';
+    const over = drawnIn(hit);
     // The drag scrolls a page that holds both the list and what lies over it, and that may bring the target.
-    if (drag && !drag.sideways && lineage[hit].some((at) => holds(at, list) && scrollsUp(at)))
+    if (drag && !drag.sideways && over.some((at) => holds(at, list) && scrollsUp(at)))
       return undefined;
-    const takers = lineage[hit].filter((host) => at(host) && passing(host, false) !== 'box-none');
+    const takers = over.filter((host) => at(host) && passing(host, false) !== 'box-none');
     // iOS lists the list, so only a view that is sure to take the drag covers it. A native view of a type that is not
     // known here may pass touches on by rules of its own.
     const known = (host: number) => typeOf(host) === 'RCTView' || presentedKind(typeOf(host));
     const uncertain = (host: number) => hosts[host].fade === 'unknown' && !holds(host, list);
-    if (drag && (!takers.some(known) || lineage[hit].some(uncertain))) return 'unresolved';
+    if (drag && (!takers.some(known) || over.some(uncertain))) return 'unresolved';
     return takers.filter((host) => hosts[host].testID !== undefined).at(-1) ?? takers.at(-1);
   };
 
@@ -194,15 +201,13 @@ export function listCover(
     const candidates = own ?? [...lists, ...paint.unknown.filter(isList), ...pagers];
     if (candidates.some((host) => !nodes[host].rect || paint.unknown.includes(host)))
       return undefined;
-    // React may keep a list at the same place on a page that does not show. The drag is lost only if none gets it.
+    // React may keep a list at the same place on a page that does not show, and does not say which one shows.
     const covers = candidates
       .filter((host) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE))
       .map((host) => viewOver(host, drag.x, drag.y));
-    // The two reads may place one list apart.
-    if (!covers.length) return undefined;
-    if (covers.includes(undefined)) return 'clear';
-    const [cover] = covers;
-    return typeof cover === 'number' && !covers.includes('unresolved') ? named(cover) : undefined;
+    // The two reads may also place one list apart.
+    if (covers.every((cover) => cover === undefined)) return covers.length ? 'clear' : undefined;
+    return covers.every((cover) => typeof cover === 'number') ? named(covers[0]) : undefined;
   }
   let told = !paint.unknown.some(isList);
   for (const list of lists) {

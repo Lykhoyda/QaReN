@@ -611,19 +611,33 @@ const owned = (props: Record<string, unknown>, ...children: FiberSpec[]): FiberS
   props,
   children,
 });
-const fades = (...children: FiberSpec[]) =>
-  digest(children).hostEvidence.hosts.map(({ fade }: { fade?: string }) => fade);
+// What the private capture of a screen says of the fade of its hosts: a read with the layout, or an ordinary one.
+const fadesOf = async (layout: boolean, children: FiberSpec[]) => {
+  const root = { current: buildFiber({ name: 'Screen', children }) };
+  const sandbox = createSandbox({ fiberRoot: root.current });
+  // A capture is refused when the root it began with is gone, so each question gets the same one.
+  sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__.getFiberRoots = (id: number) =>
+    new Set(id === 1 ? [root] : []);
+  let read = vm.runInContext(`__QAREN.beginQaCapture(${layout})`, sandbox);
+  if (layout) {
+    await new Promise(setImmediate);
+    read = vm.runInContext(`__QAREN.readQaCapture('${read.id}')`, sandbox);
+  }
+  assert.equal(read.state, 'ready', JSON.stringify(read.diagnostic));
+  return JSON.parse(read.tree).hostEvidence.hosts.map(({ fade }: { fade?: string }) => fade);
+};
+const fades = (...children: FiberSpec[]) => fadesOf(true, children);
 
 // A drag was withheld from a list under a loading view that had faded out: iOS lets touches through it.
-test('a host says when it is faded out, and when only the phone knows', () => {
-  assert.deepEqual(fades(view(0), view(0.009), view(0.01), view(1), view()), [
+test('a host says when it is faded out, and when only the phone knows', async () => {
+  assert.deepEqual(await fades(view(0), view(0.009), view(0.01), view(1), view()), [
     'out',
     'out',
     ...Array(3).fill(undefined),
   ]);
   const node = { __getValue: () => 0, _children: [{ viewDescriptors: {} }] };
   assert.deepEqual(
-    fades(
+    await fades(
       owned({ style: [{ flex: 1 }, { viewDescriptors: {}, initial: {} }] }, view(1)),
       owned(
         { style: { transform: [{ translateX: { _isReanimatedSharedValue: true } }] } },
@@ -638,31 +652,38 @@ test('a host says when it is faded out, and when only the phone knows', () => {
   );
   // The style of an owner is that of its own host, not of what the host holds.
   const held = { ...view(1), children: [view(1)] };
-  assert.deepEqual(fades(owned({ style: { viewDescriptors: {} } }, held)), ['unknown', undefined]);
+  assert.deepEqual(await fades(owned({ style: { viewDescriptors: {} } }, held)), [
+    'unknown',
+    undefined,
+  ]);
 });
 
-// The read of a screen shares one second with every other fact about it.
-test('a style that repeats one object reads that object once', () => {
-  let reads = 0;
+// The read of a screen shares one second with every other fact about it, and only the layout's reader asks for the fade.
+test('a style that repeats one object is looked at once for the fade, and not at all without the layout', async () => {
+  let looks = 0;
   let style: unknown = new Proxy(
     { flex: 1 },
     {
       ownKeys: (target) => {
-        reads++;
+        looks++;
         return Reflect.ownKeys(target);
       },
     },
   );
   for (let level = 0; level < 5; level++) style = Array(10).fill(style);
-  assert.deepEqual(fades(owned({ style }, view(0))), ['out']);
-  assert.equal(reads, 1);
+  const screen = [owned({ style }, view(0))];
+  assert.deepEqual([await fadesOf(false, screen), looks], [[undefined], 0]);
+  // The layout itself looks at each object once too, for animations.
+  assert.deepEqual([await fadesOf(true, screen), looks], [['out'], 2]);
 });
 
-test('a host does not know its fade when the styles are more than one read may look at', () => {
+test('a host does not know its fade when the styles are more than one read may look at', async () => {
   const styles = (count: number) => Array.from({ length: count }, () => ({ flex: 1 }));
-  assert.deepEqual(fades(owned({ style: styles(100) }, view(0))), ['out']);
-  assert.deepEqual(fades(owned({ style: styles(200) }, view(0))), ['unknown']);
-  const many = fades(...Array.from({ length: 200 }, () => owned({ style: styles(100) }, view(0))));
+  assert.deepEqual(await fades(owned({ style: styles(100) }, view(0))), ['out']);
+  assert.deepEqual(await fades(owned({ style: styles(200) }, view(0))), ['unknown']);
+  const many = await fades(
+    ...Array.from({ length: 200 }, () => owned({ style: styles(100) }, view(0))),
+  );
   assert.deepEqual([many[0], many.at(-1)], ['out', 'unknown']);
 });
 

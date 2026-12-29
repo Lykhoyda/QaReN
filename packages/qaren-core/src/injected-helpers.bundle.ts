@@ -1379,7 +1379,7 @@ export const INJECTED_HELPERS = `
           if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;
           if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;
           if (touchKnown && touch.draw.clips) host.clips = true;
-          var fade = touchKnown && qaFade(fiber, fadeBudget);
+          var fade = fadeBudget && touchKnown && qaFade(fiber, fadeBudget);
           if (fade) host.fade = fade;
         } catch (_) {}
         hostEvidence.hosts.push(host);
@@ -1399,7 +1399,7 @@ export const INJECTED_HELPERS = `
       var iSeen = new WeakSet();
       var iScanned = 0;
       var iStart = Date.now();
-      var fadeBudget = { visits: 16384, until: typography ? typography.deadline : iStart + 3000 };
+      var fadeBudget = opts.typographyEvidence === true && typography ? { visits: 16384, until: typography.deadline } : null;
       var iEnqueued = iQueue.length;
       var iEnqueueTruncated = false;
       var iPruned = 0;
