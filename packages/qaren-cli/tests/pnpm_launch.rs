@@ -830,9 +830,11 @@ fn a_command_that_uses_the_private_terminal_neither_hangs_nor_leaves_what_it_pri
             &withheld,
         )
         .unwrap();
-    // Its log never says when it is done, and `none_live` allows only for a teardown: give the command its 10 s first.
+    // Its log never says when it is done. `none_live` allows only for a teardown, so its 3 s must start at the command's
+    // exit, not at the start and not when the group is empty.
     let until = Instant::now() + Duration::from_secs(10);
-    while !live(spawned.pgid).is_empty() && Instant::now() < until {
+    while !runner.child_exited(spawned.pid) {
+        assert!(Instant::now() < until, "the command did not end");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(none_live(spawned.pgid) && reaped(&mut runner, spawned.pid));
