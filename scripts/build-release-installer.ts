@@ -5,7 +5,7 @@
 // Usage: build-release-installer.ts --manifest <json> --installer <sh> --out <install.sh>
 // The release workflow and check-public-runner-assets.sh must produce the same bytes from the same
 // inputs, so the output depends on nothing else.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -54,7 +54,11 @@ ${installer}${INSTALLER_MARK}
 `;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Both sides resolved: the module URL names the real path, argv[1] the one typed, which may be a link.
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   const { values } = parseArgs({
     options: {
       manifest: { type: 'string' },

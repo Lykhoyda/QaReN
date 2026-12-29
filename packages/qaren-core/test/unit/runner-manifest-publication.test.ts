@@ -2526,7 +2526,10 @@ function publishedInstallerFixture(options: FixtureOptions = {}): Fixture {
 test('the public install.sh must be what its tag makes, and is never repaired', () => {
   const fixture = publishedInstallerFixture();
   try {
-    const good = runSweep(fixture);
+    // A linked temporary folder, as macOS's /var is, must not change the verdict.
+    const linked = join(fixture.root, 'tmp-link');
+    symlinkSync(fixture.gh.env.TMPDIR, linked);
+    const good = runSweep(fixture, { TMPDIR: linked });
     assert.ok(good.ok, good.failed?.stderr);
     assert.match(stepStdout(good, SWEEP_STEP), /public install\.sh for v\S+ matches its tag/);
 
@@ -2575,7 +2578,7 @@ test("the tag's generator runs without the GitHub token", () => {
   }
 });
 
-test('the gh stand-in downloads only inside its fixture folder, through links too', () => {
+test('the gh stand-in writes only inside its fixture folder, through links too', () => {
   const fixture = publishedFixture();
   const elsewhere = mkdtempSync(join(tmpdir(), 'gh-stub-elsewhere-'));
   try {
@@ -2595,6 +2598,19 @@ test('the gh stand-in downloads only inside its fixture folder, through links to
       assert.deepEqual(readdirSync(elsewhere), []);
     }
     assert.equal(download('--dir', fixture.root).status, 0);
+
+    const kept = join(elsewhere, 'kept');
+    writeFileSync(kept, 'kept');
+    symlinkSync(kept, fixture.gh.assetPath(TAG, 'linked.txt'));
+    write(fixture.root, 'linked.txt', 'uploaded');
+    const upload = spawnSync(
+      join(fixture.gh.bin, 'gh'),
+      ['release', 'upload', TAG, join(fixture.root, 'linked.txt')],
+      { env: { ...process.env, ...fixture.gh.env }, encoding: 'utf8' },
+    );
+    assert.equal(upload.status, 1);
+    assert.match(upload.stderr, /refusing to write/);
+    assert.equal(readFileSync(kept, 'utf8'), 'kept');
   } finally {
     fixture.cleanup();
     rmSync(elsewhere, { recursive: true, force: true });

@@ -30,7 +30,9 @@ const statePath = join(stateDir, 'state.json');
 const assetsDir = join(stateDir, 'assets');
 
 const argv = process.argv.slice(2);
-appendFileSync(join(stateDir, 'calls.jsonl'), JSON.stringify(argv) + '\n');
+const callsPath = join(stateDir, 'calls.jsonl');
+confine(callsPath);
+appendFileSync(callsPath, JSON.stringify(argv) + '\n');
 
 // Operands only: a flag that takes a value consumes it, so `--match-head-commit
 // <sha> <number>` still leaves the PR number as the operand.
@@ -86,6 +88,7 @@ function readState() {
 }
 
 function writeState(state) {
+  confine(statePath);
   writeFileSync(statePath, JSON.stringify(state, null, 2));
 }
 
@@ -219,7 +222,9 @@ if (group === 'release' && sub === 'view') {
   if (!state.releases[tag]) die('release not found');
   if (!has('--yes')) die('gh stub: refusing to delete without --yes');
   delete state.releases[tag];
-  rmSync(join(assetsDir, tag.replace(/[^\w.-]/g, '_')), { recursive: true, force: true });
+  const tagDir = join(assetsDir, tag.replace(/[^\w.-]/g, '_'));
+  confine(tagDir);
+  rmSync(tagDir, { recursive: true, force: true });
   writeState(state);
 } else if (group === 'release' && sub === 'download') {
   const tag = positional[2];
@@ -248,7 +253,9 @@ if (group === 'release' && sub === 'view') {
       die(`an asset called ${name} already exists — pass --clobber to replace it`);
     }
     const target = assetPath(tag, name);
-    mkdirSync(join(target, '..'), { recursive: true });
+    confine(dirname(target));
+    mkdirSync(dirname(target), { recursive: true });
+    confine(target);
     copyFileSync(file, target);
     release.assets[name] = { uploads: (release.assets[name]?.uploads ?? 0) + 1 };
   }

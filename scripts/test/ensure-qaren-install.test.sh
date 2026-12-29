@@ -25,7 +25,9 @@ check() {
 }
 
 tmp="$(mktemp -d)"
-trap 'chmod 755 "$tmp/read-only-tools" 2>/dev/null; rm -rf "$tmp"' EXIT
+# A second temporary folder, made later; named here so the trap never removes an inherited path.
+OUTSIDE=
+trap 'chmod 755 "$tmp/read-only-tools" 2>/dev/null; rm -rf "$tmp" ${OUTSIDE:+"$OUTSIDE"}' EXIT
 
 mkdir -p "$tmp/stubs" "$tmp/plugin/scripts" "$tmp/tools" "$tmp/minimal-tools"
 REQUIRED_TOOLS="uname dirname cat tar gzip shasum wc cut tr head du mktemp mkdir mv cp rm find ls sleep perl"
