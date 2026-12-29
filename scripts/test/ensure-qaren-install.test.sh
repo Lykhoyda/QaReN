@@ -1133,6 +1133,8 @@ check "removal: another program's qaren stays" other "$("$HOME/bin/qaren")"
 # Another home's install, ahead on PATH: the install keeps its link, and so does the removal.
 reset_home
 FOREIGN="$tmp/foreign/.qaren/runtime/$VERSION/bin/qaren"
+# It has to run, or `command -v` skips it and the removal never looks at it.
+mkdir -p "${FOREIGN%/*}"; printf '#!/bin/sh\n' > "$FOREIGN"; chmod 755 "$FOREIGN"
 ln -s "$FOREIGN" "$HOME/bin/qaren"
 from_stdin --link > /dev/null
 ln -sf "$FOREIGN" "$HOME/bin/qaren"
