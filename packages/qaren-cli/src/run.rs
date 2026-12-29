@@ -5833,6 +5833,7 @@ fn with_link_note(mut failure: Failure, ledger: &core::Ledger) -> Failure {
         [
             "duplicate-id",
             "app-alert-in-front",
+            "system-dialog-in-front",
             "keyboard-covered",
             "text-cut",
             PREVIOUS_PLAN_PRESS,
@@ -6113,7 +6114,11 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
 
 fn repeat_note(failure: &Failure, repeat: &Repeat) -> String {
     let next = failure.next_action.as_str();
-    if failure.subreason.as_deref() == Some("app-alert-in-front") {
+    // Their cure is on the device, so the words about an unchanged plan would send the reader the wrong way.
+    if matches!(
+        failure.subreason.as_deref(),
+        Some("app-alert-in-front" | "system-dialog-in-front")
+    ) {
         return format!(
             "{next} The same failure was recorded in run {}.",
             repeat.previous_run_id
@@ -7360,6 +7365,38 @@ mod last_screen_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // Intent: the advice for a start line that a system dialog covers is to answer the dialog. A second run that meets
+    // the same dialog must not call a re-run pointless, since the plan was never the cause.
+    #[test]
+    fn a_start_covered_by_a_system_dialog_keeps_its_advice_on_a_repeat() {
+        const NEXT: &str = "A system dialog covers the app, so QaReN could not look for the start text of line 2. Answer or close that dialog on the device, then run again.";
+        let root = runs_root("repeat-covered-start");
+        let mut seen = ledger_failure(screen());
+        seen.subreason = Some("system-dialog-in-front".into());
+        seen.suggestion = Some(OutputText::from_output(NEXT));
+        let refused = |record: &RunRecord| {
+            let core = || {
+                Failure::new(
+                    "prove",
+                    refusal_code("BLOCK_START_MISSING"),
+                    "BLOCK_START_MISSING: covered",
+                    "resolve the refusal, then re-run",
+                )
+            };
+            walk_failure(None, &core, Some(&seen), &root, record, None)
+        };
+        let mut first = record("check-20261030T081500Z", "abc");
+        let failure = refused(&first);
+        assert_eq!(failure.next_action.as_str(), NEXT);
+        first.failure = Some(failure);
+        first.save(&root).unwrap();
+        assert_eq!(
+            refused(&record("check-20261030T082000Z", "abc")).next_action.as_str(),
+            format!("{NEXT} The same failure was recorded in run check-20261030T081500Z.")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // Intent of the Open link step: a link that the app dropped shows only at the next line, so that line's advice names it.
     #[test]
     fn a_line_that_fails_right_after_a_passed_link_line_names_the_link() {
@@ -7406,7 +7443,12 @@ mod last_screen_tests {
             let other = advice(steps, 4, "absent", failed);
             assert!(!other.contains("ignored the link"), "{other}");
         }
-        for subreason in ["duplicate-id", "app-alert-in-front", "previous-plan-press"] {
+        for subreason in [
+            "duplicate-id",
+            "app-alert-in-front",
+            "system-dialog-in-front",
+            "previous-plan-press",
+        ] {
             let named = advice(vec![link(), row(3, "fail")], 3, subreason, failed);
             assert!(!named.contains("ignored the link"), "{subreason}: {named}");
         }

@@ -191,7 +191,7 @@ export interface ScreenNow {
 
 const CONTROL_KINDS: ReadonlySet<Kind> = new Set(['button', 'input', 'switch', 'link', 'cell']);
 
-const shown = (text: string): string =>
+export const shown = (text: string): string =>
   text.slice(0, MISS_TEXT).replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
 
 const names = (target: Target, element: Element, kind: Step['kind']): boolean =>

@@ -206,6 +206,7 @@ export interface LedgerFailure {
     | 'back-left-app'
     | 'app-process-changed'
     | 'app-alert-in-front'
+    | 'system-dialog-in-front'
     | 'app-alert-unanswered'
     | 'app-alert-not-closed'
     | 'text-cut'

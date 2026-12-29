@@ -29,6 +29,7 @@ import type { Judge } from '../../../dist/qa/questions.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { okResult, failResult } from '../../../dist/utils.js';
 import { choice, element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { systemDialogNodes } from './platform-presence-fixtures.ts';
 
 // Intent of the Open link step: a plan line that opens the app's own link while the app is open. It is sent
 // once, never to a blank app, and nothing QaReN writes holds any part of the link after its scheme.
@@ -83,25 +84,7 @@ const picture = (platform: Platform, testID: string) =>
       identifier: node.label === heading[platform] ? testID : '',
     })),
   );
-const alert = (labels: string[]) => {
-  const rect = { x: 57, y: 340, width: 288, height: 170 };
-  return read(
-    labels.map((line, index) => {
-      const [type, ...words] = line.split(' ');
-      return {
-        ref: `@e${index}`,
-        index,
-        depth: index ? 1 : 0,
-        ...(index ? { parentIndex: 0 } : {}),
-        type,
-        label: words.join(' '),
-        enabled: true,
-        hittable: true,
-        rect: index ? { x: 57 + 148 * (index - 1), y: 450, width: 140, height: 48 } : rect,
-      };
-    }),
-  );
-};
+const alert = (lines: string[]) => read(systemDialogNodes(lines));
 const PROMPT = () => alert(recorded.ios.promptNodes);
 const QUESTION = 'Open in “rn-dev-agent-test”?';
 // JUMP is iOS's own wording for an app that opens another one; ELSEWHERE is its question when a second installed

@@ -979,7 +979,12 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             out.push_str(&last_screen_table(screen));
         }
         if let Some(suggestion) = &failure.suggestion {
-            out.push_str(&format!("\nSuggested plan edit: {}\n", prose(suggestion)));
+            // The cure for a covered start is on the device; its own words name the one plan edit that can help.
+            let label = match failure.subreason.as_deref() {
+                Some("system-dialog-in-front") => "Suggested next step",
+                _ => "Suggested plan edit",
+            };
+            out.push_str(&format!("\n{label}: {}\n", prose(suggestion)));
         }
         if let Some(shot) = failure.screenshot.as_deref().and_then(screenshot_link) {
             out.push_str(&format!("\n![failure]({shot})\n"));
@@ -2112,6 +2117,36 @@ mod tests {
             "Suggested plan edit: consider adding, before line 2, the step that enables it"
         ));
         assert!(report.contains("Text inside app-text tags came from the app under test"));
+    }
+
+    // Intent: a start line that a system dialog covers is no fault of the plan, so its advice is not headed as an edit.
+    #[test]
+    fn the_advice_for_a_start_covered_by_a_system_dialog_is_not_headed_as_a_plan_edit() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "REFUSED", "path": "walk", "blocks": [],
+            "steps": [{ "block": "plan", "origin": "plan", "line": 2, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": "fail", "text": "starts on: \"Welcome\"" }],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "refusedPlanLine": 2, "llmTurns": 0, "escapes": 0, "recoveries": 0,
+            "failure": { "step": 2, "seen": "BLOCK_START_MISSING: covered",
+                "subreason": "system-dialog-in-front",
+                "suggestion": "Answer or close that dialog on the device, then run again." },
+        }))
+        .unwrap();
+        let report = render(&ReportInput {
+            installed_app: None,
+            video: None,
+            run_id: "check-test",
+            platform: "ios",
+            app_id: "com.example",
+            device: "test-device",
+            ledger: &ledger,
+        });
+        assert!(
+            report.contains("\nSuggested next step: Answer or close that dialog on the device, then run again."),
+            "{report}"
+        );
+        assert!(!report.contains("Suggested plan edit"), "{report}");
     }
 
     #[test]

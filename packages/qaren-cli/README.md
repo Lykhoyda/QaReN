@@ -1419,7 +1419,8 @@ When that next line fails (exit 1), `next_action` names the link line as a possi
 it already names another one, such as an app alert in front, a control behind the keyboard or
 a duplicate testID. When the run refuses there instead (exit 4), for example because the home
 screen or another app came in front on Android, `next_action` gives the advice for that refusal
-and does not name the link; only `BLOCK_START_MISSING` also names it. The link can still be the
+and does not name the link; only `BLOCK_START_MISSING` also names it, unless a
+[system dialog covers the start](#saved-blocks). The link can still be the
 cause, so check what the app does with it.
 
 These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` or `https`
@@ -2244,9 +2245,9 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | `--navigation-only` without `--installed-app` | Usage error (exit 2) | Add `--installed-app`, or omit `--navigation-only`. |
 | In navigation-only mode, a plan line types, asks a person to act, answers a dialog, uses the keyboard, double-taps or taps a target that is not listed, or the plan declares an input | `PLAN_NOT_NAVIGATION_ONLY` before any device work, with an entry per refused line; a declared input is refused first, without naming a line | Remove the line, or every line that uses an input. Only the app's owner adds a testID to `installedApp.navigationTargets`. |
 | Navigation-only mode with `--platform android`, or a runtime that does not confirm the mode | `CORE_REFUSED` | Run on iOS, with the runtime that ships with this `qaren`. |
-| In navigation-only mode, a system dialog is in front of the app on a simulator | `NAVIGATION_ONLY_DIALOG` | Answer the dialog by hand, then rerun. |
+| In navigation-only mode, a system dialog is in front of the app on a simulator, at any line but a [`starts on:` line it covers](#saved-blocks) | `NAVIGATION_ONLY_DIALOG` | Answer the dialog by hand, then rerun. |
 | In navigation-only mode, a step tried to send an input the mode does not allow | `INTERACTION_POLICY_VIOLATION`; nothing was sent | Report the code and run ID; this is a QaReN defect. |
-| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
+| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT`, or `BLOCK_START_MISSING` at a [`starts on:` line it covers](#saved-blocks) | Answer the prompt on the iPhone yourself, then rerun. |
 | The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
 | The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
 
@@ -2489,7 +2490,8 @@ is [navigation-only mode](#navigation-only-mode) with at least one listed testID
 it adds single taps on those testIDs, scrolls and `Go back`. QaReN's runner on the
 phone holds its own copy of the list and refuses any other input. QaReN never
 types on the phone and never answers a system prompt there; a prompt in front of
-the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
+the app ends the run with `IOS_OWNER_PROMPT_PRESENT`. A [`starts on:` line that it
+covers](#saved-blocks) can refuse with `BLOCK_START_MISSING` instead.
 
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
@@ -4932,7 +4934,8 @@ protected value, in which case they are masked whole. An installed-app run masks
 every testID unless its config says `show`; see
 [Screen text of an installed app](#screen-text-of-an-installed-app). `suggestion` is one plan edit
 for the miss reason; target-miss suggestions carry no app text and point to
-`failure.screen`. The suggestion supplies
+`failure.screen`. A start that a [system dialog covers](#saved-blocks) needs an answer to that dialog
+instead, so there `report.md` heads the advice "Suggested next step". The suggestion supplies
 the walk's `next_action`, subject to the [cleanup precedence](#ios-admission-and-cleanup).
 It describes what was observed and never
 proposes a Wait for an enabled state, because a quoted Wait passes on a disabled control.
@@ -4948,7 +4951,8 @@ passed after the oldest such failure, `failure.repeat.passed_since` names the ne
 guidance says the app can show the step a different screen on a re-run, such as
 a prompt it shows only once, instead of saying a re-run is unlikely to differ.
 For `evidence-incomplete`, the notice instead
-follows the existing re-run advice; `previous-plan-press` keeps its
+follows the existing re-run advice; for `system-dialog-in-front`, whose cure is on the device,
+only the earlier run is named after the advice; `previous-plan-press` keeps its
 `inspect_last_observed_screen` next action and records only `failure.repeat`
 ([step recovery](#step-recovery)). Plan identity and step-line comparison ignore
 QaReN's prepended broken-plan marker lines, so automatically flagging a saved
@@ -8393,6 +8397,16 @@ wait in the ledger and saved YAML. On a fresh walk and replay, QaReN waits up to
 `failure.code: BLOCK_START_MISSING` and exit code 4, without dispatching the block's
 actions: reach that screen before this block or re-record it. Uncertain visibility
 retains its screen-evidence refusal instead.
+
+When a system dialog is in front of the app as that wait ends, such as a permission question or a link
+question an earlier run left open, QaReN cannot tell whether the start is behind it. The refusal keeps
+its code and exit code, carries subreason `system-dialog-in-front` and names the dialog by its title, or
+on Android by its first text. Where screen text is [withheld](#input-value-masking), the reason stands in
+place of those words. QaReN presses nothing: answer or close the dialog on the device, then run again. If
+the dialog opens in every run, put a block with a dialog step, such as `Dismiss the dialog`, before this
+one; [navigation-only mode](#navigation-only-mode) and a physical iPhone answer no dialog, so the advice
+leaves that out there.
+
 Previously saved blocks with this declaration walk once and save the leading wait.
 
 A plain Scroll that [stayed unproven](#occluded-taps-and-focus) does not keep its
