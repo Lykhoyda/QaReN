@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { Writable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -374,40 +375,100 @@ test('a temp folder that cannot be created is TEST_TMP_SETUP and the command doe
   assert.deepEqual(readdirSync(outer), []);
 });
 
+// Preemption between mkdtempSync (or uv_spawn) and the guard's next JavaScript line is made
+// deterministic by blocking on fd 3 inside a builtin wrapper; syncBuiltinESMExports propagates the
+// wrapper to test-tmp-guard.mts's static named imports before the entry module links.
+const holdAfterMkdtemp = `data:text/javascript,${encodeURIComponent(
+  [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const realMkdtempSync = fs.mkdtempSync;',
+    'fs.mkdtempSync = function (...args) {',
+    '  const created = realMkdtempSync.apply(this, args);',
+    "  fs.writeSync(1, 'ready\\n');",
+    '  fs.readSync(3, Buffer.alloc(1));',
+    '  fs.closeSync(3);',
+    '  return created;',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join('\n'),
+)}`;
+
+const holdBeforeSpawnReturns = `data:text/javascript,${encodeURIComponent(
+  [
+    "import cp from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const realSpawn = cp.spawn;',
+    'cp.spawn = function (...args) {',
+    '  const spawned = realSpawn.apply(this, args);',
+    '  fs.readSync(3, Buffer.alloc(1));',
+    '  fs.closeSync(3);',
+    '  return spawned;',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join('\n'),
+)}`;
+
 for (const [signal, code] of [
   ['SIGTERM', 143],
   ['SIGINT', 130],
   ['SIGHUP', 129],
 ] as const) {
-  test(`${signal} sent to the guard reaches the command and the temp folder is removed`, async (t) => {
-    const outer = outerTmp(t);
-    // Its own process group, so a failing row can end the guard and its command together.
-    const child = spawn(
-      process.execPath,
-      [
-        guard,
-        '--',
+  for (const [title, preload] of [
+    [`${signal} sent to the guard reaches the command and the temp folder is removed`, null],
+    [
+      `${signal} arriving right after the temp folder is created ends with its signal code and removes the temp folder`,
+      holdAfterMkdtemp,
+    ],
+    [
+      `${signal} arriving before spawn returns in the guard reaches the command and removes the temp folder`,
+      holdBeforeSpawnReturns,
+    ],
+  ] as const) {
+    test(title, async (t) => {
+      const outer = outerTmp(t);
+      // Its own process group, so a failing row can end the guard and its command together.
+      const child = spawn(
         process.execPath,
-        '-e',
-        `require('node:fs').mkdirSync(${inTmp('held')}); console.log('ready'); setInterval(() => {}, 1000);`,
-      ],
-      { env: environment(outer), stdio: ['ignore', 'pipe', 'pipe'], detached: true },
-    );
-    t.after(() => {
-      try {
-        process.kill(-child.pid!, 'SIGKILL');
-      } catch {
-        // The group has already ended.
-      }
+        [
+          ...(preload === null ? [] : ['--import', preload]),
+          guard,
+          '--',
+          process.execPath,
+          '-e',
+          `require('node:fs').mkdirSync(${inTmp('held')}); console.log('ready'); setInterval(() => {}, 1000);`,
+        ],
+        {
+          env: environment(outer),
+          stdio: preload === null ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'pipe'],
+          detached: true,
+        },
+      );
+      const release = preload === null ? null : (child.stdio[3] as Writable);
+      release?.on('error', () => {});
+      t.after(() => {
+        release?.destroy();
+        try {
+          process.kill(-child.pid!, 'SIGKILL');
+        } catch {
+          // The group has already ended.
+        }
+      });
+      const ended = new Promise<number | null>((done) => child.once('exit', done));
+      const ready = new Promise<'ready'>((done) => child.stdout.once('data', () => done('ready')));
+      const late = () => sleep(10_000, 'timed out' as const, { ref: false });
+      assert.equal(await Promise.race([ready, ended, late()]), 'ready');
+      assert.equal(readdirSync(outer).length, 1);
+      child.kill(signal);
+      // Close the socketpair fd directly; net.Socket.end() with zero bytes defers shutdown and can
+      // leave readSync(3) blocked under load.
+      release?.destroy();
+      assert.equal(await Promise.race([ended, late()]), code);
+      assert.throws(() => process.kill(-child.pid!, 0), { code: 'ESRCH' });
+      assert.deepEqual(readdirSync(outer), []);
     });
-    const ended = new Promise<number | null>((done) => child.once('exit', done));
-    const ready = new Promise<'ready'>((done) => child.stdout.once('data', () => done('ready')));
-    const late = () => sleep(10_000, 'timed out' as const, { ref: false });
-    assert.equal(await Promise.race([ready, ended, late()]), 'ready');
-    child.kill(signal);
-    assert.equal(await Promise.race([ended, late()]), code);
-    assert.deepEqual(readdirSync(outer), []);
-  });
+  }
 }
 
 test('without a command the guard prints its usage and creates nothing', (t) => {

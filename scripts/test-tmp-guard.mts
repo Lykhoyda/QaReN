@@ -11,7 +11,7 @@
 //
 // SIGINT, SIGTERM and SIGHUP are passed on to the command, and the guard then waits for it to
 // exit before it removes the folder. A guard that is killed outright leaves its folder.
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -113,6 +113,11 @@ async function main(): Promise<number> {
     return 2;
   }
 
+  // Catch forwarded signals before creating the folder or starting the command so an early signal
+  // cannot end the guard first and leave the folder behind.
+  let child: ChildProcess | undefined;
+  for (const signal of FORWARDED) process.on(signal, () => child?.kill(signal));
+
   let root: string;
   try {
     root = mkdtempSync(join(tmpdir(), 'qaren-tmp-'));
@@ -134,13 +139,13 @@ async function main(): Promise<number> {
       const inherited = process.umask(0o777);
       process.umask(inherited | 0o022);
     }
-    const child = spawn(command[0]!, command.slice(1), {
+    const spawned = spawn(command[0]!, command.slice(1), {
       stdio: 'inherit',
       env: { ...process.env, TMPDIR: root },
     });
-    for (const signal of FORWARDED) process.on(signal, () => child.kill(signal));
+    child = spawned;
     status = await new Promise<number>((resolve) => {
-      child.on('error', (error) => {
+      spawned.on('error', (error) => {
         console.error(
           printable(
             `TEST_TMP_NOT_STARTED: cannot start ${command[0]}: ${error.message}; next: check the command name and PATH`,
@@ -148,7 +153,7 @@ async function main(): Promise<number> {
         );
         resolve(127);
       });
-      child.on('exit', (code, signal) =>
+      spawned.on('exit', (code, signal) =>
         resolve(signal ? 128 + constants.signals[signal] : (code ?? 1)),
       );
     });
