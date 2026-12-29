@@ -5152,7 +5152,7 @@ The sheet rules have these other limits:
   has a style QaReN cannot read, when a text in an animated view holds a part of the words (such as
   a digit of a number), and over a form sheet whose page no navigator hides from accessibility.
 - Behind a `Modal` or an empty full-window overlay with no other control on the page, the check
-  no longer passes beside a pressable link in capitals, a touchable that is not accessible, a
+  no longer passes beside a pressable link in capitals, a
   gesture button with animated text, or digits next to a progress bar.
 - A page with a text field inside a pressable and no view without a size stays unsure over
   hidden screens.

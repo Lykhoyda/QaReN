@@ -448,8 +448,8 @@ export const DECLARED_EDITS: EditList = {
         "        host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '        // QaReN gets no content of such a text, so it cannot join it to others: a text that holds a part is not marked.\n' +
-        "        if (apart && host.words === 'clear' && !(record.node.text.apart = !asked.part(apart.content.replace(asked.unseen, '').replace(/\\s+/g, ''))) && !control) delete host.words;\n" +
-        '      } catch (_) { own = 0; }\n' +
+        "        if (apart && host.words === 'clear') { if (!asked.part(apart.content.replace(asked.unseen, '').replace(/\\s+/g, ''))) record.node.text.apart = true; else if (!control) delete host.words; }\n" +
+        '      } catch (_) {}\n' +
         "      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.\n" +
         "      if (plainView && host.words === 'unread') delete host.words;\n" +
         '    }\n' +

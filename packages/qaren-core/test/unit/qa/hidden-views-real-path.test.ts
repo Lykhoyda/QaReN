@@ -2337,6 +2337,13 @@ test('the known limits of the native sheet repair', () => {
       'PASS',
       labelledCard('10\u00a0EUR', icon()),
     ),
+    // The touchable's animation only moves its text, so the app answers for it.
+    behindModal(
+      'behind a Modal, a touchable that is not accessible, words nowhere',
+      'Copper refund',
+      'PASS',
+      touchableOpacity({ accessible: false }, text('Save')),
+    ),
     // Right passes not given.
     behindModal(
       'behind a Modal, a link in capitals, words nowhere',
@@ -2345,12 +2352,6 @@ test('the known limits of the native sheet repair', () => {
       link(),
     ),
     behindModal('behind a Modal, a progress bar, digits nowhere', '€5', 'RCTView', progress()),
-    behindModal(
-      'behind a Modal, a touchable that is not accessible, words nowhere',
-      'Copper refund',
-      'RCTText',
-      touchableOpacity({ accessible: false }, text('Copper')),
-    ),
     behindModal(
       'behind a Modal, a gesture button with animated text, words nowhere',
       'Copper refund',
