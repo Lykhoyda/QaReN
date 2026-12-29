@@ -145,14 +145,14 @@ export function Home() {
           <h2>Your agent says it is done. Did anyone open the app?</h2>
           <div className="home-split__body">
             <p>
-              A coding agent checks its work the ways it can: types, lint, unit tests. It does not
-              tap through the app. A screen that never appears, a tap that lands on nothing or a
-              flow that breaks halfway gets past all of those and reaches review, or your users.
+              Types, lint and unit tests do not show that a screen appears or that a flow finishes.
+              A coding agent can tap through the app, but that alone does not settle which cases to
+              try, and the agent is grading its own change.
             </p>
             <p>
-              QaReN is the QA engineer on your agent's team. Your agent hands it the change and a
-              short plan of what to check; QaReN runs that plan in the real app and tells both of
-              you what happened.
+              QaReN is the QA engineer on your agent's team. Your agent scopes the change and writes
+              plans of what to check; QaReN runs them in the real app and tells both of you what
+              happened.
             </p>
           </div>
         </section>

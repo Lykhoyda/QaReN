@@ -238,17 +238,20 @@ PATH linking and existing-command protection.
 
 Once setup has passed, ask your agent in plain words:
 
-- "QA this feature": it checks a matching saved plan against the feature's screens in
-  source, writes a temporary plan for the journeys it lacks, then runs them on your working tree.
+- "QA this feature": it ranks the cases by risk, reuses saved plans and drafts temporary
+  ones for the journeys they lack, runs them on your working tree and reports what the
+  evidence covers.
 - "QA PR #12": it runs the plan at the pull request's head, and posts the result to the
   pull request only when you ask, after you confirm the plan and recording may be posted.
 - "Follow the run": it follows the latest run live.
 - "Report a QaReN bug": it drafts a sanitized GitHub issue about QaReN, shows it in full,
   and files it only after you confirm.
 
-What comes back: a verdict (PASS, FAIL, or a refusal that says what to fix); a report with
-one line per step and screenshots when available; on a pull request, a comment with the
-verdict, the tested commit, the plan lines and the video when it can be published.
+What comes back: a verdict (PASS, FAIL, or a refusal that says what to fix); a run report
+with one line per step and screenshots when available; for feature QA, a local QA report
+with one row per case and what is not covered; on a pull request you ask to publish, a
+comment with the verdict, the tested commit, the plan lines and the video when it can be
+published.
 
 The `using-qaren` skill takes a request through the [stages above](#how-it-works). The
 optional `discover` skill drafts the project profile.
