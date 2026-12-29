@@ -782,6 +782,55 @@ fn core_group_inventory_reads_a_process_whose_state_ps_cannot_report() {
     assert_eq!(mock.remaining(), 0);
 }
 
+// The bug: one row whose group Linux no longer names, for a process that ends or replaces itself, made the whole
+// list unknown, so cleanup kept the lease of a group that was gone.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_row_without_a_group_counts_only_for_the_group_the_kernel_still_names() {
+    use std::os::unix::process::CommandExt;
+    // A group of its own: the one this test inherits can be 1, which cleanup refuses.
+    let child = TestProcesses {
+        owner: std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+        groups: Vec::new(),
+    };
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    let (living, ended) = (child.owner.id() as i32, ended.id() as i32);
+    for (pid, recorded, told) in [
+        (ended, ended, "absent"),
+        (living, ended, "absent"),
+        (
+            living,
+            living,
+            "unresolved: process group remains but its leader ownership is unproven",
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let mut record = core_record(&repo);
+        let core = record.resources.core.as_mut().unwrap();
+        core.pgid = recorded;
+        core.identity = None;
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        // As procps prints group -1.
+        let list = CmdOutput::success(&format!("1 1 Ss\n{pid} 4294967295 S+\n"));
+        mock.expect_run("ps -A", list.clone());
+        if told != "absent" {
+            mock.expect_run("ps -A", list);
+        }
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+        assert_eq!(receipt.cleanup["core"], told, "{pid} {recorded}");
+        assert_eq!(lock.exists(), told != "absent", "{pid} {recorded}");
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
 #[test]
 fn core_group_unknown_initial_inventory_is_not_retried() {
     for inventory in [

@@ -1339,8 +1339,7 @@ fn session_members(leader: i32) -> std::io::Result<Vec<(i32, i32)>> {
         if session_of(pid)? != Some(leader) {
             continue;
         }
-        // SAFETY: getpgid only reads.
-        let Some(group) = looked_up(unsafe { libc::getpgid(pid) })? else {
+        let Some(group) = group_of(pid)? else {
             continue;
         };
         if !ended(pid)? {
@@ -1353,6 +1352,11 @@ fn session_members(leader: i32) -> std::io::Result<Vec<(i32, i32)>> {
 fn session_of(pid: i32) -> std::io::Result<Option<i32>> {
     // SAFETY: getsid only reads.
     looked_up(unsafe { libc::getsid(pid) })
+}
+
+pub(crate) fn group_of(pid: i32) -> std::io::Result<Option<i32>> {
+    // SAFETY: getpgid only reads.
+    looked_up(unsafe { libc::getpgid(pid) })
 }
 
 // What getsid or getpgid just answered; None for a process that is gone. A refusal is an error: that process can be alive.
@@ -2663,5 +2667,21 @@ mod session_tests {
                 "{told}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_group_that_the_kernel_refuses_to_name_leaves_the_process_list_unknown() {
+        use crate::adapters::metro::{group_presence, GroupPresence};
+        use crate::exec::{CmdOutput, MockRunner};
+        let pid = std::process::id();
+        let looks = std::thread::spawn(move || {
+            refuse(libc::SYS_getpgid);
+            let mut runner = MockRunner::new();
+            let list = format!("1 1 Ss\n{pid} 4294967295 S+\n");
+            runner.expect_run("ps -A", CmdOutput::success(&list));
+            group_presence(&mut runner, 9000)
+        });
+        assert_eq!(looks.join().unwrap(), GroupPresence::Unknown);
     }
 }
