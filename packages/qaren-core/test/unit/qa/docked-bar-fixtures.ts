@@ -21,7 +21,23 @@ export interface BarScreen {
   everyView: BarRow[];
   hosts: HostFact[];
   controls?: { role: string; text: string; hostIndex: number }[];
+  // What React says of the words of a text, by host. The recordings leave it out.
+  words?: Record<number, ReturnType<typeof textFacts>>;
 }
+
+// A text as React's reader reports it, or one that it could not read whole.
+export const textFacts = (content?: string, authoredLabel = 'absent') => ({
+  accessibility: { accessible: 'true', authoredLabel },
+  text:
+    content === undefined
+      ? { kind: 'unsupported' }
+      : {
+          kind: 'block',
+          content,
+          runs: [{ start: 0, end: content.length, fontSize: 14 }],
+          scaling: { allowFontScaling: true, maxFontSizeMultiplier: 0 },
+        },
+});
 
 const bars = (phone: string): Record<string, BarScreen> =>
   JSON.parse(
@@ -33,6 +49,12 @@ const bars = (phone: string): Record<string, BarScreen> =>
 
 export const recordedBar = (name: string, phone: 'iphone-17' | 'iphone-se' = 'iphone-17') =>
   structuredClone(bars(phone)[name]);
+
+function hostEvidence(bar: BarScreen) {
+  const evidence = rawHosts(bar);
+  for (const node of evidence.typography.nodes) Object.assign(node, bar.words?.[node.hostIndex]);
+  return evidence;
+}
 
 export async function barReading(
   bar: BarScreen,
@@ -65,7 +87,7 @@ export async function barReading(
     // A walk reads React's hosts with every view only, and its controls each time.
     react: async () => ({
       interactive: structuredClone(bar.controls ?? []),
-      ...(withReact ? { hostEvidence: rawHosts(bar) } : {}),
+      ...(withReact ? { hostEvidence: hostEvidence(bar) } : {}),
     }),
   });
 }

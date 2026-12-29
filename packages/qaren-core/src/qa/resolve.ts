@@ -14,6 +14,7 @@ import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
 import { accessoryBarOf, hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
+import type { HostTypography } from './host-typography.js';
 import { inside, isRaised, letsTouchesThrough, mayLieOver, paintOrder } from './react-hit-test.js';
 import {
   type Element,
@@ -1205,6 +1206,19 @@ function keyboardViewsOver(bar: Rect, screen: Screen): readonly Element[] {
 const cutsOff = ({ hosts, typography }: ReactHostEvidence, host: number): boolean =>
   typography?.nodes[host].hostType === 'RCTScrollView' || hosts[host].clips === true;
 
+// Of the [views] on the app's bars that have an element's frame, those that can be its own. React lists the words of
+// every bar, docked or not, and different words can have one frame. So where a view has the element's words, a text with
+// others is not its own. A text that an app labels, or that React's reader could not read whole, has no words here.
+function withOwnWords(element: Element, views: HostTypography['nodes']): HostTypography['nodes'] {
+  const words = ({ text, accessibility }: (typeof views)[number]) =>
+    text.kind === 'block' && accessibility?.authoredLabel === 'absent'
+      ? text.content.trim()
+      : undefined;
+  const own = element.label?.trim();
+  if (!own || !views.some((view) => words(view) === own)) return views;
+  return views.filter((view) => [own, undefined].includes(words(view)));
+}
+
 // Which of the app's views lies on top at a point, of those that take touches; undefined without React's evidence. With
 // the frame of a docked [bar], only what the app's bars hold: React tells the words of each bar, not which one is docked.
 function reactTouchAt(screen: Screen, x: number, y: number, bar?: Rect) {
@@ -1220,8 +1234,8 @@ function reactTouchAt(screen: Screen, x: number, y: number, bar?: Rect) {
     ? typography.nodes.filter(({ hostIndex }) => barOf(hostIndex) !== undefined)
     : typography.nodes;
   // Every view at the point that can be the element's, since a cover can share the element's frame.
-  const viewsOf = (element: Element) =>
-    nodes.filter(
+  const viewsOf = (element: Element) => {
+    const views = nodes.filter(
       ({ hostIndex, rect }) =>
         rect &&
         pointInside(x, y, native(rect)) &&
@@ -1236,6 +1250,8 @@ function reactTouchAt(screen: Screen, x: number, y: number, bar?: Rect) {
               tolerance: bar ? 0.001 : 0,
             })),
     );
+    return bar && !element.testID ? withOwnWords(element, views) : views;
+  };
   // For an element React does not list the answer is no.
   const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
     const views = viewsOf(element);
@@ -1496,8 +1512,9 @@ function laterViews(
     const unseen = named.filter((host) => lost.includes(placeOf[host]!));
     if (unseen.length) return unseen;
     const frame = elementFrame(element);
-    const same = frame ? framed(frame) : [];
-    if (same.length) return same;
+    const same = (frame ? framed(frame) : []).map((host) => typography.nodes[host]);
+    if (same.length)
+      return (bar ? withOwnWords(element, same) : same).map(({ hostIndex }) => hostIndex);
     // iOS lists rows React does not, such as a native header's title: what holds the row stands for it.
     for (const holder of ancestorsOf(element)) {
       const held = elementFrame(holder);

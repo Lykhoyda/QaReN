@@ -7,7 +7,13 @@ import { parsePlan } from '../../../dist/qa/plan.js';
 import { fieldView, scrollUntilEvidence } from '../../../dist/qa/resolve.js';
 import { dockedBarOf } from '../../../dist/qa/screen.js';
 import { runPlan } from '../../../dist/qa/walker.js';
-import { barReading, recordedBar, type BarRow, type BarScreen } from './docked-bar-fixtures.ts';
+import {
+  barReading,
+  recordedBar,
+  textFacts,
+  type BarRow,
+  type BarScreen,
+} from './docked-bar-fixtures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import type { Frame } from './paint-cover-fixtures.ts';
 
@@ -252,6 +258,55 @@ test("a Wait takes no view of the page for one of the bar's, not even under the 
   tools.hosts.push([page, 'RCTView', 'bar-finish', at, { ownLayer: true, order: 50 }]);
   tools.hosts.push([page, 'RCTImageView', null, [0, 0, 402, 44], { ownLayer: true, order: 51 }]);
   for (const quoted of ['Finish', 'bar-finish']) await passes(quoted, tools);
+});
+
+// "Field 3 of 6" on the docked bar, and in its frame a text of another bar of the app under a view as large as that bar.
+// [other] is what React says of that text.
+const besideCovered = (other: ReturnType<typeof textFacts>, testID?: string): BarScreen => {
+  const tools = recordedBar('tools');
+  const { hosts } = tools;
+  const textBeside = (id: string, order: number) => {
+    const [bar] = hosts.find(([, , named]) => named === id)!;
+    return hosts.findIndex(
+      ([on, type, , , facts]) => on === bar && type === 'RCTText' && facts.order === order,
+    );
+  };
+  const [word, covered] = [textBeside('bar-finish', 2), textBeside('bar-lid', 1)];
+  hosts[covered][3] = hosts[word][3];
+  hosts.find(([, , named]) => named === 'bar-lid')![3] = [0, 0, 402, 44];
+  tools.words = { [word]: textFacts('Field 3 of 6'), [covered]: other };
+  if (testID) {
+    for (const host of [word, covered]) hosts[host][2] = testID;
+    // iOS lists a text again inside its own row, there without the testID.
+    for (const rows of [tools.short, tools.everyView])
+      rows.find(([, , , label]) => label === 'Field 3 of 6')![2] = testID;
+  }
+  return tools;
+};
+
+test('a Wait passes on a word of the bar though another bar hides a different word in its frame', async () => {
+  // Seen on an iPhone SE, where "West word" and "Sunk word" are both 68.5 pt wide.
+  await passes('Field 3 of 6', besideCovered(textFacts('Hidden word')));
+  // Words that React and iOS spell differently tell nothing.
+  const tools = recordedBar('tools');
+  const text = tools.hosts.findIndex(
+    ([, type, , , { order }]) => type === 'RCTText' && order === 2,
+  );
+  tools.words = { [text]: textFacts('Field 3\u00a0of 6') };
+  await passes('Field 3 of 6', tools);
+});
+
+test('a Wait keeps failing on a word or testID that another bar hides in the same frame', async () => {
+  for (const same of ['Field 3 of 6', 'Field 3 of 6 '])
+    await fails('Field 3 of 6', besideCovered(textFacts(same)));
+  await fails('bar-status', besideCovered(textFacts('Hidden word'), 'bar-status'));
+});
+
+test('a Wait keeps failing on a word of the bar beside a hidden text that may be the same', async () => {
+  // Nothing tells the words of the first, and an app's label can name the others as it likes.
+  await fails('Field 3 of 6', besideCovered(textFacts()));
+  for (const label of ['present', 'unknown'])
+    await fails('Field 3 of 6', besideCovered(textFacts('Hidden word', label)));
 });
 
 test('a Wait passes with a note on a word under a view that lets touches through', async () => {
