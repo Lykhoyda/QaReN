@@ -8,7 +8,7 @@
 // step whose correctness depends on a pipeline failing must say `set -o pipefail`
 // itself — and one that forgot to is caught here instead of masked. `shell: bash`
 // gets `bash --noprofile --norc -eo pipefail`, as GitHub documents.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
@@ -343,20 +343,14 @@ export type GhSeed = {
   artifacts?: Record<string, GhArtifact[]>;
 };
 
-// Where the gh stand-in may put a download, whatever path the code under test names: the test's
-// temp folder, and the one macOS `mktemp -d` uses whatever TMPDIR says.
-function writeRoots(): string[] {
-  const roots = [tmpdir()];
-  if (process.platform === 'darwin')
-    roots.push(execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim());
-  return roots.map((root) => realpathSync(root));
-}
-
 export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
   const bin = join(root, 'bin');
   const stateDir = join(root, 'gh-state');
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(stateDir, 'assets'), { recursive: true });
+  // The stand-in refuses a download outside `root`, so the steps' temporary files go inside it.
+  const tempDir = join(root, 'tmp');
+  mkdirSync(tempDir, { recursive: true });
   const assetPath = (tag: string, name: string) =>
     join(stateDir, 'assets', tag.replace(/[^\w.-]/g, '_'), name);
   const state: GhState = {
@@ -388,7 +382,8 @@ export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       GH_STUB_STATE: stateDir,
-      GH_STUB_WRITE_ROOTS: writeRoots().join(delimiter),
+      GH_STUB_WRITE_ROOT: realpathSync(root),
+      TMPDIR: tempDir,
       ...(seed.gitDir ? { GH_STUB_GIT_DIR: seed.gitDir } : {}),
     },
     calls: () =>

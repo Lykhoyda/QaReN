@@ -66,7 +66,8 @@ if [ -z "${VERSION_PR_HEAD:-}" ] && [ -n "$BASE" ] \
   exit 0
 fi
 
-TMP=$(mktemp -d)
+# A template, because macOS mktemp -d without one ignores TMPDIR.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/qaren-assets.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 # Only the API's own 404 means "not published", and only an answer that says

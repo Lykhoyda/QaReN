@@ -25,7 +25,7 @@ check() {
 }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod 755 "$tmp/read-only-tools" 2>/dev/null; rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/stubs" "$tmp/plugin/scripts" "$tmp/tools" "$tmp/minimal-tools"
 REQUIRED_TOOLS="uname dirname cat tar gzip shasum wc cut tr head du mktemp mkdir mv cp rm find ls sleep perl"
@@ -1092,25 +1092,51 @@ rm -f "$tmp/stubs/qaren"
 REAL_MKTEMP=$(command -v mktemp)
 # The two stand-ins write only into their own fixed folders, never one named from HOME, and each
 # refuses when that folder or file leads elsewhere. mktemp -d, the form install.sh uses, makes its
-# folder there, so what is left in it was not cleaned up; macOS mktemp ignores TMPDIR.
-mkdir -p "$tmp/stub-temps" "$tmp/stub-downloads" "$tmp/stub-elsewhere"
-STUB_TEMPS=$(cd -P "$tmp/stub-temps" && pwd -P)
-STUB_DOWNLOADS=$(cd -P "$tmp/stub-downloads" && pwd -P)
+# folder there, so what is left in it was not cleaned up; macOS mktemp ignores TMPDIR. A template
+# names its own folder, which must resolve to one inside this test's temporary folder. The space in
+# the folders' names is there on purpose.
+mkdir -p "$tmp/stub work area/temps" "$tmp/stub work area/downloads" "$tmp/stub-elsewhere" &&
+  TEST_ROOT=$(cd -P "$tmp" && pwd -P) &&
+  STUB_TEMPS=$(cd -P "$tmp/stub work area/temps" && pwd -P) &&
+  STUB_DOWNLOADS=$(cd -P "$tmp/stub work area/downloads" && pwd -P) ||
+  { echo "cannot set up the stand-in folders" >&2; exit 1; }
 guard='[ "$(cd -P "$d" && pwd -P)" = "$d" ] || { echo "stub: $d leads elsewhere; nothing written" >&2; exit 3; }'
-printf '#!/bin/sh\n[ "$*" = -d ] || exec "%s" "$@"\nd="%s"\n%s\nexec "%s" -d "$d/XXXXXX"\n' \
-  "$REAL_MKTEMP" "$STUB_TEMPS" "$guard" "$REAL_MKTEMP" > "$tmp/stubs/mktemp"
+cat > "$tmp/stubs/mktemp" <<STUB
+#!/bin/sh
+d="$STUB_TEMPS"
+case "\$#:\$1" in
+  0:) $guard; exec "$REAL_MKTEMP" "\$d/XXXXXX" ;;
+  1:-d) $guard; exec "$REAL_MKTEMP" -d "\$d/XXXXXX" ;;
+  2:-d)
+    parent=\$(cd -P "\${2%/*}" && pwd -P) || exit 3
+    case "\$2:\$parent/" in
+      /*:"$TEST_ROOT"/*) exec "$REAL_MKTEMP" -d "\$parent/\${2##*/}" ;;
+    esac ;;
+esac
+echo "stub: mktemp \$* would write outside the test; nothing written" >&2
+exit 3
+STUB
 printf '#!/bin/sh\nd="%s"\n%s\n[ ! -L "$d/downloads" ] || { echo "stub: $d/downloads is a link; nothing written" >&2; exit 3; }\necho download >> "$d/downloads"\nexec cat "%s/served"\n' \
   "$STUB_DOWNLOADS" "$guard" "$tmp" > "$tmp/stubs/curl"
 chmod +x "$tmp/stubs/mktemp" "$tmp/stubs/curl"
 
 # Refusal, with a second temporary folder where each stand-in's own one should be.
-for stub in "mktemp $STUB_TEMPS -d" "curl $STUB_DOWNLOADS"; do
-  read -r name dir flag <<< "$stub"
-  mv "$dir" "$dir.kept"; ln -s "$tmp/stub-elsewhere" "$dir"
-  "$tmp/stubs/$name" $flag > /dev/null 2>&1
+for name in mktemp curl; do
+  case "$name" in mktemp) dir="$STUB_TEMPS" ;; curl) dir="$STUB_DOWNLOADS" ;; esac
+  mv "$dir" "$dir.kept" && ln -s "$tmp/stub-elsewhere" "$dir" ||
+    { echo "cannot swap $dir for a link" >&2; exit 1; }
+  "$tmp/stubs/$name" -d > /dev/null 2>&1
   check "stand-in $name: refuses a folder that leads elsewhere" "3 " "$? $(echo "$tmp/stub-elsewhere"/* | grep -v '\*$')"
-  rm "$dir"; mv "$dir.kept" "$dir"
+  rm "$dir" && mv "$dir.kept" "$dir" || { echo "cannot restore $dir" >&2; exit 1; }
 done
+# A template is refused in a second temporary folder outside this test's, named directly or by a link.
+OUTSIDE=$("$REAL_MKTEMP" -d) && ln -s "$OUTSIDE" "$tmp/stub-outside" ||
+  { echo "cannot set up the second temporary folder" >&2; exit 1; }
+for parent in "$OUTSIDE" "$tmp/stub-outside"; do
+  "$tmp/stubs/mktemp" -d "$parent/.staging.XXXXXX" > /dev/null 2>&1
+  check "stand-in mktemp: refuses a template in ${parent##*/}" "3 " "$? $(echo "$OUTSIDE"/.staging.* | grep -v '\*$')"
+done
+rm -rf "$OUTSIDE" "$tmp/stub-outside"
 ln -s "$tmp/stub-elsewhere/leak" "$STUB_DOWNLOADS/downloads"
 "$tmp/stubs/curl" > /dev/null 2>&1
 check "stand-in curl: refuses a log that leads elsewhere" "3 no" "$? $([ -e "$tmp/stub-elsewhere/leak" ] && echo yes || echo no)"

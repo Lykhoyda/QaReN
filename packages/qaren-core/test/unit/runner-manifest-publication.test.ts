@@ -24,7 +24,6 @@ import {
   rmSync,
   writeFileSync,
   readdirSync,
-  realpathSync,
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2428,13 +2427,13 @@ test('a stale root, tampered bytes, a wrong length, a missing zip, a draft or a 
 const SWEEP_STEP =
   "Public runner assets match main's trust root (repair a missing manifest asset only)";
 
-function runSweep(fixture: Fixture) {
+function runSweep(fixture: Fixture, env: Record<string, string> = {}) {
   return runJobSteps({
     workflow: sweepWorkflow,
     jobId: 'sweep',
     cwd: checkout(fixture, fixture.head!),
     ctx: { 'secrets.GITHUB_TOKEN': 'stub-token', 'github.repository': REPO },
-    env: baseEnv(fixture),
+    env: { ...baseEnv(fixture), ...env },
     only: [SWEEP_STEP],
   });
 }
@@ -2555,12 +2554,13 @@ test('the public install.sh must be what its tag makes, and is never repaired', 
 });
 
 test("the tag's generator runs without the GitHub token", () => {
-  // Reports the tokens it can see and writes nothing, so the check then fails on the comparison.
+  // Reports which tokens it can see, never their values, and writes nothing, so the check then
+  // fails on the comparison.
   const fixture = publishedFixture({
     installer: true,
     candidateExtraFiles: {
       [GENERATOR]:
-        "console.error(`generator token: [${process.env.GH_TOKEN ?? ''}${process.env.GITHUB_TOKEN ?? ''}]`);\n",
+        "console.error(`generator sees: GH_TOKEN=${'GH_TOKEN' in process.env} GITHUB_TOKEN=${'GITHUB_TOKEN' in process.env}`);\n",
     },
   });
   try {
@@ -2568,8 +2568,8 @@ test("the tag's generator runs without the GitHub token", () => {
     seed(fixture, (state) => {
       state.releases[TAG].assets['install.sh'] = { uploads: 1 };
     });
-    const run = runSweep(fixture);
-    assert.match(run.failed!.stderr, /generator token: \[\]/);
+    const run = runSweep(fixture, { GITHUB_TOKEN: 'stub-actions-token' });
+    assert.match(run.failed!.stderr, /generator sees: GH_TOKEN=false GITHUB_TOKEN=false/);
   } finally {
     fixture.cleanup();
   }
@@ -2583,14 +2583,7 @@ test('the gh stand-in downloads only inside its fixture folder, through links to
       spawnSync(
         join(fixture.gh.bin, 'gh'),
         ['release', 'download', TAG, '--pattern', IOS_ZIP, ...to],
-        {
-          env: {
-            ...process.env,
-            ...fixture.gh.env,
-            GH_STUB_WRITE_ROOTS: realpathSync(fixture.root),
-          },
-          encoding: 'utf8',
-        },
+        { env: { ...process.env, ...fixture.gh.env }, encoding: 'utf8' },
       );
     symlinkSync(join(elsewhere, 'leak'), join(fixture.root, 'link'));
     for (const to of [

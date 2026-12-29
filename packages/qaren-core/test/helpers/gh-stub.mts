@@ -22,7 +22,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, delimiter, dirname, join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 
 const stateDir = process.env.GH_STUB_STATE;
 if (!stateDir) die('gh stub: GH_STUB_STATE is not set');
@@ -71,8 +71,8 @@ function confine(target) {
   const real = lstatSync(target, { throwIfNoEntry: false })
     ? realpathSync(target)
     : join(realpathSync(dirname(target)), basename(target));
-  const roots = (process.env.GH_STUB_WRITE_ROOTS ?? '').split(delimiter).filter(Boolean);
-  if (!roots.some((root) => real.startsWith(root + sep)))
+  const root = process.env.GH_STUB_WRITE_ROOT;
+  if (!root || !real.startsWith(root + sep))
     die(`gh stub: refusing to write ${target} outside its fixture folder`);
 }
 
