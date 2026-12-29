@@ -26,15 +26,18 @@ export function releaseInstaller(manifest: string, installer: string): string {
       throw new Error(`cannot embed: the text must end in a newline and hold no line ${mark}`);
     }
   }
-  // The body is one function called on the last line: bash runs nothing from a cut-off download.
+  // The body is one function, and its call is a compound command: bash runs nothing from a download
+  // cut off anywhere, where a bare call cut short would run it without its arguments.
   return `#!/usr/bin/env bash
 # Installs the qaren command-line tool v${version} for the current user.
 #   curl -fsSL https://github.com/Lykhoyda/QaReN/releases/latest/download/install.sh | bash
-# Installer options go after "bash -s --"; --link always links ~/.local/bin/qaren.
+# Installer options go after "bash -s --"; --link picks ~/.local/bin/qaren and keeps a file
+# there that is not a qaren install link.
 # Generated for this release: it holds the SHA-256 and length of the download it installs.
 qaren_install() {
   set -euo pipefail
-  umask 022
+  # Takes write access from others without loosening a stricter umask.
+  umask go-w
   # Global, so the EXIT trap still sees it after this function returns.
   QAREN_INSTALL_DIR=$(mktemp -d)
   trap 'rm -rf "$QAREN_INSTALL_DIR"' EXIT
@@ -47,7 +50,7 @@ ${installer}${INSTALLER_MARK}
   # Piped into bash, stdin is the rest of this script; the installer must not read it.
   bash "$QAREN_INSTALL_DIR/scripts/ensure-qaren.sh" --install "$@" < /dev/null
 }
-qaren_install "$@"
+{ qaren_install "$@"; }
 `;
 }
 

@@ -1087,10 +1087,10 @@ check "linux never downloads" no "$([ -e "$tmp/network" ] && echo yes || echo no
 # Intent: without a clone or the full plugin, one command installs qaren: a release's install.sh,
 # piped to bash, holding that release's manifest and installer.
 RELEASE_SH="$tmp/install.sh"
-export PATH="$tmp/stubs:$tmp/home/bin:$tmp/tools"
+export PATH="$tmp/stubs:$HOME/bin:$tmp/tools"
 rm -f "$tmp/stubs/qaren"
 REAL_MKTEMP=$(command -v mktemp)
-# Every temporary folder is recorded; macOS mktemp ignores TMPDIR.
+# Records the folders of `mktemp -d`, the form install.sh uses; macOS mktemp ignores TMPDIR.
 printf '#!/bin/sh\nout=$("%s" "$@") || exit 1\n[ "$*" = -d ] && echo "$out" >> "%s/temp-folders"\necho "$out"\n' "$REAL_MKTEMP" "$tmp" > "$tmp/stubs/mktemp"
 printf '#!/bin/sh\necho download >> "%s/downloads"\nexec cat "%s/served"\n' "$tmp" "$tmp" > "$tmp/stubs/curl"
 chmod +x "$tmp/stubs/mktemp" "$tmp/stubs/curl"
@@ -1099,53 +1099,80 @@ node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/plugin/runner-m
   --installer "$tmp/plugin/scripts/ensure-qaren.sh" --out "$RELEASE_SH"
 check "install.sh: generated" 0 "$?"
 
-piped() { HOME="$tmp/home" bash -s -- "$@" < "$RELEASE_SH" 2>"$tmp/stderr"; }
+from_stdin() { bash -s -- "$@" < "$RELEASE_SH" 2>"$tmp/stderr"; }
 downloads() { [ -f "$tmp/downloads" ] && wc -l < "$tmp/downloads" | tr -d ' ' || echo 0; }
 temp_left() { while IFS= read -r d; do [ ! -e "$d" ] || echo "$d"; done < "$tmp/temp-folders"; }
+link_of() { [ -L "$1" ] && readlink "$1" || echo none; }
 
 reset_home
 rm -f "$tmp/downloads" "$tmp/temp-folders"
 cp "$tmp/good.tgz" "$tmp/served"
-out=$(piped); rc=$?
-check "install.sh: piped to bash installs" "0 $REAL_DEST/bin/qaren" "$rc $out"
-check "install.sh: links onto PATH" "$REAL_DEST/bin/qaren" "$(readlink "$tmp/home/bin/qaren")"
+out=$(from_stdin); rc=$?
+check "install.sh: read from stdin installs" "0 $REAL_DEST/bin/qaren" "$rc $out"
+check "install.sh: links onto PATH" "$REAL_DEST/bin/qaren" "$(readlink "$HOME/bin/qaren")"
 check "install.sh: leaves no temporary folder" "" "$(temp_left)"
-out=$(piped); rc=$?
+out=$(from_stdin); rc=$?
 check "install.sh: a second run downloads nothing" "0 1" "$rc $(downloads)"
-out=$(piped --link); rc=$?
-check "install.sh: options reach the installer" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$tmp/home/.local/bin/qaren")"
+out=$(from_stdin --link); rc=$?
+check "install.sh: options reach the installer" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$HOME/.local/bin/qaren")"
 
 # The two removal lines the README gives, run as written.
-removal=$(awk '/^```sh$/ { in_block = 1; block = ""; next } /^```$/ { if (in_block && block ~ /rm -r ~\/\.qaren\/runtime/) printf "%s", block; in_block = 0; next } in_block { block = block $0 "\n" }' "$ROOT/README.md")
+removal=$(awk '/^```sh$/ { in_block = 1; block = ""; next } /^```$/ { if (in_block && block ~ /rm -r "\$[{]QAREN_HOME/) printf "%s", block; in_block = 0; next } in_block { block = block $0 "\n" }' "$ROOT/README.md")
 check "removal: the README has the lines" yes "$([ -n "$removal" ] && echo yes || echo no)"
-HOME="$tmp/home" bash -c "$removal" > /dev/null 2>&1
+bash -c "$removal" > /dev/null 2>&1
 check "removal: exits clean" 0 "$?"
-check "removal: no link or runtime is left" "no no" \
-  "$([ -L "$tmp/home/bin/qaren" ] && echo yes || echo no) $([ -e "$tmp/home/.qaren/runtime" ] && echo yes || echo no)"
-reset_home
-printf '#!/bin/sh\necho other\n' > "$tmp/home/bin/qaren"; chmod 755 "$tmp/home/bin/qaren"
-piped > /dev/null
-HOME="$tmp/home" bash -c "$removal" > /dev/null 2>&1
-check "removal: another program's qaren stays" other "$("$tmp/home/bin/qaren")"
+check "removal: neither link nor the runtime is left" "none none no" \
+  "$(link_of "$HOME/bin/qaren") $(link_of "$HOME/.local/bin/qaren") $([ -e "$HOME/.qaren/runtime" ] && echo yes || echo no)"
 
 reset_home
+printf '#!/bin/sh\necho other\n' > "$HOME/bin/qaren"; chmod 755 "$HOME/bin/qaren"
+from_stdin > /dev/null
+bash -c "$removal" > /dev/null 2>&1
+check "removal: another program's qaren stays" other "$("$HOME/bin/qaren")"
+
+# Another home's install, ahead on PATH: the install keeps its link, and so does the removal.
+reset_home
+FOREIGN="$tmp/foreign/.qaren/runtime/$VERSION/bin/qaren"
+ln -s "$FOREIGN" "$HOME/bin/qaren"
+from_stdin --link > /dev/null
+ln -sf "$FOREIGN" "$HOME/bin/qaren"
+bash -c "$removal" > /dev/null 2>&1
+check "removal: another home's link stays and this home's goes" "$FOREIGN none" \
+  "$(link_of "$HOME/bin/qaren") $(link_of "$HOME/.local/bin/qaren")"
+
+reset_home
+QAREN_HOME="$HOME/custom" from_stdin > /dev/null
+QAREN_HOME="$HOME/custom" bash -c "$removal" > /dev/null 2>&1
+check "removal: a custom QAREN_HOME is the one removed" "none no" \
+  "$(link_of "$HOME/bin/qaren") $([ -e "$HOME/custom/runtime" ] && echo yes || echo no)"
+
+reset_home
+(umask 077; from_stdin > /dev/null)
+check "install.sh: a stricter umask is kept" "000" \
+  "$(for d in "$HOME/.qaren" "$HOME/.qaren/runtime" "$DEST"; do perl -e 'printf "%o", (stat $ARGV[0])[2] & 077' "$d"; done)"
+
+reset_home
+rm -f "$tmp/downloads" "$tmp/temp-folders"
 cp "$tmp/good.tgz" "$tmp/served"
 perl -e 'open my $f, "+<", $ARGV[0] or die; seek $f, 100, 0; read $f, my $b, 1; seek $f, 100, 0; print $f chr(ord($b) ^ 1)' "$tmp/served"
-out=$(piped); rc=$?
+out=$(from_stdin); rc=$?
 check "install.sh: one changed byte refuses and installs nothing" "1 yes no" \
   "$rc $(grep -q "does not match the manifest" "$tmp/stderr" && echo yes || echo no) $([ -e "$DEST" ] && echo yes || echo no)"
 check "install.sh: a refusal leaves no temporary folder" "" "$(temp_left)"
 
-# A download cut anywhere runs nothing: no download, no temporary folder, nothing in HOME.
+# A download cut anywhere runs nothing: no download, no temporary folder, nothing in HOME. Every
+# cut inside the last line is tried, up to the one that drops the closing brace.
 cp "$tmp/good.tgz" "$tmp/served"
 size=$(wc -c < "$RELEASE_SH" | tr -d ' ')
 last=$(tail -n 1 "$RELEASE_SH" | wc -c | tr -d ' ')
 ran=""
 reset_home
 rm -f "$tmp/downloads" "$tmp/temp-folders"
-for cut in 100 $((size / 4)) $((size / 2)) $((size * 3 / 4)) $((size - last - 3)) $((size - last)); do
-  head -c "$cut" "$RELEASE_SH" | HOME="$tmp/home" bash > /dev/null 2>&1
-  { [ ! -e "$tmp/home/.qaren" ] && [ ! -e "$tmp/downloads" ] && [ ! -e "$tmp/temp-folders" ]; } || ran="$ran $cut"
+cuts="100 $((size / 4)) $((size / 2)) $((size * 3 / 4))"
+for ((cut = size - last - 3; cut <= size - 2; cut++)); do cuts="$cuts $cut"; done
+for cut in $cuts; do
+  head -c "$cut" "$RELEASE_SH" | bash -s -- --from-file "$tmp/good.tgz" > /dev/null 2>&1
+  { [ ! -e "$HOME/.qaren" ] && [ ! -e "$tmp/downloads" ] && [ ! -e "$tmp/temp-folders" ]; } || ran="$ran $cut"
 done
 check "install.sh: a cut-off download runs nothing" "" "$ran"
 
