@@ -254,7 +254,8 @@ export function dockedBarOf(element: Element): NativeNode['rect'] {
 }
 
 // The frame of what may be such a bar, in an ordinary reading that does not list the view iOS docks it in. An app's page
-// that ends where the keyboard starts looks the same there, so this only tells that a reading of every view is worth it.
+// that ends where the keyboard starts looks the same there, so this proves no bar. It only decides whether a reading of
+// every view is worth it, and which view stands for a word there.
 export function possibleDockedBarOf(element: Element): NativeNode['rect'] {
   return possibleDockedBars.get(element);
 }
