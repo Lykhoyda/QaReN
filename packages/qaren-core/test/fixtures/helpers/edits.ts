@@ -226,7 +226,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 121;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 122;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -342,7 +342,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: '    var textVisits = 0;\n',
-      to: '    var textVisits = 0;\n' + '    var plain, flat;\n',
+      to: '    var textVisits = 0;\n' + '    var plain, flat, own;\n',
       count: 1,
     },
     {
@@ -355,9 +355,15 @@ export const DECLARED_EDITS: EditList = {
         '    function blockText(owner) {\n' +
         "      if (owner.animated) return { kind: 'unsupported' };\n",
       to:
+        '    // With `own` set, only an animation of the text itself counts: on it, or on a wrapper up to the view around it.\n' +
+        '    function moves(record) {\n' +
+        "      for (var f = record.fiber; own && f && (f === record.fiber || !isHostFiber(f) || f.type === 'RCTText'); f = f.return) if (animatedTypographyOwner(f)) return true;\n" +
+        '      return !own && record.animated;\n' +
+        '    }\n' +
+        '\n' +
         '    function blockText(owner, all) {\n' +
         "      var unread = { kind: 'unsupported' };\n" +
-        '      if (owner.animated && !plain) return unread;\n',
+        '      if (!plain && moves(owner)) return unread;\n',
       count: 1,
     },
     {
@@ -372,7 +378,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: "        if (!record || record.animated || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };\n",
-      to: '        if (!record || record.animated && !plain || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;\n',
+      to: '        if (!record || !plain && moves(record) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;\n',
       count: 1,
     },
     {
@@ -412,11 +418,21 @@ export const DECLARED_EDITS: EditList = {
         '    function compare(record, index) {\n' +
         '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;\n' +
         "      host.words = 'unread';\n" +
+        '      var apart;\n' +
         '      try {\n' +
         '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
         '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
         '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;\n' +
-        '          if (!control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
+        '          // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.\n' +
+        '          if (flat && asked.part && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
+        '            plain = false;\n' +
+        '            own = 1;\n' +
+        '            totalChars = 0;\n' +
+        '            apart = blockText(record);\n' +
+        '            own = 0;\n' +
+        "            if (apart.kind === 'block') plainView = !control; else apart = null;\n" +
+        '          }\n' +
+        '          if (!apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
         '        }\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +
@@ -427,11 +443,13 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        '        var text = (control ? (control.all = control.all || blockText(control, 1)).content\n' +
+        '        var text = (control ? (control.all = control.all || blockText(control, 1)).content : apart ? apart.content\n' +
         "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');\n" +
         "        host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
-        '      } catch (_) {}\n' +
+        '        // QaReN gets no content of such a text, so it cannot join it to others: a text that holds a part is not marked.\n' +
+        "        if (apart && host.words === 'clear' && !(record.node.text.apart = !asked.part(apart.content.replace(asked.unseen, '').replace(/\\s+/g, ''))) && !control) delete host.words;\n" +
+        '      } catch (_) { own = 0; }\n' +
         "      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.\n" +
         "      if (plainView && host.words === 'unread') delete host.words;\n" +
         '    }\n' +

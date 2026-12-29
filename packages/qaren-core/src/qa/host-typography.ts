@@ -36,7 +36,7 @@ export interface HostTypography {
     text:
       | { kind: 'none' }
       | { kind: 'inline'; ownerHostIndex: number }
-      | { kind: 'unsupported' }
+      | { kind: 'unsupported'; apart?: boolean } // true: the app found neither the words nor a part of them in it
       | BlockText;
   }>;
 }

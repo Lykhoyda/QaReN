@@ -1972,29 +1972,40 @@ const listedSheet = (width = 1, height = width, label = 'Sheet title'): Listed =
 });
 const hint = () =>
   host('RCTView', { testID: 'hint', accessibilityLiveRegion: 'polite' }, [], NO_HEIGHT);
-// A form page as an app builds it: a field a Pressable wraps, the hint region, a labelled button with an icon.
-const formPage = (...more: Fiber[]) =>
-  host('ClippingScrollViewDecoratorView', {}, [
-    host('RCTScrollView', {}, [
-      host('RCTScrollContentView', {}, [
-        text('Which number'),
-        pressableAt(
-          [20, 200, 360, 42],
-          { accessible: true, testID: 'number-pressable' },
-          field({ testID: 'number', accessible: true, value: '', placeholder: '' }),
-        ),
-        hint(),
-        pressableAt(
-          [20, 265, 360, 60],
-          { accessible: true, accessibilityLabel: 'Where it is' },
-          icon(),
-        ),
-        ...more,
+// A form page as an app builds it: a field a Pressable wraps, the hint region, a labelled button with an icon and an
+// option button. The keyboard library's scroll view hands Reanimated's animated props to both of its views, as read
+// on iOS 27.2 with react-native-keyboard-controller 1.22.6, so React marks all that stands in it as animated.
+const scrollInsets = () => ({ animatedProps: { viewDescriptors: {}, initial: {} } });
+const scrolled = (insets: () => Props, ...more: Fiber[]) =>
+  host('ClippingScrollViewDecoratorView', insets(), [
+    wrap(
+      insets(),
+      host('RCTScrollView', {}, [
+        host('RCTScrollContentView', {}, [
+          text('Which number'),
+          pressableAt(
+            [20, 200, 360, 42],
+            { accessible: true, testID: 'number-pressable' },
+            field({ testID: 'number', accessible: true, value: '', placeholder: '' }),
+          ),
+          hint(),
+          pressableAt(
+            [20, 265, 360, 60],
+            { accessible: true, accessibilityLabel: 'Where it is' },
+            icon(),
+          ),
+          pressable({ accessible: true, onClick: () => undefined }, text('Form sheet')),
+          ...more,
+        ]),
       ]),
-    ]),
+    ),
   ]);
+const formPage = (...more: Fiber[]) => scrolled(scrollInsets, ...more);
+// The same page in React Native's own scroll view, where no animation reaches a text.
+const stillPage = (...more: Fiber[]) => scrolled(() => ({}), ...more);
 const header = () => host('RNSScreenStackHeaderConfig', { title: '' });
 const sheetPage = (...more: Fiber[]) => pushed(formPage(...more), header());
+const stillSheetPage = (...more: Fiber[]) => pushed(stillPage(...more), header());
 const overSheet = (
   name: string,
   words: string,
@@ -2028,7 +2039,10 @@ test('on iOS words that are nowhere pass beside a view with a testID and no heig
       {
         window: [0, 0, 402, 874],
         anchor: 'Which number',
-        nodes: [['StaticText', 'Which number', '', [10, 20, 200, 40]]],
+        nodes: [
+          ['StaticText', 'Which number', '', [10, 20, 200, 40]],
+          ['Other', '', 'number-pressable', [20, 200, 360, 42]],
+        ],
       },
     ),
   ]));
@@ -2097,6 +2111,38 @@ test('on iOS an unsure check beside a view with a testID and no height names tha
   assert.ok(masked.includes('no width or height (•••)'), masked);
   assert.ok(!masked.includes('"hint"'), masked);
   assert.ok(!(await reason(behind, 'android')).includes('no width or height'));
+});
+
+// Intent: an animation that only moves a text, such as a keyboard-aware scroll view's, cannot change its words, so the
+// app may answer for it. An animation of the text itself may set them, and a part of the words may stand beside the
+// rest in a place QaReN cannot join it to.
+test('on iOS an animated page settles no text that animates itself or may hold a part of the words', () => {
+  const nowhere = (name: string, ...behind: Fiber[]) =>
+    behindSheet(name, 'Copper refund', 'RCTText', ...behind);
+  const part = (name: string, asked: string, ...behind: Fiber[]) =>
+    behindSheet(name, asked, 'RCTText', ...behind);
+  const own = scrollInsets;
+  return assertVerdicts([
+    nowhere('a text that its own animation sets', wrap(own(), text('0'))),
+    nowhere(
+      'a text that an animated wrapper up to its view sets',
+      wrap(own(), wrap({}, text('0'))),
+    ),
+    nowhere(
+      'a text with a part that animates itself',
+      host('RCTText', {}, [wrap(own(), host('RCTVirtualText', {}, [fiber(6, null, '0')]))]),
+    ),
+    part('a text that ends with the start of the words', 'Copper refund', text('Old Copper')),
+    part('a text that starts with the end of the words', 'Copper refund', text('refund today')),
+    part('a text inside the words', '1400 EUR', text('40')),
+    part('split over a text and a label', HARBOR, text('Harbor'), labelledCard('invoice', icon())),
+    part(
+      'split over a control and a label',
+      HARBOR,
+      touchableOpacity({}, text('Harbor')),
+      labelledCard('invoice', icon()),
+    ),
+  ]);
 });
 
 // Intent: a screen or platform outside the sheet repair must keep the answer it had.
@@ -2207,11 +2253,11 @@ test('screens outside the native sheet repair keep their answers', () => {
 // Intent: the README's known limits. Each row is what QaReN does today, so that a change to one is seen.
 test('the known limits of the native sheet repair', () => {
   const words = (name: string, asked: string, ...behind: Fiber[]) =>
-    behindSheet(name, asked, 'PASS', ...behind);
+    overSheet(name, asked, 'PASS', () => [stillSheetPage(...behind), trueSheet()]);
   const image = host('RCTImageView', { source: [{ uri: 'harbor.png' }] });
   const header = (title: string) => host('RNSScreenStackHeaderConfig', { title });
   const behindModal = (name: string, asked: string, expected: string, ...page: Fiber[]) =>
-    overSheet(name, asked, expected, () => [sheetPage(...page), modal()], {
+    overSheet(name, asked, expected, () => [stillSheetPage(...page), modal()], {
       window: [0, 0, 402, 874],
       anchor: 'Small card',
       nodes: [['StaticText', 'Small card', '', [10, 20, 200, 40]]],

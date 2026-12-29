@@ -400,7 +400,7 @@ const isRead = (type: string, flat = false): boolean =>
 // Words the app cannot report: a text it does not give as plain, a field, a native header, or a kind that may draw its own.
 const unreadable = ({ text, hostType }: HostTypography['nodes'][number], flat = false): boolean => {
   const type = hostType ?? '';
-  if (isText(type)) return text.kind === 'unsupported';
+  if (isText(type)) return text.kind === 'unsupported' && !text.apart;
   return /TextInput|HeaderConfig|TabsScreen|RefreshControl/.test(type) || !isRead(type, flat);
 };
 // The views around a host that Android may draw in a window of their own: a modal, and any kind QaReN does not know,

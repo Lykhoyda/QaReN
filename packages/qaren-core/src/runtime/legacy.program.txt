@@ -478,7 +478,7 @@
     var hostRecords = [];
     var totalChars = 0;
     var textVisits = 0;
-    var plain, flat;
+    var plain, flat, own;
     var styleVisits = 0;
     var ownershipVisits = 0;
     var rendererExport;
@@ -761,9 +761,15 @@
       return { fontSize: size, allowFontScaling: allow, maxFontSizeMultiplier: max };
     }
 
+    // With `own` set, only an animation of the text itself counts: on it, or on a wrapper up to the view around it.
+    function moves(record) {
+      for (var f = record.fiber; own && f && (f === record.fiber || !isHostFiber(f) || f.type === 'RCTText'); f = f.return) if (animatedTypographyOwner(f)) return true;
+      return !own && record.animated;
+    }
+
     function blockText(owner, all) {
       var unread = { kind: 'unsupported' };
-      if (owner.animated && !plain) return unread;
+      if (!plain && moves(owner)) return unread;
       // RN TextAttributes::defaultTextAttributes uses 14 points before scaling.
       var base = textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });
       if (!base) return unread;
@@ -776,7 +782,7 @@
         if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return unread;
         var entry = stack.pop();
         var record = records.get(entry.fiber);
-        if (!record || record.animated && !plain || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;
+        if (!record || !plain && moves(record) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;
         seen.add(entry.fiber);
         if (record.sibling) stack.push({ fiber: record.sibling, style: entry.style });
         var style = entry.style;
@@ -810,11 +816,21 @@
     function compare(record, index) {
       var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;
       host.words = 'unread';
+      var apart;
       try {
         if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;
         if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
           if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;
-          if (!control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
+          // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.
+          if (flat && asked.part && /^u.*TT/.test(record.node.text.kind + said)) {
+            plain = false;
+            own = 1;
+            totalChars = 0;
+            apart = blockText(record);
+            own = 0;
+            if (apart.kind === 'block') plainView = !control; else apart = null;
+          }
+          if (!apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
         }
         do {
           paths.forEach(function(path) {
@@ -825,11 +841,13 @@
         } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));
         plain = true;
         totalChars = 0;
-        var text = (control ? (control.all = control.all || blockText(control, 1)).content
+        var text = (control ? (control.all = control.all || blockText(control, 1)).content : apart ? apart.content
           : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');
         host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f\s]/g, '')) ? 'unread' : 'clear';
-      } catch (_) {}
+        // QaReN gets no content of such a text, so it cannot join it to others: a text that holds a part is not marked.
+        if (apart && host.words === 'clear' && !(record.node.text.apart = !asked.part(apart.content.replace(asked.unseen, '').replace(/\s+/g, ''))) && !control) delete host.words;
+      } catch (_) { own = 0; }
       // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.
       if (plainView && host.words === 'unread') delete host.words;
     }

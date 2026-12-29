@@ -98,6 +98,15 @@ const scriptLiteral = (value: unknown): string =>
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
 
+// Whether a text, blanks left out, ends with a start of the words, starts with their end, or stands inside them.
+function partOf(words: string): string {
+  const joined = words.replace(/\s+/g, '');
+  const patterns = Array.from({ length: joined.length - 1 }, (_, i) => {
+    return `^(?:${literal(joined.slice(i + 1))})|(?:${literal(joined.slice(0, i + 1))})$`;
+  });
+  return `(function(p,w){return function(t){return t!==''&&(w.indexOf(t)!==-1||p.test(t))}})(RegExp(${scriptLiteral(patterns.join('|') || '(?!)')}),${scriptLiteral(joined)})`;
+}
+
 // A script expression, not data: the app builds each pattern once per read, not once per hidden view.
 export function absentWordsRequest(quoted: string, platform?: string): string {
   const words = readFor(quoted)(quoted);
@@ -150,9 +159,9 @@ export function absentWordsRequest(quoted: string, platform?: string): string {
     front: scriptLiteral(FRONT),
     over: '/true|modal|sheet/i',
     kinds: String(platform === 'ios' ? OWN_WORDS : /(?!)/),
-    // Matched against text kind and host type. A nested text's words are its owner's, and a text React does not hold
-    // as plain gets an answer only through its control.
+    // Matched against text kind and host type. A nested text's words are its owner's.
     shown: String(platform === 'ios' ? /^(?!.*VirtualText|u.*TT)/ : /(?!)/),
+    part: platform === 'ios' ? partOf(words) : 'null',
     match: `RegExp(${scriptLiteral(`^${any(match)}`)})`,
     unread: `RegExp(${scriptLiteral(`^${any(unread)}`)})`,
   };
