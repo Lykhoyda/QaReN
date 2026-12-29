@@ -1098,6 +1098,26 @@ impl OfflineApp {
         Self { repo, commands }
     }
 
+    // Both systems' host readings answer with a load of 99 on one core.
+    fn load_the_host(&self) {
+        for (tool, says) in [
+            (
+                "cat",
+                r"case $* in *loadavg*) printf '99.00 99.00 99.00 1/100 1\ncpu0 1 0 0 1 0 0 0 0\n';; esac",
+            ),
+            (
+                "sysctl",
+                "printf 'hw.logicalcpu: 1\\nvm.loadavg: { 99.00 99.00 99.00 }\\n'",
+            ),
+        ] {
+            let path = self.repo.join("bin").join(tool);
+            let mut script = std::fs::read_to_string(&path).unwrap();
+            script.push_str(says);
+            script.push('\n');
+            std::fs::write(&path, script).unwrap();
+        }
+    }
+
     fn check(&self, args: &[&str]) -> std::process::Output {
         self.check_command(args).output().unwrap()
     }
@@ -1719,6 +1739,33 @@ fn a_development_build_dry_run_refuses_what_the_run_refuses() {
         .unwrap();
     assert_eq!(receipt_of(&output)["result"], "planned");
     app.assert_only_host_readings_and_plan_checks();
+
+    // On a busy host other refusals say so; this one keeps its text, and so its line number.
+    app.load_the_host();
+    let output = app
+        .development_dry_run(&[])
+        .env("QAREN_INPUT_COUNT", "2")
+        .output()
+        .unwrap();
+    let receipt = receipt_of(&output);
+    assert_eq!(receipt["host"]["end"]["load_1m"], 99.0, "{receipt}");
+    assert_eq!(
+        receipt["failure"]["detail"],
+        "the model must read line 2 of the plan, and no usable TYPESAFE_API_KEY is set"
+    );
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("failure: the model must read line 2 of the plan"),
+        "{said}"
+    );
+    std::fs::write(
+        app.repo.join("test-app/plan.md"),
+        "1. Ask the person to \"open Claims\" and wait for \"Claim list\"\n",
+    )
+    .unwrap();
+    let receipt = receipt_of(&app.development_dry_run(&[]).output().unwrap());
+    let detail = receipt["failure"]["detail"].as_str().unwrap();
+    assert!(detail.contains("; the host was under load: "), "{detail}");
 }
 
 #[test]

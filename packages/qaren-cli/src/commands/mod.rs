@@ -135,11 +135,13 @@ pub(crate) fn finish_host(
     if end.constrained() && receipt.ledger.is_none() {
         // A walked run already saved its final failure. Host load remains separate in its host summary.
         // A memory refusal already names the host numbers it waited on, and a device that ran out of
-        // its own memory is not explained by the host's load.
+        // its own memory is not explained by the host's load. Nor is a dry run's missing model key, whose
+        // text also stays unmasked only as long as nothing is added to it.
         if let Some(failure) = receipt.failure.as_mut().filter(|f| {
             f.code.is_refusal()
                 && f.code != crate::failure::FailureCode::HostUnderPressure
                 && f.subreason.as_deref() != Some(crate::failure::Failure::DEVICE_LOW_MEMORY)
+                && !crate::run::is_dry_run_fact("/failure/detail", &f.detail)
         }) {
             failure.detail = crate::redact::OutputText::from_output(&format!(
                 "{}; the host was under load: {}",
