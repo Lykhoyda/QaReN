@@ -460,6 +460,21 @@ test('gh-581: a stable mismatch cannot dispatch a second native mutation', async
   assert.equal(calls.filter((call) => call.cliArgs[0] === 'fill').length, 1);
 });
 
+// Intent: the iOS runner's clear can leave the lines below a field's middle, and the step must say so instead of only
+// naming a mismatch.
+test('a mismatch in an iOS field with several lines says that old text can remain', async () => {
+  const says = async (type: string) => {
+    const nodes = [{ ...NODES[2], type }];
+    const { result } = await withFillSeam(
+      { nodes, verify: () => okResult({ verifyVerdict: 'mismatch', verifyStable: true }) },
+      () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+    );
+    return /old text below the middle line can remain/.test(envelope(result as never).error ?? '');
+  };
+  assert.equal(await says('TextView'), true);
+  assert.equal(await says('TextField'), false);
+});
+
 test('gh-581: secure uncontrolled masked value hard-fails and is not retried', async () => {
   const { result, calls } = await withFillSeam(
     { verify: () => okResult({ verifyVerdict: 'secure-masked', verifyStable: true }) },

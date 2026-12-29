@@ -303,8 +303,8 @@ test('a Fill whose tap is withheld skips an equal value and otherwise refuses be
   }
 });
 
-// The bug: a Fill was refused although a strip of its empty field lay free beside the raised view. The runner clears a
-// field by a tap at its right end, which that view may cover, so it must not be asked to.
+// The bug: a Fill was refused although a strip of its empty field lay free beside the raised view. An empty field
+// leaves the runner nothing to clear.
 test('a withheld Fill taps an empty field at its open point, and asks the runner for no clear', async () => {
   const args = { withheldTap: 'covered', openPoint: { x: 46, y: 106.5 }, requireLiveHit: true };
   for (const options of [

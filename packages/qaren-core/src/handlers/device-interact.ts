@@ -1599,9 +1599,8 @@ async function exactFill(
       return alreadySetFillResult(args, args.privateValue ? 'react-tree' : 'native');
     }
   }
-  // The iOS runner clears a field by a tap at its right end, also one that has the focus or is empty. So no clear is
-  // asked of it here, and only a field that reads as empty is typed into. An empty field may read as its placeholder, so
-  // one that holds its placeholder's own text counts as empty too.
+  // Under a raised view only a field that reads as empty is typed into, so the runner is asked for no clear. An empty
+  // field may read as its placeholder, so one that holds its placeholder's own text counts as empty too.
   let openPoint: FillArgs['openPoint'];
   if (args.withheldTap !== undefined) {
     // The point comes from an older reading than the binding, and the runner taps a point beside the field unchecked.
@@ -1781,10 +1780,15 @@ async function exactFill(
       { mutation: mutationSeen, pathsTried, verification },
     );
   }
+  // TextView is iOS's multi-line input. The iOS runner deletes its text only down to the line in the field's middle.
+  const oldLines =
+    binding.inputSignature.type === 'TextView'
+      ? ' In a field with several lines, old text below the middle line can remain.'
+      : '';
   return fillFailure(
     'TEXT_ENTRY_UNVERIFIED',
     verification.observedMismatch
-      ? 'The fill typed a different value on the retained native target; not retrying.'
+      ? `The fill typed a different value on the retained native target; not retrying.${oldLines}`
       : 'The fill typed but the retained native target could not be verified; not retrying.',
     {
       mutation: verification.observedMismatch ? mutationSeen : 'possible',

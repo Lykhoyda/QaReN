@@ -4371,8 +4371,18 @@ off there and iOS lists it. QaReN then sends nothing and goes on as after the ru
 `FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
 the cover. A field reached through the button around it gets no scroll. A covered field that
 holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
-tap. One that only has the focus is refused, because the runner taps its right end before it
-clears and types.
+tap. One that only has the focus is refused, because the runner taps it before it clears and
+types.
+
+To replace a field's text, the iOS runner taps the field itself three times, which selects the
+line, and then deletes with keys. It does not tap the field's right end, so a button drawn there,
+such as a clear or show-password button, is not pressed. Where the live hit read does not call the
+field hittable, only the keys are sent. **Known limits:** iOS calls the field hittable while any
+part of it shows, so a view or keyboard that comes over the field's middle with the focus and
+leaves a part of the field free gets the three taps. In a field with several lines, old text below
+the line in its middle can remain. The read-back then does not match. The
+[Fill ladder](#fill-ladder) can set the exact text through the field's change handler; without
+that, the step fails and says that old text can remain.
 
 An empty field can still get its text when a wide bar with a testID covers its middle and leaves
 a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once

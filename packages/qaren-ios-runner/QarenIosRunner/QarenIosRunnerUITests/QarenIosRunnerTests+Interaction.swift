@@ -245,12 +245,20 @@ extension QarenIosRunnerTests {
     return nil
   }
 
+  // The tap that gave the field the focus can leave the caret mid-text, and Delete reaches only the text before it.
+  // Three taps on the field select the whole line first. A tap at the right end would also move the caret, but presses
+  // what the app draws there, such as a show-password button. When iOS does not call the field hittable, as when a view
+  // covers all of it, only the keys go out. iOS calls it hittable while any part of it shows, so a view over just the
+  // middle still gets the taps. The read has no deadline, since a slow yes that did not count would leave old text.
+  // In a field with several lines, those below the tapped one stay.
   func clearTextInput(_ element: XCUIElement) {
-#if !os(tvOS)
-    moveCaretToEnd(element: element)
-#endif
     let count = estimatedDeleteCount(for: element)
     let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
+#if !os(tvOS)
+    if boundedHittable(element, deadline: .infinity) == true {
+      gesture(.focus) { element.tap(withNumberOfTaps: 3, numberOfTouches: 1) }
+    }
+#endif
     gesture(.text) { element.typeText(deletes) }
   }
 
@@ -978,23 +986,6 @@ extension QarenIosRunnerTests {
 #endif
   }
 
-
-  private func moveCaretToEnd(element: XCUIElement) {
-#if os(tvOS)
-    return
-#else
-    let frame = element.frame
-    guard !frame.isEmpty else {
-      gesture(.focus) { element.tap() }
-      return
-    }
-    let origin = element.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-    let target = origin.withOffset(
-      CGVector(dx: max(2, frame.width - 4), dy: max(2, frame.height / 2))
-    )
-    gesture(.focus) { target.tap() }
-#endif
-  }
 
   private func estimatedDeleteCount(for element: XCUIElement) -> Int {
     let valueText = String(describing: element.value ?? "")
