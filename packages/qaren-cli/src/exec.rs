@@ -1410,15 +1410,26 @@ fn every_pid() -> std::io::Result<Vec<i32>> {
 #[cfg(not(target_os = "macos"))]
 fn ended(pid: i32) -> std::io::Result<bool> {
     match std::fs::read(format!("/proc/{pid}/stat")) {
-        // The state follows the name, which can hold a ")" of its own.
-        Ok(stat) => Ok(stat
-            .iter()
-            .rposition(|byte| *byte == b')')
-            .is_some_and(|name_end| matches!(stat.get(name_end + 2), Some(b'Z' | b'X')))),
+        Ok(stat) => Ok(ended_in(&stat)),
         Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e),
     }
+}
+
+// Z alone is no proof: Linux shows it for a living process whose first thread has ended, and while another thread takes
+// the first one's place. In that moment the line can also say X, or no threads. An ended process has exactly one.
+#[cfg(not(target_os = "macos"))]
+fn ended_in(stat: &[u8]) -> bool {
+    // The state follows the name, which can hold a ")" of its own.
+    let Some(name_end) = stat.iter().rposition(|byte| *byte == b')') else {
+        return false;
+    };
+    let mut fields = stat[name_end + 1..]
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty());
+    let (state, threads) = (fields.next(), fields.nth(16));
+    matches!((state, threads), (Some(b"Z"), Some(b"1")))
 }
 
 // Called before the exited `leader` is reaped. `end` also ends the rest of its group; without it another step stops
@@ -2585,6 +2596,85 @@ mod session_tests {
                 && told.ends_with(": pnpm-install (Too many open files (os error 24))"),
             "{told}"
         );
+    }
+
+    // The bug: Linux shows a process as ended when only its first thread is, so a receipt left out a living worker.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_worker_whose_first_thread_has_ended_is_named_until_the_last_one_ends() {
+        extern "C" fn run_on(_: *mut libc::c_void) -> libc::c_int {
+            loop {
+                // SAFETY: pause only waits.
+                unsafe { libc::pause() };
+            }
+        }
+        let mut stack = vec![0u128; 4096];
+        let stack_end = stack.as_mut_ptr_range().end.cast();
+        // SAFETY: the child of fork only makes system calls. Its second thread runs on its own copy of `stack`.
+        let pid = unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::setsid();
+                libc::alarm(60); // Ends it when this test fails before it can.
+                let thread = libc::CLONE_VM | libc::CLONE_SIGHAND | libc::CLONE_THREAD;
+                libc::clone(run_on, stack_end, thread, std::ptr::null_mut());
+                libc::syscall(libc::SYS_exit, 0);
+            }
+            pid
+        };
+        assert!(pid > 0);
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            let began = std::time::Instant::now();
+            while !done() {
+                assert!(
+                    began.elapsed() < std::time::Duration::from_secs(10),
+                    "{what}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let told = || {
+            let left = AllLeft::default();
+            settle_session(&left, "pnpm-install", pid, true);
+            let left = left.lock().unwrap();
+            still_running(&left)
+        };
+        wait_for("the first thread did not end", &|| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .unwrap()
+                .contains(") Z ")
+        });
+        let while_it_runs = told();
+        // SAFETY: a signal to this process's own child, which is not reaped yet.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        wait_for("the process did not end", &|| {
+            super::exited_unreaped(pid).unwrap()
+        });
+        let once_ended = told();
+        // SAFETY: waitpid writes nothing through a null pointer.
+        unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        let named = format!("{pid} (from pnpm-install)");
+        assert!(
+            while_it_runs
+                .as_ref()
+                .is_some_and(|told| told.contains(&named)),
+            "{while_it_runs:?}"
+        );
+        assert_eq!(once_ended, None);
+    }
+
+    // The same bug while a thread that is not the first replaces the process: no test can hold these states, so these
+    // are lines that Linux 7.0 showed for processes that never ended.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_process_that_one_of_its_threads_replaces_has_not_ended() {
+        for stat in [
+            "1911073 (exe) Z 1911072 1911073 1911073 0 -1 4228108 23530 0 0 0 1 8 0 0 20 0 2 0 16001997 0 0",
+            "1911073 (exe) Z 0 -1 -1 0 -1 4228108 314803 0 0 0 20 94 0 0 20 0 0 0 16001997 0 0",
+            "1911073 (exe) X 0 -1 -1 0 -1 4228108 40918 0 0 0 2 13 0 0 20 0 0 0 16001997 0 0",
+        ] {
+            assert!(!super::ended_in(stat.as_bytes()), "{stat}");
+        }
     }
 
     // The kernel refuses `call` to the calling thread from now on, as a security policy can.

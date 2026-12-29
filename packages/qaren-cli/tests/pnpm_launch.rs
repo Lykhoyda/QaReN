@@ -988,10 +988,13 @@ fn caller_whose_limit_is_used_up() {
     std::fs::write(root.join("left"), left.unwrap_or_default()).unwrap();
 }
 
-// The bug: Linux shows a process that it is removing without its group, and the look for live processes stopped there.
+// The bug: Linux shows a process without its group, or as ended, while it removes it, but also while one of its threads
+// replaces it. The look for live processes stopped there, and later passed over the living one.
 #[test]
-fn a_process_without_a_readable_group_does_not_stop_the_look_for_live_ones() {
+fn the_look_for_live_processes_finds_one_that_its_own_thread_replaces() {
     use std::os::unix::process::CommandExt;
+    let mut ended = Command::new("/bin/echo").spawn().unwrap();
+    ended.wait().unwrap();
     let mut sleep = Command::new("/bin/sleep");
     // SAFETY: setsid is safe between fork and exec.
     unsafe {
@@ -1001,20 +1004,15 @@ fn a_process_without_a_readable_group_does_not_stop_the_look_for_live_ones() {
         })
     };
     let mut sleep = sleep.spawn().unwrap();
-    let pid = sleep.id() as i32;
-    let listed = Command::new("/bin/ps")
-        .args(["-A", "-o", "pid=,pgid=,stat="])
-        .output()
-        .unwrap();
-    let listed = String::from_utf8(listed.stdout).unwrap();
-    // What ps printed for such a process, here with a number whose session can still be found.
-    let removed = format!(" {pid} 4294967295 S+\n");
-    let skipped = live_in(&removed, pid);
-    let found = live_in(&format!("{removed}{listed}"), pid);
+    let (gone, pid) = (ended.id() as i32, sleep.id() as i32);
+    // As ps on Linux prints such rows, each for the process it is about.
+    let skipped = live_in(&format!(" {gone} 4294967295 X+\n"), gone);
+    let found = ["4294967295 X+".to_string(), format!("{pid} Zl+")]
+        .map(|row| live_in(&format!(" {gone} 4294967295 X+\n {pid} {row}\n"), pid));
     sleep.kill().unwrap();
     sleep.wait().unwrap();
     assert!(skipped.is_empty(), "{skipped:?}");
-    assert_eq!(found, [pid]);
+    assert_eq!(found, [[pid], [pid]]);
 }
 
 // The same for a command that QaReN logs and stops itself, such as a Metro on pnpm 12.6.0 whose worker has its own group.
