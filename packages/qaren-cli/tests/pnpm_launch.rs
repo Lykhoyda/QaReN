@@ -1,6 +1,6 @@
 mod common;
 
-use common::{live, none_live, within_3s};
+use common::{live, live_in, none_live, within_3s};
 use qaren::adapters::android::build_spec;
 use qaren::adapters::metro::{start_spec, Listen};
 use qaren::adapters::pnpm::{
@@ -892,6 +892,118 @@ fn what_a_finished_command_leaves_running_is_ended_or_named() {
         std::fs::remove_file(app.0.join("alive")).unwrap();
         assert!(none_live(group));
     }
+}
+
+// What QaReN says about a worker that a finished command left in a group of its own, while a limit of this computer is
+// used up: the worker's pid and the answer.
+fn told_under_a_limit(limit: &str) -> (i32, String) {
+    let app = Served::new();
+    let caller = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "caller_whose_limit_is_used_up"])
+        .env("QAREN_TEST_APP", app.0.as_os_str())
+        .env("QAREN_TEST_LIMIT", limit)
+        .status()
+        .unwrap();
+    assert!(caller.success());
+    assert!(app.progresses(5000));
+    let left = std::fs::read_to_string(app.0.join("left")).unwrap();
+    (app.numbers("who")[1], left)
+}
+
+// The bug: on a busy computer `ps` gave QaReN no list in time, so QaReN did not know what was left. Here `ps` cannot
+// even start.
+#[test]
+fn what_a_command_leaves_is_named_when_no_other_program_can_start() {
+    // SAFETY: geteuid only reads.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // The limit on processes does not bind root.
+    }
+    let (pid, left) = told_under_a_limit("processes");
+    assert!(
+        left.starts_with("unresolved: 1 still running outside"),
+        "{left}"
+    );
+    assert!(
+        left.contains(&format!("{pid} (from pnpm-install)")),
+        "{left}"
+    );
+}
+
+// The ask: a list that cannot be read is told as unknown with the reason, never as nothing left. Only Linux needs a
+// file handle to read it.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_a_command_leaves_is_unknown_when_the_list_cannot_be_read() {
+    let (_, left) = told_under_a_limit("files");
+    assert!(left.starts_with("unknown: "), "{left}");
+    assert!(
+        left.ends_with(": pnpm-install (Too many open files (os error 24))"),
+        "{left}"
+    );
+}
+
+#[test]
+#[ignore = "the caller half of told_under_a_limit"]
+fn caller_whose_limit_is_used_up() {
+    let root = std::path::PathBuf::from(std::env::var_os("QAREN_TEST_APP").unwrap());
+    let limit = match std::env::var("QAREN_TEST_LIMIT").unwrap().as_str() {
+        "processes" => libc::RLIMIT_NPROC,
+        _ => libc::RLIMIT_NOFILE,
+    };
+    let script = "set -m; expo & while [ ! -e who ]; do /bin/sleep 0.05; done; exit 0";
+    let spec = CmdSpec::new(
+        "pnpm-install",
+        "pnpm",
+        &["exec", "/bin/bash", "-c", script],
+        20,
+    )
+    .cwd(&root);
+    let mut runner = real_runner();
+    let spawned = runner
+        .spawn_group(&spec.env("PATH", &path_with(&root)), &root.join("log"))
+        .unwrap();
+    numbers(&root, "who");
+    let mut before = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes and setrlimit reads one rlimit of this process.
+    let set = |to: &libc::rlimit| assert_eq!(unsafe { libc::setrlimit(limit, to) }, 0);
+    assert_eq!(unsafe { libc::getrlimit(limit, &mut before) }, 0);
+    set(&libc::rlimit {
+        rlim_cur: 0,
+        ..before
+    });
+    let other = Command::new("/bin/ps").output();
+    let ended = reaped(&mut runner, spawned.pid);
+    let left = runner.left_running();
+    set(&before);
+    assert!(other.is_err(), "the limit had no effect");
+    assert!(ended);
+    std::fs::write(root.join("left"), left.unwrap_or_default()).unwrap();
+}
+
+// The bug: Linux shows a process that it is removing without its group, and the look for live processes stopped there.
+#[test]
+fn a_process_without_a_readable_group_does_not_stop_the_look_for_live_ones() {
+    use std::os::unix::process::CommandExt;
+    let mut sleep = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = sleep.id() as i32;
+    let listed = Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=,pgid=,stat="])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    // What ps printed for such a process.
+    let removed = " 765512 4294967295 S+\n";
+    let found = live_in(&format!("{removed}{listed}"), pid);
+    sleep.kill().unwrap();
+    sleep.wait().unwrap();
+    assert_eq!(found, [pid]);
 }
 
 // The same for a command that QaReN logs and stops itself, such as a Metro on pnpm 12.6.0 whose worker has its own group.

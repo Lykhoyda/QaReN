@@ -1315,48 +1315,84 @@ fn spawn_leader(
     cmd.spawn().map_err(terminal::explain)
 }
 
-// What a command on a private terminal left in the session `leader` led; no pids when the process list could not be read.
+// What a command on a private terminal left in the session `leader` led, or why the process list could not be read.
 pub(crate) struct Left {
     label: String,
     leader: i32,
-    pids: Option<Vec<i32>>,
+    pids: Result<Vec<i32>, String>,
 }
 
 const LEFT_FIX: &str = "end them yourself if they do not end; pnpm 12 before 12.7.0 leaves `pnpm -r` workers this way when it is stopped";
 
 pub(crate) type AllLeft = Arc<Mutex<Vec<Left>>>;
 
-// Live processes of the session `leader` led, with their groups; None when they cannot be listed, which proves nothing.
+// Live processes of the session `leader` led, with their groups. An error proves nothing.
+// Asked of the kernel, because on a busy computer `ps` can answer too late or fail to start.
 // The kernel gives the number to no other process or session while one of them, or the unreaped leader, still has it.
-fn session_members(leader: i32) -> Option<Vec<(i32, i32)>> {
-    let spec = CmdSpec::new(
-        "session-members",
-        "/bin/ps",
-        &["-A", "-o", "pid=,pgid=,stat="],
-        5,
-    );
-    let listed = run_captured(&spec, &Instant::now(), None, &AllLeft::default(), || None).ok()?;
-    let rows: Vec<(i32, i32, bool)> = listed
-        .stdout
-        .lines()
-        .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            let pid = columns.next()?.parse().ok()?;
-            let group = columns.next()?.parse().ok()?;
-            Some((pid, group, columns.next()?.starts_with('Z')))
-        })
-        .collect();
-    if !listed.ok() || rows.is_empty() {
-        return None;
+fn session_members(leader: i32) -> std::io::Result<Vec<(i32, i32)>> {
+    let pids = every_pid()?;
+    if !pids.contains(&(std::process::id() as i32)) {
+        return Err(std::io::Error::other("the list lacks QaReN itself"));
     }
-    // SAFETY: getsid only reads.
-    let member = |pid: i32, dead: bool| !dead && unsafe { libc::getsid(pid) } == leader;
-    Some(
-        rows.into_iter()
-            .filter(|(pid, _, dead)| member(*pid, *dead))
-            .map(|(pid, group, _)| (pid, group))
-            .collect(),
-    )
+    let mut members = Vec::new();
+    for pid in pids {
+        // SAFETY: getsid and getpgid only read. Both answer -1 for a process that is gone.
+        let (session, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        if session == leader && group > 0 && !ended(pid)? {
+            members.push((pid, group));
+        }
+    }
+    Ok(members)
+}
+
+#[cfg(target_os = "macos")]
+fn every_pid() -> std::io::Result<Vec<i32>> {
+    let mut pids = vec![0i32; 4096];
+    loop {
+        let size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+        // SAFETY: the kernel writes at most `size` bytes into the buffer.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        if count <= 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // A full buffer may have cut the list off.
+        if (count as usize) < pids.len() {
+            pids.truncate(count as usize);
+            return Ok(pids);
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+}
+
+// macOS finds no session for a process that is ending or waits to be collected.
+#[cfg(target_os = "macos")]
+fn ended(_pid: i32) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn every_pid() -> std::io::Result<Vec<i32>> {
+    let mut pids = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let name = entry?.file_name();
+        pids.extend(name.to_str().and_then(|name| name.parse::<i32>().ok()));
+    }
+    Ok(pids)
+}
+
+// Linux keeps the session of a process that has ended until its parent collects it.
+#[cfg(not(target_os = "macos"))]
+fn ended(pid: i32) -> std::io::Result<bool> {
+    match std::fs::read(format!("/proc/{pid}/stat")) {
+        // The state follows the name, which can hold a ")" of its own.
+        Ok(stat) => Ok(stat
+            .iter()
+            .rposition(|byte| *byte == b')')
+            .is_some_and(|name_end| matches!(stat.get(name_end + 2), Some(b'Z' | b'X')))),
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 // Called before the exited `leader` is reaped. `end` also ends the rest of its group; without it another step stops
@@ -1374,7 +1410,7 @@ fn settle_session(left: &AllLeft, label: &str, leader: i32, end: bool) {
         let members = session_members(leader);
         let in_group =
             |members: &Vec<(i32, i32)>| members.iter().any(|(_, group)| *group == leader);
-        if proven && members.as_ref().is_some_and(in_group) && Instant::now() < deadline {
+        if proven && members.as_ref().is_ok_and(in_group) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
@@ -1385,16 +1421,16 @@ fn settle_session(left: &AllLeft, label: &str, leader: i32, end: bool) {
             kept.map(|(pid, _)| pid).collect::<Vec<i32>>()
         });
     };
-    if pids.as_ref().is_none_or(|pids| !pids.is_empty()) {
+    if !pids.as_ref().is_ok_and(Vec::is_empty) {
         left.lock().unwrap().push(Left {
             label: label.into(),
             leader,
-            pids,
+            pids: pids.map_err(|e| e.to_string()),
         });
     }
 }
 
-// None when nothing is left. A session that cannot be listed is told as unknown, never as clean.
+// None when nothing is left. A session that cannot be listed is told as unknown with the reason, never as clean.
 fn still_running(left: &[Left]) -> Option<String> {
     let (mut outside, mut inside, mut unread) = (Vec::new(), Vec::new(), Vec::new());
     for Left {
@@ -1406,11 +1442,12 @@ fn still_running(left: &[Left]) -> Option<String> {
         // SAFETY: getsid only reads.
         let same = |pid: &i32| unsafe { libc::getsid(*pid) } == *leader;
         // One of the first processes still in the session proves that the number still means this session.
-        if pids.as_ref().is_some_and(|pids| !pids.iter().any(same)) {
+        if pids.as_ref().is_ok_and(|pids| !pids.iter().any(same)) {
             continue;
         }
-        match pids.as_ref().and_then(|_| session_members(*leader)) {
-            Some(members) => {
+        let look = |_| session_members(*leader).map_err(|e| e.to_string());
+        match pids.clone().and_then(look) {
+            Ok(members) => {
                 for (pid, group) in members {
                     let named = format!("{pid} (from {label})");
                     if group == *leader {
@@ -1420,8 +1457,12 @@ fn still_running(left: &[Left]) -> Option<String> {
                     }
                 }
             }
-            None if unread.contains(label) => {}
-            None => unread.push(label.clone()),
+            Err(why) => {
+                let named = format!("{label} ({why})");
+                if !unread.contains(&named) {
+                    unread.push(named);
+                }
+            }
         }
     }
     let mut parts = Vec::new();
@@ -2504,11 +2545,12 @@ mod session_tests {
         let left = Left {
             label: "pnpm-install".into(),
             leader: 1,
-            pids: None,
+            pids: Err("Too many open files (os error 24)".into()),
         };
         let told = still_running(&[left]).unwrap();
         assert!(
-            told.starts_with("unknown: ") && told.ends_with(": pnpm-install"),
+            told.starts_with("unknown: ")
+                && told.ends_with(": pnpm-install (Too many open files (os error 24))"),
             "{told}"
         );
     }
