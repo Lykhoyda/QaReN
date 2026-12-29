@@ -210,6 +210,9 @@ async function scroll(
     everyView: async () => {
       throw new Error('a plain Scroll reads no other views');
     },
+    dragStart: () => {
+      throw new Error('a plain Scroll asks for no start of its drag');
+    },
   };
   f.deps.scroll = async (_direction, context) => {
     context!.authorize();

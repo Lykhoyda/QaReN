@@ -7,10 +7,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
+import { scrollDrag } from '../../../dist/handlers/device-interact.js';
 import { readBlock, serializeBlock, writeBlock } from '../../../dist/qa/blocks.js';
 import { parsePlan, type Block } from '../../../dist/qa/plan.js';
 import { join, type ReactHostEvidence, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
+import { scrollArgs } from '../../../dist/qa/walk.js';
 import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import {
@@ -57,6 +59,8 @@ function phone(shown: Shows) {
       return now().layout;
     },
     everyView: async () => assert.fail('React alone tells what lies over the list'),
+    dragStart: (direction, distance, within) =>
+      scrollDrag(scrollArgs(direction, distance, within)).coords,
   };
   return { deps, rows, actions };
 }
@@ -120,16 +124,22 @@ async function under(state: Recorded, ...listed: RowFact[]): Promise<Shown> {
   return { screen: await reading({ ...state, rows }, false), layout: layout(state) };
 }
 
-// The page of the list as the first of two native tabs. iOS keeps both mounted and React does not say which one shows.
-function inNativeTabs(state: Recorded): Recorded {
+// Puts the page of the list in [holder], beside a page of the same type with a list of its own. Returns that other page.
+function beside(state: Recorded, holder: string, type: string, place: 0 | 1): number {
   const page = at(state, 'app-root');
   const held = state.hosts.flatMap(([parent], i) => (parent === page ? [i] : []));
-  const host = add(state, page, 'RNSTabsHostIOS', null, FULL);
-  const [first, second] = [0, 1].map((order) =>
-    add(state, host, 'RNSTabsScreenIOS', null, FULL, { ownLayer: true, order }),
+  const host = add(state, page, holder, null, FULL);
+  const pages = [0, 1].map((order) =>
+    add(state, host, type, null, FULL, { ownLayer: true, order }),
   );
-  for (const i of held) state.hosts[i][0] = first;
-  add(state, second, 'RCTScrollView', 'other-tab-list', [0, 116, 402, 758]);
+  for (const i of held) state.hosts[i][0] = pages[place];
+  const other = pages[1 - place];
+  add(state, other, 'RCTScrollView', 'other-list', PAGE);
+  return other;
+}
+// iOS keeps both tabs mounted and React does not say which one shows.
+function inNativeTabs(state: Recorded): Recorded {
+  beside(state, 'RNSTabsHostIOS', 'RNSTabsScreenIOS', 0);
   return state;
 }
 
@@ -395,15 +405,124 @@ test('a target described in words still gets the drags', async () => {
   assert.equal(drags.length, 6);
 });
 
-test('a list that iOS lists is dragged without a read of what covers it', async () => {
-  let reads = 0;
-  const { drags } = await walk(DOWN, await uncovered(), (deps) => {
-    deps.coverReads!.layout = async () => {
-      reads += 1;
-      return undefined;
-    };
+// The bug: under a view that draws nothing iOS keeps listing the list, so no read asked what takes the drag. A Pressable
+// that closes a menu got the drag and closed it.
+const CLEAR = { ownLayer: true } as const;
+const menu: Cover = (state) => {
+  overScreen(null, CLEAR)(state);
+  const card = add(state, at(state, 'app-root'), 'RCTView', null, [206, 120, 180, 84]);
+  add(state, card, 'RCTText', null, [222, 136, 148, 20]);
+};
+const SEEN_THROUGH: [string, Cover, string][] = [
+  ['a clear view over the screen', overScreen(null, CLEAR), `${NAMELESS} 0,0,402,874`],
+  ['a clear view behind a small menu', menu, `${NAMELESS} 0,0,402,874`],
+  ['a clear view with a testID', overScreen('qa-clear'), 'the view "qa-clear"'],
+  [
+    'a clear view on a page opened from another list',
+    (state) => {
+      const page = 1 + beside(state, 'RNSScreenStack', 'RNSScreen', 1);
+      add(state, page, 'RCTView', null, FULL, CLEAR);
+    },
+    `${NAMELESS} 0,0,402,874`,
+  ],
+  ['a React Native Modal', modal, MODAL],
+];
+for (const [name, cover, words] of SEEN_THROUGH)
+  test(`${name} over a list that iOS still lists gets no drag, and the failure names it`, async () => {
+    const { row, drags, reason, cause, ms } = await walk(DOWN, await uncovered(cover));
+    assert.deepEqual(drags, []);
+    assert.deepEqual([reason, cause], [said(words), 'scroll_container_unreachable']);
+    assert.deepEqual([row?.outcome, row?.scrollBand], ['fail', { status: 'unreachable' }]);
+    assert.ok(ms <= 16_000, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
   });
-  assert.deepEqual([drags.length, reads], [6, 0]);
+
+test('a clear view gets no drag also when iOS lists the target further down in the list', async () => {
+  const shown = await uncovered((state) => {
+    menu(state);
+    const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
+    state.rows.push([list, 'StaticText', 'far-row', [16, 1500, 300, 20]]);
+  });
+  const { drags, reason } = await walk('1. Scroll down until "far-row"', shown);
+  assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+});
+
+const SMALL: Frame = [151, 400, 100, 100];
+const SCROLLED_TODAY: Record<string, Cover> = {
+  'with nothing over it': () => {},
+  'under a small view on its middle': (state) => {
+    add(state, at(state, 'app-root'), 'RCTView', null, SMALL, CLEAR);
+  },
+  'under a view that lets touches through': overScreen('tint', { pointerEvents: 'none' }),
+  // React Native mounts no view for it, so there is none to take a touch.
+  'under a view that only places what it holds': overScreen(null),
+  'under a view faded out': overScreen('spinner', { ...CLEAR, fade: 'out' }),
+  'under a view in one that is faded out': (state) => {
+    overScreen('spinner', { ...CLEAR, fade: 'out' })(state);
+    add(state, at(state, 'spinner'), 'RCTView', 'spinner-dim', FULL, CLEAR);
+  },
+  'under a view that Reanimated may have faded out': overScreen(null, {
+    ...CLEAR,
+    fade: 'unknown',
+  }),
+  'under a native view with touch rules of its own': (state) => {
+    add(state, at(state, 'app-root'), 'PortalHostView', null, FULL);
+  },
+  'beside a tab that does not show, whose list is covered': (state) => {
+    const other = beside(state, 'RNSTabsHostIOS', 'RNSTabsScreenIOS', 0);
+    add(state, other, 'RCTView', 'other-clear', FULL, CLEAR);
+  },
+  'on a page opened from one whose list is covered': (state) => {
+    const other = beside(state, 'RNSScreenStack', 'RNSScreen', 1);
+    add(state, other, 'RCTView', 'other-clear', FULL, CLEAR);
+  },
+};
+for (const [name, change] of Object.entries(SCROLLED_TODAY))
+  test(`a list that iOS lists ${name} gets its six drags`, async () => {
+    const { drags, cause } = await walk(DOWN, await uncovered(change));
+    assert.deepEqual([drags.length, cause], [6, 'scroll_target_absent']);
+  });
+
+// The list runs to the end of the screen, where no drag may start: this one starts at 201,767.
+async function toTheEnd(change: Cover): Promise<Shown> {
+  const state = recorded('list');
+  const end: Frame = [0, 116, 402, 758];
+  state.hosts[at(state, 'RCTScrollView')][3] = end;
+  state.rows.find(([, type]) => type === 'ScrollView')![3] = end;
+  // Without the floating button and the tab bar, which cut the drag short.
+  state.rows.length = 1 + state.rows.findLastIndex(([, , id]) => id?.startsWith('profile-note-'));
+  change(state);
+  return { screen: await reading(state, false), layout: layout(state) };
+}
+for (const [place, top, height, drags] of [
+  ['on the point where the drag starts', 740, 50, 0],
+  ['under that point, over the last rows', 780, 94, 6],
+] as const)
+  test(`a clear bar ${place}: ${drags} drags`, async () => {
+    const shown = await toTheEnd((state) => {
+      add(state, at(state, 'app-root'), 'RCTView', null, [0, top, 402, height], CLEAR);
+    });
+    assert.equal((await walk(DOWN, shown)).drags.length, drags);
+  });
+
+test('a clear view that the step has named still gets no drag when React does not answer', async () => {
+  const covered = await uncovered(overScreen('qa-clear', CLEAR));
+  const { drags, reason } = await walk(DOWN, (_, ms) =>
+    ms < 2_000 ? covered : { screen: covered.screen },
+  );
+  assert.deepEqual([drags, reason], [[], said('the view "qa-clear"')]);
+});
+
+test('a dim that left gets the drag as soon as iOS lists the list again, also when React does not answer', async () => {
+  const state = recorded('list');
+  overScreen('loading')(state);
+  const covered = await under(state);
+  const { screen } = await uncovered();
+  const shown = await uncovered(targetShown);
+  const { outcome, drags, ms } = await walk(DOWN, (sent, ms) =>
+    sent ? shown : ms < 5_000 ? covered : { screen },
+  );
+  assert.deepEqual([outcome, drags], ['pass', ['scroll down']]);
+  assert.ok(ms < 8_000, `passed after ${ms} ms`);
 });
 
 test('a dim over a list on Android still gets the drags', async () => {

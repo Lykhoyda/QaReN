@@ -856,6 +856,7 @@ for (const last of ['covered tap', 'no tap', 'raised view'] as const) {
         deps.coverReads = {
           layout: async () => (await capture(wrapper(lastViews))).reactHostEvidence,
           everyView: async () => assert.fail('a Fill reads the screen itself'),
+          dragStart: () => assert.fail('nothing is scrolled under the cover'),
         };
         deps.reactFocused = async () => false;
         deps.typeFocused = async () => assert.fail('nothing is typed under the cover');

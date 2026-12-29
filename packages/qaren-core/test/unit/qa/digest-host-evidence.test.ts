@@ -602,6 +602,44 @@ test('a host says when it cuts off what it holds: overflow hidden or scroll', ()
   );
 });
 
+// A drag was withheld from a list under a loading view that had faded out: iOS lets touches through it.
+test('a host says when it is faded out, and when only the phone knows', () => {
+  const view = (opacity?: unknown): FiberSpec => ({
+    hostType: 'RCTView',
+    props: devFreeze({ style: devFreeze([devFreeze({ opacity }), null]) }),
+  });
+  const owned = (props: Record<string, unknown>, ...children: FiberSpec[]): FiberSpec => ({
+    name: 'AnimatedComponent',
+    props,
+    children,
+  });
+  const fades = (...children: FiberSpec[]) =>
+    digest(children).hostEvidence.hosts.map(({ fade }: { fade?: string }) => fade);
+  assert.deepEqual(fades(view(0), view(0.009), view(0.01), view(1), view()), [
+    'out',
+    'out',
+    ...Array(3).fill(undefined),
+  ]);
+  const node = { __getValue: () => 0, _children: [{ viewDescriptors: {} }] };
+  assert.deepEqual(
+    fades(
+      owned({ style: [{ flex: 1 }, { viewDescriptors: {}, initial: {} }] }, view(1)),
+      owned(
+        { style: { transform: [{ translateX: { _isReanimatedSharedValue: true } }] } },
+        view(0),
+      ),
+      owned({ animatedProps: { viewDescriptors: {} } }, view(1)),
+      owned({ style: { animationName: { to: { opacity: 0 } } } }, view(1)),
+      // React Native's own animations write their last value back to React.
+      owned({ style: { opacity: node } }, view(0), view(1)),
+    ),
+    ['unknown', 'unknown', 'unknown', 'unknown', 'out', undefined],
+  );
+  // The style of an owner is that of its own host, not of what the host holds.
+  const held = { ...view(1), children: [view(1)] };
+  assert.deepEqual(fades(owned({ style: { viewDescriptors: {} } }, held)), ['unknown', undefined]);
+});
+
 test("a dev renderer's frozen props still yield touch facts and an order for every host", () => {
   // RN dev renderers deep-freeze host prop values into bound identity accessors; a strict read refuses them.
   const result = digest([

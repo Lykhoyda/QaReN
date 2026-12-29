@@ -12,6 +12,7 @@ interface Facts {
   positionStatic?: true;
   ownLayer?: true;
   clips?: true;
+  fade?: 'out' | 'unknown';
   order?: number;
   hidden?: true;
 }

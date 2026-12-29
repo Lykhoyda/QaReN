@@ -27,7 +27,7 @@ export const isRaised = (evidence: ReactHostEvidence, host: number): boolean =>
   (zIndexOf(evidence, host) ?? 0) > 0;
 
 /** Whether React Native sorts the views inside a host among themselves only. It flattens any other View. */
-function keepsLayer(evidence: ReactHostEvidence, at: number): boolean {
+export function keepsLayer(evidence: ReactHostEvidence, at: number): boolean {
   const { ownLayer, pointerEvents } = evidence.hosts[at];
   return (
     ownLayer === true ||

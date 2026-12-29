@@ -105,6 +105,7 @@ test('host admission rejects malformed facts and retains independent identities 
     { hosts: [{ ...host, positionStatic: false }], complete: true },
     { hosts: [{ ...host, ownLayer: 1 }], complete: true },
     { hosts: [{ ...host, clips: 'hidden' }], complete: true },
+    { hosts: [{ ...host, fade: true }], complete: true },
     { hosts: [{ ...host, order: -1 }], complete: true },
     { hosts: [{ ...host, order: 1.5 }], complete: true },
     {
@@ -125,6 +126,7 @@ test('host admission rejects malformed facts and retains independent identities 
     positionStatic: true,
     ownLayer: true,
     clips: true,
+    fade: 'out',
     order: 3,
   };
   assert.deepEqual(validateReactHostEvidence({ hosts: [touch], complete: true }), {

@@ -2557,11 +2557,9 @@ export function buildDirectionalScrollCliArgs(
   distance?: number,
   within?: Band,
 ): string[] {
-  const clamped = Math.min(Math.max(amount ?? 0.5, 0), 1);
-  const band = dragBand(within, direction);
+  const { band, coords } = scrollDrag({ direction, amount, distance, within });
   const refusal = scrollBandTooSmall(band, scrollAxis(direction));
   if (refusal) throw new Error(`SCROLL_BAND_TOO_SMALL: ${refusal}`);
-  const coords = computeScrollFromDirection(direction, clamped, band, distance);
   if (!coords)
     throw new Error(
       `SCROLL_BAND_TOO_SMALL: rounded endpoints cannot host a ${MIN_DRAG_TRAVEL}px drag`,
@@ -2727,7 +2725,7 @@ export function createDeviceSwipeHandler(): (args: SwipeArgs) => Promise<ToolRes
 
 // --- Scroll ---
 
-interface ScrollArgs {
+export interface ScrollArgs {
   qaContext?: QaDispatchContext;
   direction: 'up' | 'down' | 'left' | 'right';
   amount?: number;
@@ -2739,14 +2737,18 @@ interface ScrollArgs {
   endAtRest?: EndAtRest;
 }
 
+/** The drag that a scroll with these arguments sends, by the window and the keyboard of the last snapshot. */
+export function scrollDrag({ direction, amount, distance, within }: ScrollArgs) {
+  const band = dragBand(within, direction);
+  const clamped = Math.min(Math.max(amount ?? 0.5, 0), 1);
+  return { band, coords: computeScrollFromDirection(direction, clamped, band, distance) };
+}
+
 export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolResult> {
   return withQaSession(async (args) => {
-    // The fast path bypasses XCTest quiescence on animated scroll views.
-    const amount = Math.min(Math.max(args.amount ?? 0.5, 0), 1);
-    const band = dragBand(args.within, args.direction);
+    const { band, coords } = scrollDrag(args);
     const refusal = scrollBandTooSmall(band, scrollAxis(args.direction));
     if (refusal) return failResult(refusal, 'SCROLL_BAND_TOO_SMALL', { mutation: 'none' });
-    const coords = computeScrollFromDirection(args.direction, amount, band, args.distance);
     if (!coords)
       return failResult(
         `rounded endpoints cannot host a ${MIN_DRAG_TRAVEL}px drag`,
@@ -2754,6 +2756,7 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
         { mutation: 'none' },
       );
     const { x1, y1, x2, y2 } = coords;
+    // The fast path bypasses XCTest quiescence on animated scroll views.
     // GH #383: adopt persisted per-device state so a respawned worker sees a
     // live runner before this fast-path gate.
     if (!args.qaContext) adoptPersistedFastRunnerState(getActiveSession()?.deviceId);

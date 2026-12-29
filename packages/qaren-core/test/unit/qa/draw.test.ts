@@ -1675,6 +1675,7 @@ test('walker: Draw reads the layout of a stack page before it plans and before e
     w.deps.coverReads = {
       layout: async () => (reads++, page.react),
       everyView: async () => assert.fail('a drawing never lists every view'),
+      dragStart: () => assert.fail('a drawing does not scroll'),
     };
     const report = await runPlan(parsePlan('1. Draw on "flat-pad"\n').blocks!, w.deps);
     assert.equal(report.verdict, verdict, JSON.stringify(report.failure));

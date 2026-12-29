@@ -12,6 +12,7 @@
   var QA_POINTER_EVENTS = __rt.QA_POINTER_EVENTS;
   var qaStyleFact = __rt.qaStyleFact;
   var qaDrawFacts = __rt.qaDrawFacts;
+  var qaFade = __rt.qaFade;
   var qaHostType = __rt.qaHostType;
   var imageSourcePlaceholderFacts = __rt.imageSourcePlaceholderFacts;
   var HOST_KIND_LOOKUP = __rt.HOST_KIND_LOOKUP;
@@ -1373,6 +1374,8 @@
           if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;
           if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;
           if (touchKnown && touch.draw.clips) host.clips = true;
+          var fade = qaFade(fiber);
+          if (fade) host.fade = fade;
         } catch (_) {}
         hostEvidence.hosts.push(host);
         hostTouchKnown[hostEvidence.hosts.length - 1] = touchKnown;

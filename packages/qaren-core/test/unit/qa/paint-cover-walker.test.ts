@@ -69,6 +69,7 @@ async function run(lines: string[], setup: Setup = {}) {
       reads.everyView.push(budgetMs);
       return setup.everyView ? setup.everyView(budgetMs) : coveredEvery;
     },
+    dragStart: () => assert.fail('no step here asks where a drag starts'),
   };
   setup.change?.(deps, { readings, actions });
   const plan = parsePlan(

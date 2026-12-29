@@ -682,9 +682,14 @@ export interface ReactHostObservation {
   ownLayer?: true;
   // What it holds neither shows nor takes a touch outside its frame.
   clips?: true;
+  // 'out' at an opacity under 0.01, where iOS passes every touch on it to what lies behind. 'unknown' when Reanimated sets
+  // its style on the phone, past React: neither its opacity nor its place in this read is certain.
+  fade?: (typeof FADES)[number];
   // Rank among the parent host's host children in fiber (paint) order; host indices are breadth-first.
   order?: number;
 }
+
+const FADES = ['out', 'unknown'] as const;
 
 const POINTER_EVENTS = ['auto', 'none', 'box-none', 'box-only'] as const;
 
@@ -739,6 +744,7 @@ export function validateReactHostEvidence(
         !POINTER_EVENTS.includes(host.pointerEvents as (typeof POINTER_EVENTS)[number])) ||
       (host.zIndex !== undefined &&
         (typeof host.zIndex !== 'number' || !Number.isFinite(host.zIndex))) ||
+      (host.fade !== undefined && !FADES.includes(host.fade as (typeof FADES)[number])) ||
       (host.order !== undefined &&
         (!Number.isSafeInteger(host.order) || (host.order as number) < 0))
     )
@@ -760,6 +766,7 @@ export function validateReactHostEvidence(
       ...(host.positionStatic === true ? { positionStatic: true as const } : {}),
       ...(host.ownLayer === true ? { ownLayer: true as const } : {}),
       ...(host.clips === true ? { clips: true as const } : {}),
+      ...(host.fade !== undefined ? { fade: host.fade as (typeof FADES)[number] } : {}),
       ...(host.order !== undefined ? { order: host.order as number } : {}),
     });
   }

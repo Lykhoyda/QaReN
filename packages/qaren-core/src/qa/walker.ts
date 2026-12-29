@@ -267,7 +267,7 @@ import {
   MAX_HIT_PROBES,
   type CandidateExclusion,
 } from './resolve.js';
-import { listCover, type ListCover } from './list-cover.js';
+import { listCover, type ListCover, type ListedDrag } from './list-cover.js';
 import { isRaised } from './react-hit-test.js';
 import {
   absenceEvidence,
@@ -583,11 +583,17 @@ export interface WalkerDeps {
     hideGuardRead?: true;
   }): Promise<Screen>;
   // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
-  // whose presence read failed, a quoted Scroll until on a screen without a list, and a drawing under an empty Toolbar.
-  // No other step judges by either read.
+  // whose presence read failed, a quoted Scroll until, and a drawing under an empty Toolbar. No other step judges by
+  // either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
+    // Where [scroll] with these arguments would touch down now.
+    dragStart(
+      direction: 'up' | 'down',
+      distance?: number,
+      within?: NativeNode['rect'],
+    ): { x1: number; y1: number } | undefined;
   };
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
   press(
@@ -4861,16 +4867,44 @@ async function walkBlockScoped(
     }
     return look ? 'looked' : undefined;
   };
-  // What covers the list a quoted Scroll until would drag, on an iOS screen that lists no list. As listCover answers.
+  // The vertical drag a Scroll until for [target] sends from [within].
+  const untilDrag = (
+    target: Target,
+    screen: Screen,
+    towards: 'up' | 'down',
+    within: NativeNode['rect'],
+  ) => {
+    // Android's drag cannot hold still before it lifts, so a distance would not place the target.
+    const placement =
+      deps.platform === 'ios' && within ? scrollUntilPlacement(target, screen, within) : undefined;
+    const direction = placement?.direction ?? scrollUntilDirection(target, screen, towards);
+    return { placement, direction };
+  };
+  // What covers the list a quoted Scroll until would drag on iOS, [towards] when it drags up or down. As listCover
+  // answers; [held] says that the step waits for a cover of a list that iOS listed.
   const listCovered = async (
     target: Target,
     screen: Screen,
+    towards: 'up' | 'down' | undefined,
+    held: boolean,
   ): Promise<ListCover | 'clear' | undefined> => {
     const reads = deps.coverReads;
     if (deps.platform !== 'ios' || !reads || target.quoted === undefined) return undefined;
-    if (screen.elements.some(isScrollContainer)) return 'clear';
+    let drag: ListedDrag | undefined;
+    if (screen.elements.some(isScrollContainer)) {
+      const container = scrollUntilContainer(target, screen);
+      const list = container && elementFrame(container);
+      if (!towards || !list) return 'clear';
+      const within = scrollUntilBand(target, screen);
+      const { placement, direction } = untilDrag(target, screen, towards, within);
+      const start = reads.dragStart(direction, placement?.distance, within);
+      if (!start) return 'clear';
+      drag = { list, x: start.x1, y: start.y1 };
+    }
     const layout = await layoutRead(reads);
-    return layout && listCover(target, screen, layout);
+    const over = layout && listCover(target, screen, layout, drag);
+    // A cover that iOS left the list out for is gone once iOS lists the list, also when the read does not tell.
+    return over ?? (drag && !held ? 'clear' : undefined);
   };
   // The screenshot of a passed Wait, and whether another view may hide the element it counted.
   const coverNote = async (
@@ -8709,15 +8743,27 @@ async function walkBlockScoped(
               : undefined;
           // The cover named over the list, and since when: a loading or closing view may leave by itself. It holds until a
           // read shows it gone, since a drag would land on it.
-          let covered: { by: ListCover; since: number } | undefined = waited && {
+          let covered: { by: ListCover; since: number; listed?: boolean } | undefined = waited && {
             by: waited,
             since: -Infinity,
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            const over = waited ? undefined : await listCovered(item.until, observation.screen);
+            const over = waited
+              ? undefined
+              : await listCovered(
+                  item.until,
+                  observation.screen,
+                  sideways ? undefined : verticalScroll(item.direction),
+                  covered?.listed === true,
+                );
             if (over === 'clear') covered = undefined;
-            else if (over) covered = { by: over, since: covered?.since ?? deps.now() };
+            else if (over)
+              covered = {
+                by: over,
+                since: covered?.since ?? deps.now(),
+                listed: observation.screen.elements.some(isScrollContainer),
+              };
             if (covered) {
               const until = Math.min(covered.since + WAIT_BUDGET_MS, deadline);
               if (deps.now() + WAIT_POLL_MS >= until) {
@@ -8791,14 +8837,12 @@ async function walkBlockScoped(
             } else {
               const screen = observation.screen;
               const within = bandFor(item, item.until, screen);
-              // Android's drag cannot hold still before it lifts, so a distance would not place the target.
-              const placement =
-                deps.platform === 'ios' && within
-                  ? scrollUntilPlacement(item.until, screen, within)
-                  : undefined;
-              const direction =
-                placement?.direction ??
-                scrollUntilDirection(item.until, screen, verticalScroll(item.direction));
+              const { placement, direction } = untilDrag(
+                item.until,
+                screen,
+                verticalScroll(item.direction),
+                within,
+              );
               const turned =
                 lastDrag !== undefined && (lastDrag.turned || lastDrag.direction !== direction);
               send = (context) =>

@@ -8,6 +8,7 @@ export const RUNTIME_ALIASES = [
   'QA_POINTER_EVENTS',
   'qaStyleFact',
   'qaDrawFacts',
+  'qaFade',
   'qaHostType',
   'imageSourcePlaceholderFacts',
   'HOST_KIND_LOOKUP',
@@ -226,7 +227,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 122;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 124;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -561,6 +562,15 @@ export const DECLARED_EDITS: EditList = {
       to:
         '          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;\n' +
         '          if (touchKnown && touch.draw.clips) host.clips = true;\n',
+      count: 1,
+    },
+    // Version 121: a host says when it is faded out, or when Reanimated may have faded it.
+    {
+      from: '          if (touchKnown && touch.draw.clips) host.clips = true;\n',
+      to:
+        '          if (touchKnown && touch.draw.clips) host.clips = true;\n' +
+        '          var fade = qaFade(fiber);\n' +
+        '          if (fade) host.fade = fade;\n',
       count: 1,
     },
     // Version 118: the code only the unreached entry points ran.
