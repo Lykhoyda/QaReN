@@ -1689,8 +1689,15 @@ test('on iOS a check above a bottom tab bar settles for words that are nowhere',
         platform,
       ],
     ),
-    // Two tabs are two elements: words are never put together over them, as over two shown plain texts.
-    onTabs('the names of two tabs, one after the other', 'Tasks Profile', 'PASS'),
+    // The app joins the texts it alone can read and cannot tell two tabs from two parts of one label.
+    onTabs('the names of two tabs, one after the other', 'Tasks Profile', 'RCTText'),
+    // The app vouches for no control text it could not read by itself, such as a name drawn in capitals.
+    onTabs(
+      'a name in capitals, words nowhere',
+      'Report saved',
+      'RCTText',
+      tabBar(text('Home', { style: { textTransform: 'uppercase' } })),
+    ),
   ]));
 
 test('on iOS a check above a bottom tab bar never passes for words a tab may hold', () => {
@@ -2114,13 +2121,11 @@ test('on iOS an unsure check beside a view with a testID and no height names tha
 });
 
 // Intent: an animation that only moves a text, such as a keyboard-aware scroll view's, cannot change its words, so the
-// app may answer for it. An animation of the text itself may set them, and a part of the words may stand beside the
-// rest in a place QaReN cannot join it to.
-test('on iOS an animated page settles no text that animates itself or may hold a part of the words', () => {
+// app may answer for it. An animation of the text itself may set them, and QaReN gets no content of these texts, so
+// the app has to see words split over them.
+test('on iOS an animated page settles no text that animates itself or shows the words with another text', () => {
   const nowhere = (name: string, ...behind: Fiber[]) =>
     behindSheet(name, 'Copper refund', 'RCTText', ...behind);
-  const part = (name: string, asked: string, ...behind: Fiber[]) =>
-    behindSheet(name, asked, 'RCTText', ...behind);
   const own = scrollInsets;
   return assertVerdicts([
     nowhere('a text that its own animation sets', wrap(own(), text('0'))),
@@ -2132,16 +2137,7 @@ test('on iOS an animated page settles no text that animates itself or may hold a
       'a text with a part that animates itself',
       host('RCTText', {}, [wrap(own(), host('RCTVirtualText', {}, [fiber(6, null, '0')]))]),
     ),
-    part('a text that ends with the start of the words', 'Copper refund', text('Old Copper')),
-    part('a text that starts with the end of the words', 'Copper refund', text('refund today')),
-    part('a text inside the words', '1400 EUR', text('40')),
-    part('split over a text and a label', HARBOR, text('Harbor'), labelledCard('invoice', icon())),
-    part(
-      'split over a control and a label',
-      HARBOR,
-      touchableOpacity({}, text('Harbor')),
-      labelledCard('invoice', icon()),
-    ),
+    behindSheet('split over two texts', HARBOR, 'RCTText', text('Harbor'), text('invoice')),
   ]);
 });
 

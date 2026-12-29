@@ -36,7 +36,7 @@ export interface HostTypography {
     text:
       | { kind: 'none' }
       | { kind: 'inline'; ownerHostIndex: number }
-      | { kind: 'unsupported'; apart?: true } // true: the app found neither the words nor a part of them in it
+      | { kind: 'unsupported' } // true: the app found neither the words nor a part of them in it
       | BlockText;
   }>;
 }
@@ -156,8 +156,6 @@ export function validateHostTypography(
     switch (node.text.kind) {
       case 'none':
       case 'unsupported':
-        const keys = node.text.kind === 'unsupported' && node.text.apart === true ? 2 : 1;
-        if (Object.keys(node.text).length !== keys) return undefined;
         break;
       case 'inline':
         if (!index(node.text.ownerHostIndex) || node.text.ownerHostIndex >= hostCount)

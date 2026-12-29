@@ -483,7 +483,7 @@ export const INJECTED_HELPERS = `
     var hostRecords = [];
     var totalChars = 0;
     var textVisits = 0;
-    var plain, flat, own;
+    var plain, flat, own, read = [];
     var styleVisits = 0;
     var ownershipVisits = 0;
     var rendererExport;
@@ -817,6 +817,16 @@ export const INJECTED_HELPERS = `
       return { kind: 'block', content: content, runs: runs, scaling: { allowFontScaling: base.allowFontScaling, maxFontSizeMultiplier: base.maxFontSizeMultiplier } };
     }
 
+    // Whether texts may show the words together: the end of one, whole ones, then the start of another.
+    function spread(apart) {
+      var bare = function(t) { return t.replace(asked.unseen, '').replace(/\\s+/g, ''); };
+      var words = bare(asked.words), ends = [];
+      var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); });
+      for (var at = 1; at < words.length; at++)
+        if (parts.some(function(p) { return p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);
+      return parts.some(function(p) { return ends.some(function(at) { return p.indexOf(words.slice(at)) === 0; }); });
+    }
+
     // Only a code leaves.
     function compare(record, index) {
       var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;
@@ -827,7 +837,7 @@ export const INJECTED_HELPERS = `
         if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
           if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;
           // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.
-          if (flat && asked.part && /^u.*TT/.test(record.node.text.kind + said)) {
+          if (flat && asked.join && /^u.*TT/.test(record.node.text.kind + said)) {
             plain = false;
             own = 1;
             totalChars = 0;
@@ -850,8 +860,9 @@ export const INJECTED_HELPERS = `
           : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');
         host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
-        // QaReN gets no content of such a text, so it cannot join it to others: a text that holds a part is not marked.
-        if (apart && host.words === 'clear') { if (!asked.part(apart.content.replace(asked.unseen, '').replace(/\\s+/g, ''))) record.node.text.apart = true; else if (!control) delete host.words; }
+        // For a shown text React does not hold as plain, 'clear' says the app read that text's own content.
+        if (apart) read.push({ content: apart.content, host: host });
+        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear') delete host.words;
       } catch (_) {}
       // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.
       if (plainView && host.words === 'unread') delete host.words;
@@ -979,6 +990,8 @@ export const INJECTED_HELPERS = `
           var stable = false;
           try { stable = unchanged(roots); } catch (_) {}
           if (asked) hostRecords.forEach(compare, out.hostEvidence.hosts);
+          // QaReN cannot join a text it has no content of to the others, so the app does it once.
+          if (read.length && spread(read)) read.forEach(function(t) { if (t.host.words === 'clear') delete t.host.words; });
           roots = [];
           tasks = [];
           if (privateInputs) capture.accepted = privateInputs.complete && stable && !timedOut && Date.now() < deadline;

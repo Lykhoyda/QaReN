@@ -342,7 +342,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: '    var textVisits = 0;\n',
-      to: '    var textVisits = 0;\n' + '    var plain, flat, own;\n',
+      to: '    var textVisits = 0;\n' + '    var plain, flat, own, read = [];\n',
       count: 1,
     },
     {
@@ -414,6 +414,16 @@ export const DECLARED_EDITS: EditList = {
     {
       from: '    function findRendererExport() {\n',
       to:
+        '    // Whether texts may show the words together: the end of one, whole ones, then the start of another.\n' +
+        '    function spread(apart) {\n' +
+        "      var bare = function(t) { return t.replace(asked.unseen, '').replace(/\\s+/g, ''); };\n" +
+        '      var words = bare(asked.words), ends = [];\n' +
+        "      var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); });\n" +
+        '      for (var at = 1; at < words.length; at++)\n' +
+        '        if (parts.some(function(p) { return p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);\n' +
+        '      return parts.some(function(p) { return ends.some(function(at) { return p.indexOf(words.slice(at)) === 0; }); });\n' +
+        '    }\n' +
+        '\n' +
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
         '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;\n' +
@@ -424,7 +434,7 @@ export const DECLARED_EDITS: EditList = {
         '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
         '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;\n' +
         '          // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.\n' +
-        '          if (flat && asked.part && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
+        '          if (flat && asked.join && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
         '            plain = false;\n' +
         '            own = 1;\n' +
         '            totalChars = 0;\n' +
@@ -447,8 +457,9 @@ export const DECLARED_EDITS: EditList = {
         "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');\n" +
         "        host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
-        '        // QaReN gets no content of such a text, so it cannot join it to others: a text that holds a part is not marked.\n' +
-        "        if (apart && host.words === 'clear') { if (!asked.part(apart.content.replace(asked.unseen, '').replace(/\\s+/g, ''))) record.node.text.apart = true; else if (!control) delete host.words; }\n" +
+        "        // For a shown text React does not hold as plain, 'clear' says the app read that text's own content.\n" +
+        '        if (apart) read.push({ content: apart.content, host: host });\n' +
+        "        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear') delete host.words;\n" +
         '      } catch (_) {}\n' +
         "      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.\n" +
         "      if (plainView && host.words === 'unread') delete host.words;\n" +
@@ -464,6 +475,8 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       to:
         '          if (asked) hostRecords.forEach(compare, out.hostEvidence.hosts);\n' +
+        '          // QaReN cannot join a text it has no content of to the others, so the app does it once.\n' +
+        "          if (read.length && spread(read)) read.forEach(function(t) { if (t.host.words === 'clear') delete t.host.words; });\n" +
         '          roots = [];\n' +
         '          tasks = [];\n' +
         '          if (privateInputs) capture.accepted',

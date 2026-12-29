@@ -6119,13 +6119,8 @@ async function walkBlockScoped(
         ),
         screen,
       );
-    return failed(
-      item,
-      1,
-      absenceUnsure(item.text, evidence, screen.front, anchor, privacy),
-      screen,
-      shot,
-    );
+    const why = absenceUnsure(item.text, evidence, screen.front, anchor, privacy);
+    return failed(item, 1, why, screen, shot);
   };
   // Whether the shown keyboard alone explains a finished miss, by the last admitted read. It makes no
   // capture, judgment or runner call, and is asked only once the verdict stands.

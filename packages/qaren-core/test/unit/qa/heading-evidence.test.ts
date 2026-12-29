@@ -712,19 +712,6 @@ test('typography admission rejects malformed, partial-run, cross-root and over-b
     (t) => {
       t.nodes[1].text.content = 'x'.repeat(4097);
     },
-    // The app marks a text it could not give as plain only with `apart: true`; nothing else rides on it.
-    (t) => {
-      t.nodes[1].text = { kind: 'unsupported', apart: false };
-    },
-    (t) => {
-      t.nodes[1].text = { kind: 'unsupported', apart: 'true' };
-    },
-    (t) => {
-      t.nodes[1].text = { kind: 'unsupported', content: 'Copper' };
-    },
-    (t) => {
-      t.nodes[0].text = { kind: 'none', apart: true };
-    },
   ];
   for (const change of changes) {
     const evidence = structuredClone(valid);
@@ -790,8 +777,6 @@ test('complete empty text, unsupported owners and multiple host roots in one ren
   };
   assert.ok(validateReactHostEvidence(f.hostEvidence));
   f.typography.nodes[1].text = { kind: 'unsupported' };
-  assert.ok(validateReactHostEvidence(f.hostEvidence));
-  f.typography.nodes[1].text = { kind: 'unsupported', apart: true };
   assert.ok(validateReactHostEvidence(f.hostEvidence));
   f.typography.nodes[3].parentHostIndex = null;
   assert.ok(validateReactHostEvidence(f.hostEvidence));

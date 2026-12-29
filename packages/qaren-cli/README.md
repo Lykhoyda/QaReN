@@ -5072,8 +5072,9 @@ cannot read as plain: it compares that view's text, label, title, placeholder or
 with the quoted words. A view it says does not hold them settles, also inside another element,
 and behind an open sheet or `Modal`. The app answers too for a text that only an animated view
 around it keeps from being plain, such as one in an animated scroll view: that animation moves
-the text and cannot change its words. Such a text settles only when it also holds no part of the
-words. So the check can pass while a part-height native sheet is open and the words are nowhere.
+the text and cannot change its words. QaReN gets no content of such a text, so the app joins
+these texts with the plain ones, and when they can show the words together it answers for none of
+them. So the check can pass while a part-height native sheet is open and the words are nowhere.
 The check stays unsure, even when the words are nowhere, while the screen shows:
 
 - a view of a kind QaReN does not know, such as SVG text, or a web page: the phone does not
@@ -5149,8 +5150,12 @@ The sheet rules have these other limits:
 - A share sheet's row that repeats a text of the open sheet, up to 10 percent smaller, still
   counts as that text, as a row of exactly the size of a text of the page does.
 - With the words nowhere, the check stays unsure when a text behind the sheet animates itself or
-  has a style QaReN cannot read, when a text in an animated view holds a part of the words (such as
-  a digit of a number), and over a form sheet whose page no navigator hides from accessibility.
+  has a style QaReN cannot read, when the texts around it can show the words together (such as the
+  names of two tabs, one after the other), and over a form sheet whose page no navigator hides from
+  accessibility.
+- Beside a view without a size on iOS, the app no longer vouches for a text on a control that
+  animates itself or has a style QaReN cannot read, such as a tab's name in capitals, so the check
+  stays unsure there with the words nowhere, also with no sheet open.
 - Behind a `Modal` or an empty full-window overlay with no other control on the page, the check
   no longer passes beside a pressable link in capitals, a
   gesture button with animated text, or digits next to a progress bar.

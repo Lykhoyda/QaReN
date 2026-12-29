@@ -400,7 +400,7 @@ const isRead = (type: string, flat = false): boolean =>
 // Words the app cannot report: a text it does not give as plain, a field, a native header, or a kind that may draw its own.
 const unreadable = ({ text, hostType }: HostTypography['nodes'][number], flat = false): boolean => {
   const type = hostType ?? '';
-  if (isText(type)) return text.kind === 'unsupported' && !(flat && text.apart);
+  if (isText(type)) return text.kind === 'unsupported';
   return /TextInput|HeaderConfig|TabsScreen|RefreshControl/.test(type) || !isRead(type, flat);
 };
 // The views around a host that Android may draw in a window of their own: a modal, and any kind QaReN does not know,
@@ -525,6 +525,7 @@ const doubtedBesideFlat = (
   typography: HostTypography,
   hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
   index: number,
+  ios: boolean,
 ): boolean => {
   const { nodes } = typography;
   const node = nodes[index];
@@ -538,6 +539,9 @@ const doubtedBesideFlat = (
     !['absent', 'false'].includes(nodes[at].accessibility?.accessible ?? 'absent');
   // React Native marks every text accessible, and an element speaks for the texts in it.
   const speaks = (at: number): boolean => (text ? isLabelled(nodes[at]) : element(at));
+  // On iOS the app answers 'clear' for a shown text React does not hold as plain only after reading its own content.
+  const read = ios && text && !sizeless(node) && hosts[index].words === 'clear';
+  const blind = !read && unreadable(node, true);
   const path = hostPath(typography, index) ?? [];
   const outside = (at: number): boolean =>
     hosts[at].hidden !== true && !hostPath(typography, at)?.includes(index);
@@ -549,13 +553,13 @@ const doubtedBesideFlat = (
   const modal = path.findIndex((at) => MODAL_HOST_TYPES.has(nodes[at].hostType ?? ''));
   const around = path.slice(1, modal < 0 ? undefined : modal);
   const flat = around.filter((at) => sizeless(nodes[at]));
-  if (flat.length > 0 && (speaks(index) || unreadable(node, true))) return true;
+  if (flat.length > 0 && (speaks(index) || blind)) return true;
   if (text && !sizeless(node) && flat.some((at) => hosts[at].clips !== true)) return true;
   // An unreadable text's words may be split over it and another one. Only a text in one element at most, with no window
   // in front of it, is on the phone's list.
   if (
     text &&
-    unreadable(node, true) &&
+    blind &&
     (around.filter(element).length > 1 || outsideModal(typography, hosts, path, false, true))
   )
     return true;
@@ -648,7 +652,11 @@ function hiddenReactCarrier(
           ? (hostPath(typography, index) ?? []).map((at) => evidence.hosts[at].drawsWords)
           : [];
       const exact = drawn.includes('match');
-      if (node && flat && doubtedBesideFlat(typography, evidence.hosts, index)) {
+      if (
+        node &&
+        flat &&
+        doubtedBesideFlat(typography, evidence.hosts, index, platform === 'ios')
+      ) {
         open.push(node.hostType ?? '');
         continue;
       }
