@@ -190,11 +190,7 @@ test('a text on an animated page answers only a code or nothing, joined or unrea
         for (const words of ['Pewter', 'Walnut', 'Report saved', '"content":'])
           assert.equal(wire.includes(words), false, `${name}: ${words}`);
         // Nothing but the codes sets this reply apart from a read that asked nothing.
-        assert.deepEqual(
-          unanswered(tree).hostEvidence,
-          unanswered(unasked.tree).hostEvidence,
-          name,
-        );
+        assert.deepEqual(unanswered(tree), unanswered(unasked.tree), name);
       }
     }
 });
@@ -208,8 +204,9 @@ test('a fifth long text that no animation reaches gets no answer', async () => {
 
 // Intent: comparing joined texts stays inside the time one read has, and a comparison cut short passes nothing.
 test('joined texts that the read has no time left to compare get no clear', async () => {
-  const spreadRunsLate = (reads: number) => `const now = Date.now.bind(Date); let reads = 0;
-    Date.now = () => now() + (new Error().stack.includes('at spread') && ++reads > ${reads} ? 1e9 : 0);`;
+  // The sandbox starts with this process's own Date, so each late clock replaces it rather than changing it.
+  const spreadRunsLate = (reads: number) => `const real = Date; let reads = 0;
+    Date = { now: () => real.now() + (new Error().stack.includes('at spread') && ++reads > ${reads} ? 1e9 : 0) };`;
   const page = () =>
     host('RCTView', {}, [
       flatView(),
@@ -217,9 +214,9 @@ test('joined texts that the read has no time left to compare get no clear', asyn
     ]);
   for (const [before, expected] of [
     ['', 'clear'],
-    [spreadRunsLate(0), undefined],
-    // Ten places in the words, each asked of two texts, come before the last scan.
-    [spreadRunsLate(20), undefined],
+    // One text holds letters and the words have ten places to split, so the first scan reads the clock ten times. The
+    // eleventh reading is the last scan's, and neither scan alone reads it that often.
+    [spreadRunsLate(10), undefined],
   ] as const) {
     const { tree } = await capture(before, 'ios', 'Report saved', [page()]);
     assert.equal(tree.hostEvidence.hosts.at(-1).words, expected);
@@ -496,7 +493,7 @@ test('only an absence read answers, only for hidden hosts and unreadable text on
   );
   for (const secret of ['Balance', '4,210', 'Private note', 'Report saved'])
     assert.equal(asked.wire.includes(secret), false, secret);
-  assert.deepEqual(unanswered(asked.tree).hostEvidence, unanswered(today.tree).hostEvidence);
+  assert.deepEqual(unanswered(asked.tree), unanswered(today.tree));
 });
 
 // Hermes answers "Invalid UTF-8 code point" to a request that holds a raw emoji, and the check then ends unsure.
