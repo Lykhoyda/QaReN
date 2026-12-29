@@ -13,6 +13,12 @@ import {
   HOME_COMMAND,
   readAndroidOpeningFront,
 } from '../../dist/qa/android-front.js';
+import { adapt, HandlerError } from '../../dist/qa/adapt.js';
+import { admit } from '../../dist/qa/admission.js';
+import { parsePlan, preparePlan } from '../../dist/qa/plan.js';
+import { ObservedPrivacy } from '../../dist/qa/privacy.js';
+import { createStop } from '../../dist/qa/stop.js';
+import { openSession } from '../../dist/qa/walk.js';
 import { FOCUS_COMMAND } from '../../dist/runners/play-protect-guard.js';
 import {
   getPluginVersion,
@@ -82,7 +88,11 @@ interface Device {
  * Opens the app on a scripted device whose clock only its own work moves. A read-only try goes through the
  * real runner client, so a runner that is gone fails it the way it does on a device.
  */
-async function open(device: Device, openWithinMs: number) {
+async function open(
+  device: Device,
+  openWithinMs: number,
+  through?: (handler: ReturnType<typeof createDeviceSnapshotHandler>) => Promise<unknown>,
+) {
   let clock = 1_000;
   const start = clock;
   const now = Object.getOwnPropertyDescriptor(performance, 'now');
@@ -198,6 +208,15 @@ async function open(device: Device, openWithinMs: number) {
         attachOnly: device.mocked,
         openDeadline: start + openWithinMs,
       });
+    if (through) {
+      const refusal = await through(handler).then(
+        () => assert.fail('the opening was not refused'),
+        (error: unknown) => error,
+      );
+      assert.ok(refusal instanceof HandlerError, String(refusal));
+      const { code, message } = refusal;
+      return { body: { ok: false, code, error: message }, calls, tookMs: clock - start };
+    }
     const result = await (device.mocked ? inMock(opened) : opened());
     const body = JSON.parse(result.content[0]!.text) as {
       ok: boolean;
@@ -246,7 +265,7 @@ test("Android's own dialog ends the opening with its name, also when adb needs s
   assert.deepEqual(calls, ['launch', 'start', 'reap']);
 });
 
-// Source: a review of this change. Each of two adb reads fits its own time on a slow device, together they do not.
+// Each of the two adb reads takes 3 of its 5 seconds, so they fail only if they share one limit.
 test('a slow device still tells the launcher and another app apart', async () => {
   const slow = { focusReadMs: 3_000, homeReadMs: 3_000 };
   const back = await open({ ...slow, readableAt: 18_000, focus: () => LAUNCHER }, 2 * MINUTES);
@@ -352,9 +371,49 @@ test('with less time left the wait ends 10 seconds before the opening does', asy
   assert.ok(tookMs >= 20_000 && tookMs <= 30_000, `took ${tookMs} ms`);
 });
 
-// Source: a review of this change. The runner's late answer leaves no time to read the window again.
-test('a runner that answers only as the time ends is still not the cause', async () => {
-  const { body, calls } = await open(
+/** What a check says after this refusal of its opening, with this window in front when it looks. */
+function checked(refusal: { code?: string; error?: string; meta?: unknown }, window: string) {
+  const from = (names: string, path: string) =>
+    `import { ${names} } from ${JSON.stringify(new URL(`../../dist/${path}`, import.meta.url).href)};`;
+  const script = `
+    ${from('mainRequest', 'qa/walk.js')}
+    ${from('HandlerError', 'qa/adapt.js')}
+    ${from('ObservedPrivacy', 'qa/privacy.js')}
+    ${from('parsePublicRequest', 'qa/wire.js')}
+    ${from('parsePlan, preparePlan', 'qa/plan.js')}
+    ${from('readAndroidFailureFront', 'qa/android-front.js')}
+    const lease = 'synthetic-lease';
+    process.env.QAREN_DEVICE_LEASE = lease;
+    const plan = '1. Go back';
+    const none = '/nonexistent-qaren-fixture';
+    const payload = { runId: 'syn-unread-opening', t0: Date.now(), walkBudgetMs: 10000, attachBudgetMs: 10000,
+      plan, prepared: preparePlan(plan, parsePlan(plan).blocks), platform: 'android', appId: '${APP}',
+      appRoot: none, runDir: none, lease, target: { deviceId: '${SERIAL}', deviceName: 'Synthetic',
+        metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: none } };
+    const request = parsePublicRequest(JSON.stringify({ v: 1, runId: payload.runId, seq: 1, type: 'request', payload }));
+    const { code, error, meta } = ${JSON.stringify(refusal)};
+    await mainRequest(request, new ObservedPrivacy(), process.ppid, undefined, async () => {
+      throw new HandlerError(code, error, meta);
+    }, (serial, appId, budget) => readAndroidFailureFront(serial, appId, budget, {
+      shell: async (_serial, command) => command === ${JSON.stringify(HOME_COMMAND)} ? ${JSON.stringify(HOME_OUT)} : ${JSON.stringify(window)},
+      process: async () => true, log: () => {} }));
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+  assert.equal(child.status, 4, child.stderr + child.stdout);
+  const { code, message } = JSON.parse(child.stdout.trim().split('\n').at(-1)!).payload;
+  return { code, message };
+}
+
+test('without time to look at the window the check looks once more, and the runner is never the cause', async () => {
+  const firstTry = await open({ focus: () => APP_WINDOW }, 15_000);
+  // 200 ms are left for a look that takes 300.
+  const cutLook = await open({ focus: () => APP_WINDOW }, 20_200);
+  for (const { calls } of [firstTry, cutLook]) assert.deepEqual(calls, ['launch', 'start', 'reap']);
+  // The retry ends at 25 s, and the runner's answer after 30 s leaves no time for the look at the window.
+  const lateAnswer = await open(
     {
       focus: () => APP_WINDOW,
       pausedFrom: 11_000,
@@ -363,16 +422,93 @@ test('a runner that answers only as the time ends is still not the cause', async
     },
     40_000,
   );
-  assert.equal(body.code, 'ANDROID_APP_NOT_READY');
-  assert.match(body.error!, /front: unknown; waited 3\d s$/);
-  assert.deepEqual(calls, ['launch', 'start', 'read', 'reap']);
+  assert.deepEqual(lateAnswer.calls, ['launch', 'start', 'read', 'reap']);
+  for (const [opening, waited] of [
+    [firstTry, 10],
+    [cutLook, 10],
+    [lateAnswer, 31],
+  ] as const) {
+    assert.deepEqual(checked(opening.body, STUCK_SYSTEM_UI), {
+      code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+      message: 'front: system-dialog; reason: not-responding; process: system-ui',
+    });
+    assert.deepEqual(checked(opening.body, APP_WINDOW), {
+      code: 'ANDROID_APP_NOT_READY',
+      message: `the app was opened, but QaReN could not read its screen; front: unknown; waited ${waited} s`,
+    });
+  }
 });
 
-test('without time for a second try the first refusal still asks the walk what is in front', async () => {
-  const { body, calls } = await open({ focus: () => APP_WINDOW }, 15_000);
-  assert.equal(body.code, 'RN_ANDROID_RUNNER_DOWN');
-  assert.equal(body.meta?.androidUiReadRefused, true);
-  assert.deepEqual(calls, ['launch', 'start', 'reap']);
+test('an app that never answers its first read keeps the whole attach budget on both routes', async () => {
+  const stuck = { pausedUntil: Infinity, focus: () => APP_WINDOW };
+  const budgetMs = 25_000;
+  const target = { deviceId: SERIAL, deviceName: 'Synthetic', metroPort: 8081 };
+  const installed = await open(stuck, budgetMs, (handler) => {
+    const plan = '1. Go back';
+    const none = '/nonexistent-qaren-fixture';
+    return openSession(
+      {
+        runId: 'syn-installed-opening',
+        t0: Date.now(),
+        walkBudgetMs: 5 * MINUTES,
+        attachBudgetMs: budgetMs,
+        plan,
+        prepared: preparePlan(plan, parsePlan(plan).blocks!),
+        platform: 'android',
+        appId: APP,
+        appRoot: none,
+        runDir: none,
+        lease: 'synthetic-lease',
+        target: { ...target, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: none },
+        appSource: 'installed',
+      },
+      () => {},
+      () => {},
+      () => {},
+      new ObservedPrivacy(),
+      undefined,
+      () => {},
+      undefined,
+      undefined,
+      () => async (args) => (args.action === 'close' ? okResult({}) : handler(args)),
+      undefined,
+      async () => 41,
+      async () => undefined,
+      async () => ({ status: 'deferred', ms: 0 }),
+    );
+  });
+  assert.equal(installed.body.code, 'INSTALLED_APP_OPEN_TIMEOUT');
+  assert.match(installed.body.error!, /within 25 s; it stopped in stage session-open$/);
+  const development = await open(stuck, budgetMs, (handler) =>
+    admit(
+      {
+        metroPort: target.metroPort,
+        readinessMs: 30_000,
+        attachBudgetMs: budgetMs,
+        remainingMs: () => 5 * MINUTES,
+        attach: async () => {},
+        foreignDriver: async () => undefined,
+        open: async (openDeadline) =>
+          void (await adapt(handler)({
+            action: 'open',
+            platform: 'android',
+            deviceId: SERIAL,
+            appId: APP,
+            openDeadline,
+          })),
+        prove: async () => assert.fail('the app was never read'),
+        close: async () => {},
+        load: () => 1,
+      },
+      createStop(),
+    ),
+  );
+  assert.equal(development.body.code, 'CDP_NOT_CONNECTED');
+  assert.match(development.body.error!, /observed open/);
+  for (const { calls, tookMs } of [installed, development]) {
+    assert.ok(tookMs >= 25_000 && tookMs < 27_000, `took ${tookMs} ms`);
+    assert.deepEqual(calls, ['launch', 'start', 'reap']);
+  }
 });
 
 test('a runner that is gone or drops the read during the wait is named, not the app', async () => {

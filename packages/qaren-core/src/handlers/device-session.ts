@@ -326,6 +326,8 @@ class AndroidOpeningError extends Error {
   constructor(
     readonly code: AndroidFrontRefusalCode | 'ANDROID_APP_NOT_READY',
     message: string,
+    // The opening could not tell the window, often for lack of time, so the walk may still name it.
+    readonly frontUnread = false,
   ) {
     super(message);
     this.name = 'AndroidOpeningError';
@@ -361,12 +363,17 @@ function androidReadRefusal(readiness: ToolResult, appId: string): AndroidReadRe
   };
 }
 
-function androidOpeningError(seen: AndroidOpeningFront, waitedMs: number): AndroidOpeningError {
+function androidOpeningError(
+  seen: AndroidOpeningFront | undefined,
+  waitedMs: number,
+): AndroidOpeningError {
   const waited = `waited ${Math.round(waitedMs / 1_000)} s`;
-  if (!seen.named)
+  const front = seen?.front ?? 'unknown';
+  if (!seen?.named)
     return new AndroidOpeningError(
       'ANDROID_APP_NOT_READY',
-      `the app was opened, but QaReN could not read its screen; front: ${seen.front}; ${waited}`,
+      `the app was opened, but QaReN could not read its screen; front: ${front}; ${waited}`,
+      front === 'unknown',
     );
   const { code, message } = seen.named.refusal;
   if (seen.front !== 'launcher') return new AndroidOpeningError(code, message);
@@ -512,10 +519,9 @@ export function createDeviceSnapshotHandler(
       if (!refusal.unread) return refusal;
       const seen = await interruptible(() => readOpeningFront(deviceId, appId, lastRead));
       if (!seen) {
-        if (tries === 1) return refusal;
-        // Every try after the first ended with the runner answering, so the runner is not the cause.
+        // An unread refusal means that the runner answered, so the runner is not the cause.
         note('front=unread next=limit');
-        throw androidOpeningError({ step: 'read-again', front: 'unknown' }, elapsed());
+        throw androidOpeningError(undefined, elapsed());
       }
       const atLimit = performance.now() + ANDROID_OPENING_PAUSE_MS >= limit;
       // A mocked app started from here would lose the scenario it was launched with.
@@ -813,7 +819,10 @@ export function createDeviceSnapshotHandler(
         if (refusal) return failResult(refusal.text, refusal.code);
         // A runner that could not be stopped is the more urgent fact, so it keeps the runner's code.
         if (err instanceof AndroidOpeningError && cleanupFailure === undefined)
-          return failResult(err.message, err.code, { androidOpeningRefusal: true });
+          return failResult(err.message, err.code, {
+            androidOpeningRefusal: true,
+            ...(err.frontUnread ? { androidUiReadRefused: true } : {}),
+          });
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(
           `Failed to start device runner: ${msg}`,

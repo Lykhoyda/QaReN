@@ -3568,8 +3568,10 @@ asks the device for this may take up to 5 seconds:
 
 This also holds when the app is too busy to answer and one read ends after 35 seconds
 without a result, as long as QaReN's runner itself still answers. If the attach budget
-runs out during that first read, the check ends with `INSTALLED_APP_OPEN_TIMEOUT` instead
-and names no window; QaReN does not cut the read short, because a slow app may still answer.
+runs out during that first read, the check ends with `CORE_REFUSED` instead and names no
+window: `CDP_NOT_CONNECTED` with `observed open` for a development build, or
+`INSTALLED_APP_OPEN_TIMEOUT` for an installed app. QaReN does not cut the read short,
+because a slow app may still answer.
 
 The tries end 60 seconds after the first one, and never later than 15 seconds before
 the attach budget (`deadlines.attach_seconds`) runs out, so that the cause is still
@@ -3577,13 +3579,13 @@ named and the runner stopped in time. A check with less time left than that afte
 first try makes no second one. If the launcher is still in front at the end, the
 refusal is `launcher`, and its detail adds whether the app is running and how long QaReN
 waited. Otherwise the run refuses `DEVICE_UNAVAILABLE` with `subreason: app-not-ready`
-and `ANDROID_APP_NOT_READY` in the detail, with `front: unknown` when no time was left
-to look at the window again. Each decision is one `open-wait` line in
+and `ANDROID_APP_NOT_READY` in the detail. Each decision is one `open-wait` line in
 `core.log`; a run with a SECRET [runtime input](#runtime-inputs) withholds these lines
 with the rest of that log. If QaReN's own runner stops answering during the wait, the check ends with
-`RN_ANDROID_RUNNER_DOWN` instead. With less than 10 seconds of the attach budget left
-after the first try, QaReN reads the focused window only once more, for up to a second,
-and a receipt that cannot name it still says `CORE_REFUSED` with `RN_ANDROID_RUNNER_DOWN`.
+`RN_ANDROID_RUNNER_DOWN` instead. If QaReN cannot tell the window when the tries end, or
+less than 10 seconds of the attach budget are left to look at it, it stops its runner and
+looks once more, for up to a second. When that look names no window either, the detail says
+`ANDROID_APP_NOT_READY` with `front: unknown`.
 A check that continues on an app kept open by an earlier one reads it once and never
 starts it. A check in a [mock scenario](#launch-in-a-named-mock-scenario) waits in the
 same way but only reads: it never brings the app to the front, because a second start
