@@ -79,9 +79,15 @@ fn release_json(tag: &str) -> String {
     .to_string()
 }
 
+// `git commit`, `git push` (`git-receive-pack`) and `git pull` start `git maintenance run --auto`
+// in the background once `.git/objects/17` crosses Git's loose-object limit (2 in Apple Git, 28 in
+// upstream Git); background `repack -d` deletes loose objects while local `git clone` copies
+// `.git/objects` without a lock or while the test drops its temporary directory.
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args([
+            "-c",
+            "maintenance.auto=false",
             "-c",
             "user.name=t",
             "-c",
@@ -106,18 +112,33 @@ fn git(dir: &Path, args: &[&str]) -> String {
 // A checkout whose stand-in installer installs a complete runtime recording `sha`, says what
 // ensure-qaren.sh says on stderr and fills QAREN_INSTALL_REPORT the way its write_report does.
 fn checkout(f: &Fixture, version: &str, sha: &str) -> PathBuf {
+    checkout_with(f, version, sha, |_| {})
+}
+
+fn checkout_with(
+    f: &Fixture,
+    version: &str,
+    sha: &str,
+    prepare_seed: impl FnOnce(&Path),
+) -> PathBuf {
     let upstream = f.root.join("upstream.git");
     let seed = f.root.join("seed");
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q"]);
     write_checkout_files(&seed, f, version, sha);
+    prepare_seed(&seed);
     git(&seed, &["add", "-A"]);
     git(&seed, &["commit", "-qm", "seed"]);
+    // `git push` clears `GIT_CONFIG_PARAMETERS` before running `git-receive-pack` in a local bare
+    // remote, and `qaren update` runs `git pull` without the test helper's `-c` flags, so each
+    // cloned repository records `maintenance.auto=false` in its own config at clone time.
     git(
         &f.root,
         &[
             "clone",
             "-q",
+            "-c",
+            "maintenance.auto=false",
             "--bare",
             seed.to_str().unwrap(),
             upstream.to_str().unwrap(),
@@ -129,6 +150,8 @@ fn checkout(f: &Fixture, version: &str, sha: &str) -> PathBuf {
         &[
             "clone",
             "-q",
+            "-c",
+            "maintenance.auto=false",
             upstream.to_str().unwrap(),
             work.to_str().unwrap(),
         ],
@@ -1464,4 +1487,71 @@ fn a_home_whose_parent_is_missing_is_refused_without_creating_it() {
     );
     assert!(!f.root.join("missing").exists());
     assert!(!f.installer_ran());
+}
+
+// 28 integers whose `<n>\n` Git blob SHA-1 starts with `17`: one past upstream Git's 27-object
+// `gc.auto` limit in `.git/objects/17` (`(6700 + 255) / 256`) and well past Apple Git's 1-object
+// limit. Setting `autoDetach=false` makes any unblocked maintenance repack finish synchronously
+// before `git` returns, so the assertion needs no sleep or timing loop.
+const LOOSE_17_SEEDS: [u16; 28] = [
+    263, 410, 523, 790, 901, 944, 1155, 1377, 1598, 1737, 1818, 2276, 2472, 2506, 2531, 2972, 3126,
+    3404, 3480, 3790, 4027, 4447, 4980, 5147, 5574, 5627, 5630, 5849,
+];
+
+fn count_entries(dir: &Path, suffix: Option<&str>) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    suffix.is_none_or(|ext| e.file_name().to_string_lossy().ends_with(ext))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn fixture_repositories_never_repack_loose_objects_across_seed_push_and_pull() {
+    let f = Fixture::new("no-auto-repack");
+    let work = checkout_with(&f, "2.5.1", OLD, |seed| {
+        git(seed, &["config", "maintenance.autoDetach", "false"]);
+        git(seed, &["config", "gc.autoDetach", "false"]);
+        let blobs = seed.join("loose-17");
+        std::fs::create_dir_all(&blobs).unwrap();
+        for n in LOOSE_17_SEEDS {
+            std::fs::write(blobs.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+        }
+    });
+    let seed_git = f.root.join("seed/.git");
+    let upstream = f.root.join("upstream.git");
+    assert!(
+        count_entries(&seed_git.join("objects/17"), None) >= LOOSE_17_SEEDS.len(),
+        "seed repacked objects/17 during commit"
+    );
+    assert_eq!(
+        count_entries(&seed_git.join("objects/pack"), Some(".pack")),
+        0
+    );
+
+    for repo in [&upstream, &work] {
+        git(repo, &["config", "maintenance.autoDetach", "false"]);
+        git(repo, &["config", "gc.autoDetach", "false"]);
+    }
+    install_runtime(&f, &dev_version("2.5.1", &head(&work)), OLD);
+    push_upstream_commit(&f, "2.6.0", NEW, "feat: keep loose objects");
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert_eq!(report.outcome, UpdateOutcome::Updated, "{progress}");
+
+    for (name, git_dir) in [("upstream.git", upstream), ("checkout/.git", work.join(".git"))] {
+        assert!(
+            count_entries(&git_dir.join("objects/17"), None) >= LOOSE_17_SEEDS.len(),
+            "{name} repacked objects/17"
+        );
+        assert_eq!(
+            count_entries(&git_dir.join("objects/pack"), Some(".pack")),
+            0,
+            "{name} wrote a packfile"
+        );
+    }
 }
