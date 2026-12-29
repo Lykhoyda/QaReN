@@ -12,6 +12,7 @@ import {
   type PlanDiagnostic,
   planDiagnostics,
   parsePlan,
+  parsePlanOffline,
   parsePlanWithJev,
   planJevLines,
   planWithheldLines,
@@ -24,7 +25,14 @@ import {
 } from './plan.js';
 
 export type PreflightResult =
-  | { ok: true; prepared: PreparedPlan; jev: JevRollup; jevRequired: boolean }
+  | {
+      ok: true;
+      prepared: PreparedPlan;
+      jev: JevRollup;
+      jevRequired: boolean;
+      // A dry run's answer for a plan with lines the model would have to read: their line numbers.
+      modelLines?: number[];
+    }
   | {
       ok: false;
       code:
@@ -54,6 +62,7 @@ export async function preflightPlan(
     comparesRequiredApp?: boolean;
     navigationOnly?: { targets: readonly string[] };
     withheld?: boolean;
+    dryRun?: boolean;
   } = {},
 ): Promise<PreflightResult> {
   if (options.navigationOnly && !options.quotedOnly)
@@ -116,6 +125,17 @@ export async function preflightPlan(
   }
   const links = planLinkRefusals(markdown);
   if (links.length > 0) return unparseable(links, judge);
+  if (options.dryRun) {
+    const parsed = parsePlanOffline(markdown);
+    if (parsed.refused) return unparseable(parsed.refused, judge);
+    return {
+      ok: true,
+      prepared: preparePlan(markdown, parsed.blocks),
+      jev: summarizeJev(judge.calls),
+      jevRequired: true,
+      modelLines: planJevLines(markdown).map(({ line }) => line),
+    };
+  }
   try {
     const question = { type: 'noul' as const, instructions: 'The readiness marker is ready.' };
     const answers = await judge.ask({ readiness: 'ready' }, { preflight: question }, 'preflight');
