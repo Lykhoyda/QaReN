@@ -201,6 +201,11 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             media.push(("/mediaWithheld".to_string(), serde_json::to_value(value)?));
         }
     }
+    if let Some(value) = projected.get("listed") {
+        if let Ok(value) = serde_json::from_value::<crate::core::ListedReads>(value.clone()) {
+            media.push(("/listed".to_string(), serde_json::to_value(value)?));
+        }
+    }
     if let Some(value) = projected.get("drawnText") {
         if let Ok(value) = serde_json::from_value::<crate::core::DrawnTextSummary>(value.clone()) {
             media.push(("/drawnText".to_string(), serde_json::to_value(value)?));
@@ -463,8 +468,58 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
 }
 
 pub fn redact_plain(raw: &str) -> String {
-    let safe = redact_github_tokens(&redact_inputs(&redact_api_key(raw)));
-    let raw = safe.as_str();
+    redact_credentials(&redact_github_tokens(&redact_inputs(&redact_api_key(raw))))
+}
+
+/// `redact_plain` for what a command printed, with the project's listed texts hidden too. Both kinds of text are found
+/// before either is masked: a mask over "Robin" would leave "Hood" of a listed "Robin Hood" readable. Not part of
+/// `redact_plain`, which also writes QaReN's own paths and commands: a listed name in a folder would break them.
+pub fn redact_output(raw: &str) -> String {
+    let listed = listed_texts();
+    if listed.is_empty() {
+        return redact_plain(raw);
+    }
+    // Known keys go first, so that no listed text can split one and leave its parts.
+    let safe = redact_github_tokens(&redact_api_key(raw));
+    let spans = crate::listed::listed_spans(&safe, &listed);
+    mask_output(&safe, spans)
+}
+
+fn mask_output(safe: &str, mut spans: Vec<(usize, usize)>) -> String {
+    spans.extend(capture_input_scope().map_or_else(Vec::new, |scope| scope.matches(safe)));
+    redact_credentials(&crate::listed::mask_spans(safe, spans))
+}
+
+/// `redact_output` for one line of a log that is written as it comes. A program can break a listed text over lines, and
+/// a written line is never taken back or held up, so the first words of a listed text at a line's end are masked at
+/// once, whether or not the rest follows. `open` keeps those words for the stream's next line.
+pub fn redact_output_line(raw: &str, open: &mut String) -> String {
+    let listed = listed_texts();
+    if listed.is_empty() {
+        return redact_plain(raw);
+    }
+    let safe = redact_github_tokens(&redact_api_key(raw));
+    let before = open.len();
+    let text = std::mem::take(open) + &safe;
+    let mut spans = crate::listed::listed_spans(&text, &listed);
+    if let Some(start) = crate::listed::open_start(&text, &listed) {
+        let words =
+            text.trim_end_matches(|c: char| c.is_whitespace() || crate::listed::is_invisible(c));
+        spans.push((start, words.len()));
+        // One space stands for the break, so blank lines do not add up.
+        *open = format!("{} ", &words[start..]);
+    }
+    let in_line = |(from, to): (usize, usize)| {
+        let to = to.checked_sub(before)?;
+        let from = from.saturating_sub(before);
+        // A mask that began on an earlier line keeps this line's break and indent.
+        let from = to - safe[from..to].trim_start().len();
+        (from < to).then_some((from, to))
+    };
+    mask_output(&safe, spans.into_iter().filter_map(in_line).collect())
+}
+
+fn redact_credentials(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(idx) = rest.find("://") {
@@ -1279,6 +1334,9 @@ pub struct InputValues {
     // This run, or one it continues from, answered app requests from fixture files, whose text no redaction value
     // covers once the app shows it.
     request_fixtures: std::sync::atomic::AtomicBool,
+    // Kept apart from the values: those are also cut out of JSON keys, where a short name such as "Pat" would break
+    // the ledger key "path".
+    listed: std::sync::RwLock<Vec<String>>,
 }
 
 pub struct ResolvedInputs<'a> {
@@ -1306,7 +1364,22 @@ impl InputValues {
                 .collect(),
             test_pii_only: Default::default(),
             request_fixtures: Default::default(),
+            listed: Default::default(),
         }
+    }
+
+    pub fn with_listed(self, texts: Vec<String>) -> Self {
+        Self {
+            listed: texts.into(),
+            ..self
+        }
+    }
+
+    fn listed(&self) -> Vec<String> {
+        self.listed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     // A log helper's redaction scope: values only, never consulted for withholding.
@@ -1432,7 +1505,8 @@ impl InputValues {
             .is_some_and(|value| !value.is_empty())
     }
 
-    pub fn redact(&self, raw: &str) -> String {
+    // Every place a value shows in one of its forms, the longest forms first.
+    fn matches(&self, raw: &str) -> Vec<(usize, usize)> {
         let mut forms: Vec<String> = self
             .values()
             .into_iter()
@@ -1465,14 +1539,20 @@ impl InputValues {
             ));
             hay.push_str(&folded);
         }
-        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut spans = Vec::new();
         for form in forms {
             for (start, found) in hay.match_indices(&fold(&form)) {
-                let end = offsets[start + found.len() - 1].1;
-                let start = offsets[start].0;
-                if spans.iter().all(|&(a, b)| end <= a || start >= b) {
-                    spans.push((start, end));
-                }
+                spans.push((offsets[start].0, offsets[start + found.len() - 1].1));
+            }
+        }
+        spans
+    }
+
+    pub fn redact(&self, raw: &str) -> String {
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in self.matches(raw) {
+            if spans.iter().all(|&(a, b)| end <= a || start >= b) {
+                spans.push((start, end));
             }
         }
         spans.sort_unstable();
@@ -1705,6 +1785,25 @@ pub fn log_redaction_values() -> Vec<String> {
         return Vec::new();
     }
     capture_input_scope().map_or_else(Vec::new, |scope| scope.values())
+}
+
+// The project's private texts, hidden from here on in every log line, in quoted command output and in the public plan
+// title.
+pub fn hide_listed_texts(texts: &[String]) {
+    if let Some(scope) = capture_input_scope() {
+        *scope
+            .listed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = texts.to_vec();
+    }
+}
+
+pub fn listed_texts() -> Vec<String> {
+    capture_input_scope().map_or_else(Vec::new, |scope| scope.listed())
+}
+
+pub fn redact_listed(line: &str) -> String {
+    crate::listed::mask(line, &listed_texts())
 }
 
 // Apps show a declared e-mail in parts or encoded, so each derived form is redacted with it.

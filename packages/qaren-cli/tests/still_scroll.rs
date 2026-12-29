@@ -28,6 +28,7 @@ fn reports(ledger: &Ledger, refusal: Option<&Failure>) -> [String; 3] {
         video: &VideoStatus::Available,
         video_continuity: &[],
         screenshot: None,
+        failing_picture_held: false,
         plan_sha256: "plan-hash",
         plan_title: None,
         video_publication: &VideoPublication::Eligible,

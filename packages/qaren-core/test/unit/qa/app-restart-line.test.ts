@@ -14,6 +14,7 @@ import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import type { Ledger, WalkResult } from '../../../dist/qa/ledger.js';
 import { parsePlan, planDiagnostics } from '../../../dist/qa/plan.js';
 import type { Screen } from '../../../dist/qa/screen.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { okResult } from '../../../dist/utils.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
@@ -825,4 +826,31 @@ test('check --pace counts from the restart line like from any Wait line', async 
     assert.equal(result.verdict, 'PASS', `${first}: ${JSON.stringify(result.failure)}`);
     assert.equal(sentAt! - result.steps.find((row) => row.line === 2)!.t, waits, first);
   }
+});
+
+// Intent: a project's private list covers every screen the walk reads, the restart line's own reads included.
+test('the restart line counts its reads for the private list, a failed one too', async () => {
+  const listing = (world: World) => {
+    const walk = walkOf(world);
+    walk.deps.privacy = new ObservedPrivacy();
+    walk.deps.privacy.listTexts(['Robin']);
+    return walk.run();
+  };
+  const unread = await listing({
+    view: (ms) => {
+      if (ms < CONTENT_AT) throw new NativeCaptureError();
+      return home();
+    },
+  });
+  assertPassed(unread);
+  assert.deepEqual((unread as Ledger).listed, { texts: 1, unread: { line: 3 } });
+  const seen = await listing({
+    view: (ms) =>
+      ms < CONTENT_AT
+        ? blank()
+        : ms < CONTENT_AT + 5_000
+          ? screen([element('@n', 'Robin')])
+          : home(),
+  });
+  assert.deepEqual((seen as Ledger).listed, { texts: 1, seen: { source: 'listed-text', line: 3 } });
 });

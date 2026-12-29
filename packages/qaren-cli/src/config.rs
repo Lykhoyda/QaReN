@@ -73,6 +73,8 @@ pub struct CheckConfig {
     pub proof_in_description: Option<bool>,
     #[serde(default)]
     pub keep_blocks_local: Option<bool>,
+    #[serde(default, deserialize_with = "private_on_screen")]
+    pub private_on_screen: Option<PrivateOnScreen>,
     #[serde(default)]
     pub deps_cache: Option<bool>,
     #[serde(default)]
@@ -82,6 +84,28 @@ pub struct CheckConfig {
     pub deadlines: Deadlines,
 }
 
+// What the app's screens may show of a real person. Its Debug form counts the texts, since none may be printed.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateOnScreen {
+    pub texts: Vec<String>,
+}
+
+impl std::fmt::Debug for PrivateOnScreen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PrivateOnScreen({} texts)", self.texts.len())
+    }
+}
+
+// A key left empty is refused: read as no list, it would protect nothing without saying so.
+fn private_on_screen<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PrivateOnScreen>, D::Error> {
+    PrivateOnScreen::deserialize(deserializer).map(Some)
+}
+
+pub const MAX_PRIVATE_TEXTS: usize = 50;
+pub const MAX_PRIVATE_TEXT_BYTES: usize = 256;
 pub const MAX_NAVIGATION_TARGETS: usize = 200;
 pub const MAX_NAVIGATION_TARGET_BYTES: usize = 256;
 
@@ -229,6 +253,34 @@ impl CheckConfig {
         &self.installed_app.navigation_targets
     }
 
+    pub fn private_texts(&self) -> &[String] {
+        self.private_on_screen
+            .as_ref()
+            .map_or(&[], |list| &list.texts)
+    }
+
+    // Read after `--installed-app` set its strict rules: only strict videos are kept back for a listed text.
+    pub fn refuse_private_list_without_strict(&self, path: &Path) -> Result<(), ConfigRefusal> {
+        if self.private_on_screen.is_none()
+            || self.video.rules() == crate::record::VideoPolicy::Strict
+        {
+            return Ok(());
+        }
+        let named = Named {
+            seen: "`privateOnScreen` is set and `video` is not strict".to_string(),
+            fix: "set `video: strict` or remove `privateOnScreen`".to_string(),
+        };
+        Err(ConfigRefusal {
+            failure: Failure::new(
+                "config",
+                FailureCode::ScenarioInvalid,
+                format!("{}: {}", path.display(), named.seen),
+                named.next_action(),
+            ),
+            named: Some(named),
+        })
+    }
+
     pub fn play_protect_auto_decline(&self) -> bool {
         self.android
             .as_ref()
@@ -279,7 +331,7 @@ impl CheckConfig {
                 ),
                 None => (
                     format!("{} does not parse as check configuration", path.display()),
-                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
+                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, privateOnScreen (texts: a list), depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
                 ),
             };
             ConfigRefusal {
@@ -387,6 +439,24 @@ impl CheckConfig {
                 "`navigationTargets` under `installedApp:` is not a list of at most 200 different, non-empty testIDs of at most 256 bytes",
                 "list each navigation control's testID once under `navigationTargets`, at most 200 of them and at most 256 bytes each",
             ));
+        }
+        if let Some(list) = &self.private_on_screen {
+            let texts = &list.texts;
+            if texts.is_empty()
+                || texts.len() > MAX_PRIVATE_TEXTS
+                || texts.iter().any(|text| {
+                    text.chars()
+                        .all(|c| c.is_whitespace() || crate::listed::is_invisible(c))
+                        || text.len() > MAX_PRIVATE_TEXT_BYTES
+                        || text.chars().any(char::is_control)
+                })
+                || texts.iter().collect::<std::collections::HashSet<_>>().len() != texts.len()
+            {
+                return Err(invalid(
+                    "`texts` under `privateOnScreen:` is not a list of 1 to 50 different, non-blank texts of at most 256 bytes without control characters",
+                    "list each private text once under `texts`, from 1 to 50 of them, each on one line and at most 256 bytes, or remove `privateOnScreen`",
+                ));
+            }
         }
         if self.login_block.is_some() != self.login_marker.is_some() {
             return Err(invalid(

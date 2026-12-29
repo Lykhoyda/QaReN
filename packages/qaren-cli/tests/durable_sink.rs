@@ -382,6 +382,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         strict_inputs: false,
         private_history: false,
         media_withheld: None,
+        listed: None,
         admitted_at_ms: None,
         publish_from_ms: None,
         publication_interrupted: false,

@@ -35,6 +35,9 @@ pub struct PrRunRecord {
     pub plan_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_title: Option<String>,
+    // The project lists private texts and this run cannot show that its failing picture holds none of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failing_picture_held: bool,
     pub video: VideoStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_reason: Option<record::VideoReason>,
@@ -1025,6 +1028,7 @@ fn describe(
             video: &video,
             video_continuity: &pr.video_continuity,
             screenshot: None,
+            failing_picture_held: pr.failing_picture_held,
             plan_sha256: &pr.plan_sha256,
             plan_title: pr.plan_title.as_deref(),
             video_publication: &pr.video_publication,
@@ -1135,6 +1139,7 @@ fn publish_inner(
         if let Some(shot) = ledger
             .as_ref()
             .and_then(|ledger| report::final_failing_screenshot(ledger, run.failure.as_ref()))
+            .filter(|_| !pr.failing_picture_held)
         {
             if run_dir.join(&shot).is_file() {
                 attachments.push((
@@ -1175,6 +1180,7 @@ fn publish_inner(
                         video: &video,
                         video_continuity: &pr.video_continuity,
                         screenshot: screenshot.as_deref(),
+                        failing_picture_held: pr.failing_picture_held,
                         plan_sha256: &pr.plan_sha256,
                         plan_title: pr.plan_title.as_deref(),
                         video_publication: &pr.video_publication,

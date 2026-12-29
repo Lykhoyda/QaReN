@@ -17,6 +17,7 @@ import {
   type RefusedLine,
 } from './plan.js';
 import { InputPrivacyRefusal, RunInputs, withInputs } from './inputs.js';
+import { parsePrivateOnScreen } from './listed-private.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isScreenContent } from './screen-content.js';
 import { isRecord, type Judge } from './questions.js';
@@ -175,7 +176,16 @@ export async function parseInputPreflight(value: unknown, judge: Judge): Promise
 }
 
 const MOCK_REQUEST_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'input-inventory': ['v', 'phase', 'plan', 'platform', 'appId', 'login', 'mockScenario'],
+  'input-inventory': [
+    'v',
+    'phase',
+    'plan',
+    'platform',
+    'appId',
+    'login',
+    'privateOnScreen',
+    'mockScenario',
+  ],
   'plan-preflight': [
     'v',
     'phase',
@@ -185,6 +195,7 @@ const MOCK_REQUEST_KEYS: Readonly<Record<string, readonly string[]>> = {
     'inputProtocol',
     'inputs',
     'loginSnapshot',
+    'privateOnScreen',
     'mockScenario',
   ],
 };
@@ -256,12 +267,16 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         loginSnapshot = eligibleLogin(value.login.slug, source.content, value.appId, platform);
       else throw invalid();
     }
+    const listed = parsePrivateOnScreen(value.privateOnScreen);
+    if (!listed) throw invalid();
     return {
       ok: true,
       inputProtocol: 1,
       ...mockProtocol,
       ...inputInventory(value.plan, loginSnapshot, scanned),
       ...(loginSnapshot ? { loginSnapshot } : {}),
+      // The CLI sends no plan line towards Jev until this core has shown it knows the list.
+      ...(listed.length ? { privateOnScreen: listed.length } : {}),
       ...(mocked
         ? { pendingLines: scanned.pendingLines, ...loginStepKinds(loginSnapshot?.content) }
         : {}),
@@ -306,6 +321,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     throw invalid();
   const targets = navigationTargets(value.navigationOnly, value.quotedOnly === true);
   if (targets === 'invalid') throw invalid();
+  const listed = parsePrivateOnScreen(value.privateOnScreen);
+  if (!listed) throw invalid();
+  // A phrase line goes to Jev from here, before any screen is read.
+  privacy.listTexts(listed);
   if (targets && platform === 'android')
     return { ok: false, code: 'CORE_REFUSED', message: NAVIGATION_ONLY_ANDROID };
   return withInputs(inputs, async () => {

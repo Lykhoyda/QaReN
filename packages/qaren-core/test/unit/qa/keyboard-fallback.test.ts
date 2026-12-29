@@ -1220,7 +1220,7 @@ test('U13: an earlier block is not written with a value a later fallback made pr
     outcome: 'pass',
     source: 'discovered',
     saved: false,
-    unsavable: 'contains a protected plan-typed value',
+    unsavable: 'contains a protected value',
   });
   assert.equal(result.blocks[1].saved, false);
   assert.deepEqual(result.blocksWritten, []);
@@ -1311,7 +1311,7 @@ test('U13: deferred writes preserve ordinary blocks and withhold the planned fil
       outcome: 'pass',
       source: 'discovered',
       saved: false,
-      unsavable: 'contains a protected plan-typed value',
+      unsavable: 'contains a protected value',
     },
     { key: 'third', outcome: 'pass', source: 'discovered' },
   ]);

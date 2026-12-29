@@ -1612,3 +1612,117 @@ fn a_start_whose_earlier_word_cannot_be_removed_is_not_made() {
     assert!(runner.spawn_piped(&spec, &log).is_err());
     assert!(!log.exists(), "nothing ran");
 }
+
+// Source: AI-799. A listed name is hidden in QaReN's logs while the rest of the log stays, and a short name leaves
+// ordinary words and the run's JSON keys whole.
+#[test]
+fn a_listed_text_is_masked_in_a_kept_log_and_short_names_leave_other_words_readable() {
+    let scope = std::sync::Arc::new(
+        qaren::redact::InputValues::from_entries([])
+            .with_listed(vec!["Robin".into(), "Tim".into(), "Pat".into()]),
+    );
+    let stored = qaren::redact::with_input_scope(scope.clone(), || {
+        spawned_log(
+            "printf 'greeting ROBIN and Tim\\n'\nprintf 'time on path 4\\n' >&2\nprintf 'tail line\\n'",
+        )
+    });
+    assert!(
+        stored.contains("greeting [REDACTED_INPUT] and [REDACTED_INPUT]\n"),
+        "{stored}"
+    );
+    assert!(stored.contains("time on path 4\n"), "{stored}");
+    assert!(!stored.to_lowercase().contains("robin"), "{stored}");
+
+    let mut ledger = qaren::core::synthesized_ledger(&[], "FAIL", "time ran out");
+    ledger.path = "walk".into();
+    ledger.listed = Some(
+        serde_json::from_value(serde_json::json!({
+            "texts": 3, "seen": {"source": "listed-text", "line": 2}
+        }))
+        .unwrap(),
+    );
+    let saved = qaren::redact::with_input_scope(scope, || qaren::redact::durable_json(&ledger)).unwrap();
+    let read: qaren::core::Ledger = serde_json::from_str(&saved).unwrap();
+    assert_eq!(read.path, "walk");
+    assert_eq!(read.listed, ledger.listed);
+}
+
+// Source: AI-799. A failure quotes the last lines a command printed, in report.md and on the terminal, so a listed name
+// is hidden there as in the log. QaReN's own words keep it: a next step must still name a folder called like the person.
+#[test]
+fn a_listed_text_a_failed_command_printed_is_masked_in_the_failure_that_quotes_it() {
+    let scope = Arc::new(
+        qaren::redact::InputValues::from_entries([]).with_listed(vec!["Robin".into()]),
+    );
+    qaren::redact::with_input_scope(scope, || {
+        let output = CmdOutput {
+            stdout: "seeding ROBIN\n".into(),
+            ..CmdOutput::failed(1, "no user Robin in the seed file\n")
+        };
+        assert_eq!(
+            output.summary(),
+            "exit=1 no user [REDACTED_INPUT] in the seed file | seeding [REDACTED_INPUT]"
+        );
+        let next = "qaren cleanup --run-dir /srv/robin/run";
+        assert_eq!(qaren::redact::OutputText::from_output(next), next);
+    });
+}
+
+// Source: AI-799. A failed `npm ci` sends the reader to npm-install.log, and a package's own script can print a listed
+// name there, on either stream. The stand-in npm runs behind the same gate as a real install.
+#[test]
+fn a_listed_text_in_the_output_of_npm_ci_is_masked_in_the_log_a_failed_install_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::temp_repo();
+    let npm = dir.join("npm");
+    std::fs::write(
+        &npm,
+        "#!/bin/sh\nprintf 'greeting Robin\\n'\nprintf 'npm error seed for ROBIN failed\\n' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let install = qaren::package_manager::npm_install_spec(&dir, 30, &[]).env("PATH", &path);
+    let log = dir.join("npm-install.log");
+    let scope = Arc::new(
+        qaren::redact::InputValues::from_entries([]).with_listed(vec!["Robin".into()]),
+    );
+    qaren::redact::with_input_scope(scope, || {
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let gated = qaren::commands::prepare::gated_build(&install, false);
+        let mut child = runner.spawn_piped(&gated, &log).unwrap();
+        child.stdin.write_all(b"start\n").unwrap();
+        let mut exit = None;
+        until(|| {
+            exit = child.handle.try_wait().unwrap();
+            exit.is_some()
+        });
+        assert_eq!(exit, Some(1));
+        drop(child);
+        runner.flush_logs().unwrap();
+    });
+    let stored = std::fs::read_to_string(&log).unwrap();
+    assert!(stored.contains("greeting [REDACTED_INPUT]"), "{stored}");
+    assert!(stored.contains("npm error seed for [REDACTED_INPUT] failed"), "{stored}");
+    assert!(!stored.to_lowercase().contains("robin"), "{stored}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Source: AI-799. A program is killed inside a listed text that it breaks over lines: the log keeps every line it
+// printed, in order, and no word of the name.
+#[test]
+fn a_program_killed_inside_a_broken_listed_text_leaves_all_its_lines_and_no_part_of_the_name() {
+    let listed = vec!["Lady Marian Lee".into()];
+    let scope = qaren::redact::InputValues::from_entries([]).with_listed(listed);
+    let stored = qaren::redact::with_input_scope(Arc::new(scope), || {
+        // The outer shell reports the kill on stderr at a time of its own.
+        spawned_log(
+            r#"{ sh -c 'printf "one\nby Lady\nMarian\ntail line\nby Lady\nMarian"; kill -9 $$'; } 2>/dev/null"#,
+        )
+    });
+    let name = "by [REDACTED_INPUT]\n[REDACTED_INPUT]";
+    assert_eq!(
+        stored,
+        format!("earlier command\none\n{name}\ntail line\n{name}")
+    );
+}

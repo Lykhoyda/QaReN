@@ -11,6 +11,7 @@ import type { WirePlayProtect } from '../domain/play-protect-prompt.js';
 import type { LiveCheckReason, OverlayHitReceipt } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
+import type { ListedSummary } from './listed-private.js';
 import type { DrawnCause } from './rendered-text.js';
 import type { Item } from './plan.js';
 import type { LinkPrompt } from './link-session.js';
@@ -295,6 +296,9 @@ export interface Ledger {
     screenshots?: MediaLatch & { line: number; count: number };
     video?: MediaLatch & { line: number };
   };
+  // Present when the request carried a list of private texts, so the CLI knows the walk applied it: counts and lines,
+  // never a text. seen and unread cover the whole run, the clip and anything before it.
+  listed?: ListedSummary;
   admittedAtMs?: number;
   // iOS: the app's process ended once while the session attached, and the app was started again.
   attachRestart?: AttachRestart;

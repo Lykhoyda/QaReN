@@ -965,3 +965,190 @@ test('secure captures withhold all screen text, including offscreen and empty fi
     ]);
   }
 });
+
+// Intent: AI-799. A listed text counts as shown when any part of its view can be on screen, and when its frame proves
+// nothing because a view inside it lies elsewhere, or because it lies outside a scroll view that may not cut it off.
+// Android calls a view not visible once it leaves its scroll view, whether or not the app still draws it there, and then
+// reports a frame without width or height. Only a view fully outside the screen shows nothing.
+// Android moves the empty frame of a view left of or above the screen onto that edge.
+for (const [where, nodes, seen] of [
+  [
+    'scrolled half out at the top',
+    [
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        rect: { x: 0, y: -30, width: 200, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'in a frame its own child contradicts',
+    [
+      {
+        ref: '@name',
+        type: 'Other',
+        label: 'Hi, Robin',
+        rect: { x: 0, y: -90, width: 200, height: 40 },
+      },
+      {
+        ref: '@child',
+        type: 'StaticText',
+        label: 'Policy',
+        parentIndex: 2,
+        rect: { x: 0, y: 200, width: 200, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'drawn past the edge of its scroll view',
+    [
+      { ref: '@row', type: 'ScrollView', rect: { x: 0, y: 200, width: 200, height: 40 } },
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        parentIndex: 2,
+        rect: { x: 210, y: 200, width: 100, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'that Android calls not visible beside its scroll view',
+    [
+      {
+        ref: '@row',
+        type: 'android.widget.HorizontalScrollView',
+        visibleToUser: true,
+        rect: { x: 0, y: 200, width: 200, height: 40 },
+      },
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        parentIndex: 2,
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 210, y: 200, width: 0, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'that Android calls not visible beyond the edge of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 2160, y: 200, width: 0, height: 40 },
+      },
+    ],
+    false,
+  ],
+  [
+    'on a page to the left that Android moves onto the edge of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 0, y: 200, width: 0, height: 40 },
+      },
+    ],
+    false,
+  ],
+  [
+    'on a next page that starts exactly at the right edge of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 400, y: 200, width: 0, height: 40 },
+      },
+    ],
+    false,
+  ],
+  [
+    'in a row above a list that starts below the top of the screen',
+    [
+      {
+        ref: '@list',
+        type: 'android.widget.ScrollView',
+        visibleToUser: true,
+        rect: { x: 0, y: 200, width: 390, height: 400 },
+      },
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        parentIndex: 2,
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 0, y: 200, width: 200, height: 0 },
+      },
+    ],
+    true,
+  ],
+  [
+    'in a message bar above a host without height at the bottom of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 20, y: 800, width: 200, height: 0 },
+      },
+    ],
+    true,
+  ],
+  [
+    'above the screen that Android moves onto its top edge',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 20, y: 0, width: 200, height: 0 },
+      },
+    ],
+    false,
+  ],
+  [
+    'fully outside the screen',
+    [
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        rect: { x: 0, y: -90, width: 200, height: 40 },
+      },
+    ],
+    false,
+  ],
+] as const)
+  test(`a listed text ${where} ${seen ? 'holds' : 'leaves'} the clip`, async () => {
+    const { f } = deps([{ nodes: nodes as unknown as Extra[] }]);
+    f.deps.privacy = new ObservedPrivacy();
+    f.deps.privacy.listTexts(['Robin']);
+    f.deps.videoPolicy = 'strict';
+    const result = await runPlan(parsePlan('✓ "Save"').blocks!, f.deps);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+    assert.equal(result.videoPublication, seen ? 'withheld-privacy' : 'eligible');
+    assert.equal(result.mediaWithheld?.video?.reason, seen ? 'listed-private' : undefined);
+  });

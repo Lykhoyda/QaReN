@@ -22,6 +22,7 @@ import {
   isScrollContainerType,
   navigationTitles,
   offscreenNodes,
+  noVisiblePart,
   outsideViewport,
   scrollChromeNodes,
   NATIVE_PRESENCE_UNKNOWN_REASONS,
@@ -183,6 +184,16 @@ const reportedNotVisible = new WeakSet<Element>();
 
 export function reportedNotVisibleToUser(element: Element): boolean {
   return reportedNotVisible.has(element);
+}
+
+// Elements proven to have no part on screen: their frame lies outside the screen. `offscreen` also covers a view whose
+// centre alone lies outside, or that lies outside its scroll view. A frame that the view's own descendants contradict
+// proves nothing, and neither does Android's visibleToUser alone: it is false for every view outside its scroll view's
+// frame, also when that scroll view lets its content draw there.
+const withoutVisiblePart = new WeakSet<Element>();
+
+export function reachesNoVisiblePart(element: Element): boolean {
+  return withoutVisiblePart.has(element);
 }
 
 // Value-free React facts for an element absent from the native capture; a missing field was not measured.
@@ -1519,6 +1530,8 @@ export function join(
     if (label) element.label = label;
     if (testID) element.testID = testID;
     if (n.visibleToUser === false) reportedNotVisible.add(element);
+    if (!contradicted.has(nodeIndex) && noVisiblePart(viewport, nodeIndex))
+      withoutVisiblePart.add(element);
     if (uniqueMatch && match?.hostIndex !== undefined && match.inputHostIndices)
       reactEntryHosts.set(element, { host: match.hostIndex, inputs: match.inputHostIndices });
     if (host && testID !== undefined && host.testID === testID) {

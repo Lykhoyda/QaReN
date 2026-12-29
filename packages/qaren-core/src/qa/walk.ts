@@ -42,6 +42,7 @@ import { establishRunner, repairRunner, withMockWorld } from '../domain/mock-wor
 import { QaDispatchError } from '../domain/qa-dispatch.js';
 import type { EndAtRest, ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
+import { observeSnapshots } from '../runners/snapshot-observer.js';
 import {
   prepareAndroidRunnerBuild,
   readAndroidLabelProvenance,
@@ -206,6 +207,7 @@ import {
   lostMockResult,
   missingResult,
   parsePrivateRequest,
+  PrivateListInvalid,
   RequestFixturesInvalid,
   parsePublicRequest,
   readPrivateLine,
@@ -244,7 +246,7 @@ export const makeRequestFaultSession = (
 
 // withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
-  if (!inputs.hasInputs && !withholdAll) return;
+  if (!inputs.hasInputs && !inputs.hasListed && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
     if (inputs.hasStrictInputs || withholdAll) {
@@ -992,6 +994,11 @@ export async function openSession(
   sendLedger()?.deadline('origin', perfStart, { runOffset });
   const now = (): number => Math.round(runOffset + performance.now() - perfStart);
   let currentLine: number | undefined;
+  // Unlike currentLine, never a saved login's own line; undefined before the plan's first line.
+  let planLine: number | undefined;
+  // The clip can start on the screen of the newest snapshot before the first line, and that line's read may be too
+  // late to see it. Older ones show what was gone by then.
+  let beforeFirstLine: readonly unknown[] | undefined;
   const timing = createTimingObserver((event) => {
     if (
       currentLine !== undefined &&
@@ -1031,6 +1038,7 @@ export async function openSession(
   const close = (): Promise<void> =>
     (closing ??= withCancellation(undefined, async () => {
       textReader?.stop();
+      observeSnapshots(undefined);
       observeRunnerRelaunches(undefined);
       observeDispatchPhases(undefined);
       observeAppProcess(undefined);
@@ -1039,6 +1047,11 @@ export async function openSession(
       await cdp.disconnect().catch(() => undefined);
     }));
   onClose(close);
+  if (privacy.hasListed)
+    observeSnapshots((nodes) => {
+      if (planLine === undefined) beforeFirstLine = nodes;
+      else privacy.watchSnapshot(nodes, planLine);
+    });
   const devicePin = metroDevicePin(platform, target.deviceName);
   const walkDeadlineMs = request.walkBudgetMs - 1000;
   const remainingMs = () => Math.max(0, walkDeadlineMs - now());
@@ -1720,7 +1733,14 @@ export async function openSession(
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,
     continuityEventsDropped: admittedSnapshots.dropped,
-    continuityLine: admittedSnapshots.line,
+    continuityLine: (line) => {
+      planLine = line;
+      if (line !== undefined && beforeFirstLine) {
+        privacy.watchSnapshot(beforeFirstLine, line);
+        beforeFirstLine = undefined;
+      }
+      admittedSnapshots.line(line);
+    },
     readLabelProvenance: async (refs, deadline, report) => {
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;
@@ -2129,7 +2149,9 @@ export async function runWalkStdin(
         verdict: 'REFUSED',
         code: 'CORE_REFUSED',
         message:
-          error instanceof RequestFixturesInvalid ? error.message : 'runtime inputs are invalid',
+          error instanceof RequestFixturesInvalid || error instanceof PrivateListInvalid
+            ? error.message
+            : 'runtime inputs are invalid',
         lease: publicRequest.lease,
         videoPublication: 'unknown',
       }),
@@ -2308,7 +2330,7 @@ async function walkRequest(
         ...mocked,
         verdict: 'REFUSED',
         code,
-        message,
+        message: privacy.redactListed(message),
         lease: request.lease,
         videoPublication: 'unknown',
         ...(admission === undefined ? {} : { admission: cleanAdmissionFacts(admission) }),

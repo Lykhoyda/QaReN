@@ -1,5 +1,11 @@
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { ancestorsOf, elementFrame } from './screen.js';
+import {
+  type ListedCause,
+  listedSpans,
+  type ListedSummary,
+  ListedTexts,
+} from './listed-private.js';
 
 export const WITHHOLD_CAUSES = [
   'runtime-input',
@@ -18,6 +24,9 @@ export const WITHHOLD_CAUSES = [
   'request-fixture',
   // A secure field held a value this run can neither read nor explain by what it typed there.
   'unread-secure',
+  // Neither withholds a picture inside the run: a listed text was on screen, or a read that could have shown one failed.
+  'listed-private',
+  'listed-unread',
 ] as const;
 export type WithholdCause = (typeof WITHHOLD_CAUSES)[number];
 export type ScreenWithholdCause = Extract<
@@ -41,6 +50,7 @@ export const MEDIA_SOURCES = [
   'secret',
   'code',
   'input',
+  'listed-text',
 ] as const satisfies readonly Provenance[];
 export interface MediaLatch {
   reason: WithholdCause;
@@ -380,7 +390,10 @@ function labelIsValue(element: Element, set: PrivateSet): boolean {
   return (
     !!label &&
     isPossibleInput(element) &&
-    [element.value, ...set.values.map((value) => value.text)].some((value) => own(value) === label)
+    [
+      element.value,
+      ...set.values.flatMap((value) => (value.provenance === 'listed-text' ? [] : [value.text])),
+    ].some((value) => own(value) === label)
   );
 }
 
@@ -412,7 +425,15 @@ export function redactEvidence(
   return privacy.redact(text);
 }
 
-export type Provenance = 'typed' | 'observed' | 'concealed' | 'secret' | 'code' | 'input';
+// 'listed-text': a text the project names as private; it masks by its own matching rule, in any letter case.
+export type Provenance =
+  | 'typed'
+  | 'observed'
+  | 'concealed'
+  | 'secret'
+  | 'code'
+  | 'input'
+  | 'listed-text';
 
 export interface PrivateValue {
   text: string;
@@ -474,6 +495,7 @@ export function matchPrivate(
 ): { text: string; hit: boolean } {
   const rules = set.values
     .flatMap((value) => {
+      if (value.provenance === 'listed-text') return [];
       const length = chars(value.text.trim());
       if (
         length < SHORT &&
@@ -513,11 +535,15 @@ export function matchPrivate(
     })
     .sort((a, b) => b.length - a.length);
   const fragments = (set.fragments ?? []).flatMap(forms);
-  if (!rules.length && !fragments.length) return { text, hit: false };
+  const listed = listedSpans(
+    text,
+    set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
+  );
+  if (!rules.length && !fragments.length && !listed.length) return { text, hit: false };
   let hit = false;
   const parts: { text: string; masked: boolean }[] = [];
   let offset = 0;
-  if (rules.length) {
+  if (rules.length || listed.length) {
     const starts: number[] = [];
     const ends: number[] = [];
     let folded = '';
@@ -545,6 +571,16 @@ export function matchPrivate(
           },
         ),
       )
+      .map((match) => ({ ...match, listed: false }))
+      .concat(
+        listed.map(({ start, end, value }) => ({
+          start,
+          end,
+          rule: { pattern: value, length: value.length, anyCase: true, value, input: false },
+          exact: false,
+          listed: true,
+        })),
+      )
       .sort(
         (a, b) =>
           a.start - b.start ||
@@ -552,14 +588,28 @@ export function matchPrivate(
           Number(b.exact) - Number(a.exact) ||
           b.rule.length - a.rule.length,
       );
-    for (const { start, end, rule, exact } of matches) {
+    // Private texts that overlap leave no part of any of them readable once one of them is listed.
+    const stretches: { end: number; listed: boolean }[] = [];
+    for (const match of matches) {
+      const last = stretches.at(-1);
+      stretches.push(
+        last && match.start < last.end
+          ? Object.assign(last, {
+              end: Math.max(last.end, match.end),
+              listed: last.listed || match.listed,
+            })
+          : { end: match.end, listed: match.listed },
+      );
+    }
+    for (const [index, { start, end, rule, exact }] of matches.entries()) {
       if (start < offset) continue;
       parts.push({ text: text.slice(offset, start), masked: false });
       parts.push({
         text: policy === 'model' && (!rule.input || exact) ? (token?.(rule.value) ?? MASK) : MASK,
         masked: true,
       });
-      offset = end;
+      const stretch = stretches[index];
+      offset = stretch.listed ? stretch.end : end;
       hit = true;
     }
   }
@@ -923,6 +973,7 @@ export function formatSensitivePixels(
 }
 
 export class ObservedPrivacy {
+  private listed?: ListedTexts;
   private readonly inputValues = new Set<string>();
   private readonly strictInputValues = new Set<string>();
   private readonly observed = new Set<string>();
@@ -1063,6 +1114,38 @@ export class ObservedPrivacy {
     ).hit;
   }
 
+  // The project's list of private texts. It joins the masking set; what the screens show of it is kept apart, for the
+  // publish decision alone.
+  listTexts(texts: readonly string[]): void {
+    this.listed = texts.length ? new ListedTexts(texts) : undefined;
+  }
+
+  get hasListed(): boolean {
+    return this.listed !== undefined;
+  }
+
+  // Every screen read of the walk, whether or not a step goes on to use it.
+  watchRead(screen: Screen, line: number): void {
+    this.listed?.read(screen, line);
+  }
+
+  watchFailedRead(line: number): void {
+    this.listed?.failedRead(line);
+  }
+
+  // Every snapshot the runner answered, also one that no read keeps.
+  watchSnapshot(nodes: readonly unknown[], line: number): void {
+    this.listed?.snapshot(nodes, line);
+  }
+
+  listedCause(scope: 'run' | 'window'): ListedCause | undefined {
+    return this.listed?.cause(scope);
+  }
+
+  listedSummary(): ListedSummary | undefined {
+    return this.listed?.summary();
+  }
+
   observe(screen: Screen): void {
     this.sensitiveLatest = false;
     this.latestLatch = undefined;
@@ -1097,7 +1180,7 @@ export class ObservedPrivacy {
     if (this.filled) {
       const rows = codeBoxRows(screen, [
         ...this.filledValues,
-        ...this.privateSet().values.map((value) => value.text),
+        ...this.privateSet('durable', false).values.map((value) => value.text),
       ]);
       this.codeRows.set(screen, rows);
       for (const value of this.filledValues)
@@ -1133,7 +1216,8 @@ export class ObservedPrivacy {
         .filter((element) => !element.offscreen && !element.ref.startsWith('react:'))
         .flatMap((element) => [element.label ?? '', element.value ?? '']),
     ];
-    const values = this.privateSet();
+    // An echo of a typed or read value withholds pictures; a listed text on screen must not.
+    const values = this.privateSet('durable', false);
     const folded = text.map((line) => line.normalize('NFC').toLowerCase());
     const matches = (value: PrivateValue): boolean =>
       text.some(
@@ -1351,7 +1435,8 @@ export class ObservedPrivacy {
   }
 
   // Published media starts here, still showing the latest screen; strict screenshots keep the run-wide flag.
-  startWindow(): void {
+  startWindow(line = 0): void {
+    this.listed?.startWindow(line);
     this.sensitiveInWindow = this.sensitiveLatest;
     this.windowLatch = this.latestLatch;
     this.secretWindowLatch = this.secretLatestLatch;
@@ -1361,7 +1446,8 @@ export class ObservedPrivacy {
     return !this.sensitiveInWindow;
   }
 
-  privateSet(policy: Policy = 'durable'): PrivateSet {
+  // listed false: what the run itself typed or read, for a decision that the project's list must not change.
+  privateSet(policy: Policy = 'durable', listed = true): PrivateSet {
     const tagged = (values: Iterable<string>, provenance: Provenance): PrivateValue[] =>
       [...new Set(values)].filter(Boolean).map((text) => ({ text, provenance }));
     // Persisted decisions match slot values whole; fragments only over-mask output.
@@ -1384,6 +1470,7 @@ export class ObservedPrivacy {
         ...tagged(this.inputValues, 'input'),
         ...tagged([...this.typed, ...this.preclassified], 'typed'),
         ...tagged(this.observed, 'observed'),
+        ...tagged(listed ? (this.listed?.texts ?? []) : [], 'listed-text'),
       ],
     };
   }
@@ -1402,14 +1489,22 @@ export class ObservedPrivacy {
     return this.withheldFor ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
-  redactElementLabel(element: Element): string {
+  redactElementLabel(element: Element, listed = true): string {
     return this.codeElements.has(element) || isPossibleInput(element)
       ? MASK
-      : this.redact(element.label ?? '');
+      : this.redact(element.label ?? '', listed);
   }
 
-  redact(text: string): string {
-    const masked = matchPrivate(text, this.privateSet(), 'durable').text;
+  redactListed(text: string): string {
+    const values = (this.listed?.texts ?? []).map((text) => ({
+      text,
+      provenance: 'listed-text' as const,
+    }));
+    return matchPrivate(text, { values }, 'durable').text;
+  }
+
+  redact(text: string, listed = true): string {
+    const masked = matchPrivate(text, this.privateSet('durable', listed), 'durable').text;
     if (!this.withheldFor || !this.storedIdentities.size) return masked;
     const stored = [...this.storedIdentities].map((text) => ({
       text,
@@ -1546,7 +1641,7 @@ export function modelMask(
         {
           ...all,
           values: all.values.map((entry) =>
-            entry.provenance === 'secret' || entry.provenance === 'code'
+            ['secret', 'code', 'listed-text'].includes(entry.provenance)
               ? entry
               : { ...entry, provenance: 'typed' as const },
           ),

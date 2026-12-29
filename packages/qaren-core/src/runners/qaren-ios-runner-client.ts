@@ -1,4 +1,5 @@
 import { readerFetch, recordDecoded } from './reader-fetch.js';
+import { noteSnapshotReply } from './snapshot-observer.js';
 import { prepareReader } from '../qa/fixture/keys.js';
 import {
   HIT_PROBE_RESULTS,
@@ -2275,6 +2276,7 @@ async function sendCommandOnce(
       resp.json(),
     )) as RunnerResponse;
     recordDecoded(body, parsed);
+    noteSnapshotReply(parsed);
     // GH #383: defense-in-depth — the liveness gate already reaps a
     // protocol-mismatched runner, but a runner that flipped protocol mid-session
     // (hot-swapped binary) is caught here on the /command reply's `v` stamp.
@@ -2398,7 +2400,7 @@ async function postCommandWithRecovery(
     const decision = decideRecovery(probe, body.command);
     if (decision.action === 'return-recovered') {
       return {
-        resp: decision.response as RunnerResponse,
+        resp: noteSnapshotReply(decision.response as RunnerResponse),
         recovery: { commandId, outcome: decision.outcome },
       };
     }

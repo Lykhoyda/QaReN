@@ -149,6 +149,9 @@ impl LogDrain {
         redaction_values.extend(github_values);
         let values = serde_json::to_vec(&redaction_values).map_err(io::Error::other)?;
         let values_len = u32::try_from(values.len()).map_err(io::Error::other)?;
+        let listed =
+            serde_json::to_vec(&crate::redact::listed_texts()).map_err(io::Error::other)?;
+        let listed_len = u32::try_from(listed.len()).map_err(io::Error::other)?;
         let mut command = Command::new(executable);
         command
             .arg(HELPER_ARG)
@@ -221,6 +224,8 @@ impl LogDrain {
             .and_then(|_| drain.control.write_all(&key))
             .and_then(|_| drain.control.write_all(&values_len.to_be_bytes()))
             .and_then(|_| drain.control.write_all(&values))
+            .and_then(|_| drain.control.write_all(&listed_len.to_be_bytes()))
+            .and_then(|_| drain.control.write_all(&listed))
             .and_then(|_| drain.flush());
         if let Err(failure) = initialized {
             drop(output);
@@ -531,7 +536,7 @@ impl Sink {
         }
     }
 
-    fn line(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn line(&mut self, bytes: &[u8], open: &mut String) -> io::Result<()> {
         self.observe_recording_started(bytes);
         self.observe_start_stop(bytes);
         if let Some(bundles) = &mut self.bundles {
@@ -544,8 +549,9 @@ impl Sink {
         if self.withheld {
             return Ok(());
         }
+        let line = String::from_utf8_lossy(bytes);
         self.file
-            .write_all(crate::redact::redact_plain(&String::from_utf8_lossy(bytes)).as_bytes())
+            .write_all(crate::redact::redact_output_line(&line, open).as_bytes())
     }
 }
 
@@ -553,6 +559,8 @@ impl Sink {
 struct Lines {
     pending: Vec<u8>,
     oversized: bool,
+    // Per stream: a line of the other stream between two of its lines does not end a listed text.
+    open: String,
 }
 
 impl Lines {
@@ -576,7 +584,7 @@ impl Lines {
             }
             if self.pending.len() == MAX_LINE {
                 if !std::mem::replace(&mut self.oversized, true) {
-                    sink.line(b"[oversized log line withheld]\n")?;
+                    sink.line(b"[oversized log line withheld]\n", &mut String::new())?;
                 }
                 self.pending.drain(..MAX_LINE - 10);
             }
@@ -598,9 +606,10 @@ impl Lines {
     fn finish(&mut self, sink: &mut Sink) -> io::Result<()> {
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.oversized) {
+            self.open.clear();
             return Ok(());
         }
-        sink.line(&pending)
+        sink.line(&pending, &mut self.open)
     }
 }
 
@@ -662,16 +671,23 @@ fn read_framed(control: &mut UnixStream) -> io::Result<Vec<u8>> {
 
 pub fn run_helper(paired: bool) -> io::Result<()> {
     let mut control = UnixStream::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-    let (key, values) = if std::env::args().any(|arg| arg == KEY_CONTROL_ARG) {
+    let (key, values, listed) = if std::env::args().any(|arg| arg == KEY_CONTROL_ARG) {
         let key = serde_json::from_slice::<Option<String>>(&read_framed(&mut control)?)
             .map_err(io::Error::other)?;
         let values = serde_json::from_slice::<Vec<String>>(&read_framed(&mut control)?)
             .map_err(io::Error::other)?;
-        (key, values)
+        let listed = serde_json::from_slice::<Vec<String>>(&read_framed(&mut control)?)
+            .map_err(io::Error::other)?;
+        (key, values, listed)
     } else {
-        (std::env::var("TYPESAFE_API_KEY").ok(), Vec::new())
+        (
+            std::env::var("TYPESAFE_API_KEY").ok(),
+            Vec::new(),
+            Vec::new(),
+        )
     };
-    let scope = std::sync::Arc::new(crate::redact::InputValues::from_values(values));
+    let scope = crate::redact::InputValues::from_values(values);
+    let scope = std::sync::Arc::new(scope.with_listed(listed));
     crate::redact::with_input_scope(scope, || drain(paired, control, key))
 }
 
@@ -821,7 +837,7 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
 
 #[cfg(test)]
 mod command_log_tests {
-    use super::CommandLog;
+    use super::{CommandLog, Lines, MAX_LINE};
 
     // Truncation does not move a non-append write offset, so a log withheld after earlier
     // lines would keep the marker behind a gap of zero bytes.
@@ -847,5 +863,164 @@ mod command_log_tests {
         std::fs::write(&path, "someone else's\n").unwrap();
         assert!(CommandLog::create(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
+    }
+
+    // Source: AI-799. A listed name that shares words with a test input leaves none of its own words in a kept log,
+    // whichever of the two starts first.
+    #[test]
+    fn a_listed_text_and_a_test_input_that_overlap_share_one_mask() {
+        let dir = crate::test_tmp::TestDir::new("log-overlap");
+        let path = dir.join("core.log");
+        let scope = std::sync::Arc::new(
+            crate::redact::InputValues::from_values(vec!["Robin".into(), "Marian Lee".into()])
+                .with_listed(vec!["Robin Hood".into(), "Lady Marian".into()]),
+        );
+        crate::redact::with_input_scope(scope, || {
+            let mut log = CommandLog::create(&path).unwrap();
+            log.write(b"greeting Robin Hood end\nfor Lady Marian Lee now\n")
+                .unwrap();
+            log.finish().unwrap();
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "greeting [REDACTED_INPUT] end\nfor [REDACTED_INPUT] now\n"
+        );
+    }
+
+    fn kept_log(listed: &[&str], chunks: &[&str]) -> Vec<String> {
+        let dir = crate::test_tmp::TestDir::new("log-lines");
+        let path = dir.join("core.log");
+        let listed = listed.iter().map(|text| text.to_string()).collect();
+        let scope = crate::redact::InputValues::from_values(vec![]).with_listed(listed);
+        crate::redact::with_input_scope(std::sync::Arc::new(scope), || {
+            let mut log = CommandLog::create(&path).unwrap();
+            let read = |log: &mut CommandLog, chunk: &str| {
+                log.write(chunk.as_bytes()).unwrap();
+                std::fs::read_to_string(&path).unwrap()
+            };
+            let mut seen: Vec<String> = chunks.iter().map(|c| read(&mut log, c)).collect();
+            log.finish().unwrap();
+            seen.push(std::fs::read_to_string(&path).unwrap());
+            seen
+        })
+    }
+
+    // Source: AI-799. A program can break a listed text of several words over lines, and no part of it may stay readable
+    // in the log.
+    #[test]
+    fn a_listed_text_broken_over_lines_is_masked_on_each_of_them() {
+        for (printed, kept) in [
+            (
+                "by Robin\nHood, ok\n",
+                "by [REDACTED_INPUT]\n[REDACTED_INPUT], ok\n",
+            ),
+            (
+                "by Robin\r\n\r\n  Hood\r\nok\n",
+                "by [REDACTED_INPUT]\r\n\r\n  [REDACTED_INPUT]\r\nok\n",
+            ),
+            (
+                "by lady marian\nLee, ok\n",
+                "by [REDACTED_INPUT]\n[REDACTED_INPUT], ok\n",
+            ),
+            (
+                "by Lady\nMarian\nLee, ok\n",
+                "by [REDACTED_INPUT]\n[REDACTED_INPUT]\n[REDACTED_INPUT], ok\n",
+            ),
+            // What follows is no part of the name, so it stays.
+            (
+                "by Lady\nMarian\nsaid ok\n",
+                "by [REDACTED_INPUT]\n[REDACTED_INPUT]\nsaid ok\n",
+            ),
+            ("Hood\nRobin went\nHood\n", "Hood\nRobin went\nHood\n"),
+            // "Al" is short: it opens a name only as a word of its own.
+            (
+                "critical\nby Al\nMoore\n",
+                "critical\nby [REDACTED_INPUT]\n[REDACTED_INPUT]\n",
+            ),
+        ] {
+            let listed = ["Robin Hood", "Lady Marian Lee", "Al Moore"];
+            assert_eq!(
+                kept_log(&listed, &[printed]).pop().unwrap(),
+                kept,
+                "{printed:?}"
+            );
+        }
+    }
+
+    // Source: AI-799. Someone who follows the log, or finds it after QaReN was killed, has every finished line.
+    #[test]
+    fn a_line_that_may_open_a_listed_text_is_in_the_log_before_the_next_one_comes() {
+        let seen = kept_log(
+            &["Robin Hood"],
+            &["one\nby Robin\n", "Hood\ntwo\n", "by Robin"],
+        );
+        let first = "one\nby [REDACTED_INPUT]\n";
+        let second = format!("{first}[REDACTED_INPUT]\ntwo\n");
+        assert_eq!(
+            seen,
+            [
+                first.to_string(),
+                second.clone(),
+                second.clone(),
+                format!("{second}by [REDACTED_INPUT]")
+            ]
+        );
+    }
+
+    // Source: AI-799. A listed name is hidden in logs whatever the length of the lines it stands on.
+    #[test]
+    fn a_listed_text_broken_after_a_long_line_is_masked_and_a_dropped_line_opens_none() {
+        let long = "x".repeat(60 * 1024);
+        let kept = kept_log(&["Robin Hood"], &[&format!("{long} Robin\nHood\n")])
+            .pop()
+            .unwrap();
+        assert_eq!(kept, format!("{long} [REDACTED_INPUT]\n[REDACTED_INPUT]\n"));
+
+        let dropped = "x".repeat(MAX_LINE);
+        let kept = kept_log(
+            &["Robin Hood"],
+            &[&format!("by Robin\n{dropped} Robin\nHood up\n")],
+        )
+        .pop()
+        .unwrap();
+        assert_eq!(
+            kept,
+            "by [REDACTED_INPUT]\n[oversized log line withheld]\nHood up\n"
+        );
+    }
+
+    // Source: AI-799. A listed text may start with any sign. A log helper that stops on one takes every later command of
+    // the run with it, cleanup included.
+    #[test]
+    fn a_listed_text_that_starts_with_a_lone_accent_leaves_empty_and_unfinished_output_alone() {
+        for (printed, kept) in [
+            ("", ""),
+            ("tail", "tail"),
+            ("by ˚Robin\nHood", "by [REDACTED_INPUT]\n[REDACTED_INPUT]"),
+        ] {
+            let log = kept_log(&["˚Robin Hood"], &[printed]);
+            assert_eq!(log.last().unwrap(), kept, "{printed:?}");
+        }
+    }
+
+    // Source: AI-799. Both streams of a command share its log, in the order their lines come.
+    #[test]
+    fn a_line_of_the_other_stream_does_not_end_a_listed_text() {
+        let dir = crate::test_tmp::TestDir::new("log-streams");
+        let path = dir.join("core.log");
+        let scope =
+            crate::redact::InputValues::from_values(vec![]).with_listed(vec!["Robin Hood".into()]);
+        crate::redact::with_input_scope(std::sync::Arc::new(scope), || {
+            let mut log = CommandLog::create(&path).unwrap();
+            let mut errors = Lines::default();
+            log.write(b"by Robin\n").unwrap();
+            errors.write(b"warn\n", &mut log.sink).unwrap();
+            log.write(b"Hood\n").unwrap();
+            log.finish().unwrap();
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "by [REDACTED_INPUT]\nwarn\n[REDACTED_INPUT]\n"
+        );
     }
 }

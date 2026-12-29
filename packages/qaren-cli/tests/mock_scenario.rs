@@ -391,6 +391,27 @@ fn a_preflight_reply_counts_only_when_the_core_could_have_sent_it() {
     assert!(next.contains("an unchanged owned plan and login"), "{next}");
 }
 
+// Source: AI-799 and the approved design of named mock runs. A mocked check with a private list goes on only
+// with a core that confirms the whole list, before any plan line can reach the model.
+#[test]
+fn a_mocked_check_with_a_private_list_needs_a_core_that_knows_the_list() {
+    let list = "privateOnScreen:\n  texts: [Robin, Sparrow]\n";
+    let cases = [
+        (list, "", ANDROID_LANE),
+        (list, "delete v.privateOnScreen;", PROTOCOL),
+        (list, "v.privateOnScreen = 1;", PROTOCOL),
+        ("", "v.privateOnScreen = 2;", PROTOCOL),
+    ];
+    common::each(&cases, |(list, edit, code)| {
+        let dir = app(LITERAL, "input-inventory", edit);
+        let config = dir.join(".qaren/config.yaml");
+        let settings = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, settings + list).unwrap();
+        let receipt = ended(&dir, &ANDROID, code, edit);
+        assert!(!receipt.to_string().contains("Robin"), "{edit}");
+    });
+}
+
 // The kept record of an earlier mocked check in this app, already cleaned up.
 fn mocked_before(dir: &Path) -> std::path::PathBuf {
     let yaml = "schema: qaren/1\nname: mocked\nplatform: ios\ncandidate:\n  project_root: .\n  app_id: com.rndevagent.testapp\n  revision: HEAD\nbuild:\n  owner: qaren\nios:\n  device_type: iPhone\n  runtime: iOS\n";

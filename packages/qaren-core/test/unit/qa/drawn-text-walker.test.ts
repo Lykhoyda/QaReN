@@ -164,6 +164,23 @@ test('a literal drawn with an ellipsis fails its check', async () => {
   assertCut(await check(POLICY, device), device);
 });
 
+// Intent: AI-799 · fails on: a listed text that turns the check off, or a suggestion that quotes the drawn half of it.
+test('a listed literal drawn cut off still fails, and its suggestion quotes nothing', async () => {
+  const device = app([{ capture: 'narrow' }]);
+  const privacy = new ObservedPrivacy();
+  privacy.listTexts([POLICY]);
+  device.deps.privacy = privacy;
+  const ledger = await check(POLICY, device);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.subreason, 'text-cut');
+  assert.equal(ledger.steps.at(-1)?.drawnText, 'cut');
+  assert.equal(
+    ledger.failure?.suggestion,
+    'If the app cuts this text on purpose, check a part the screen draws in full.',
+  );
+  assert.doesNotMatch(JSON.stringify(ledger), /add your policy/i);
+});
+
 // R2.13 · fails on: a tie to React's text that needs every Text on the screen measured
 test('a Text measured at zero size elsewhere does not turn the check off', async () => {
   const device = app([{ capture: 'zero-size-text' }]);

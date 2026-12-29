@@ -1,0 +1,654 @@
+[
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Time left: 3 min",
+    "masked": "Time left: 3 min"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Hi, Tim",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Tim's card",
+    "masked": "•••'s card"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "The Tims called",
+    "masked": "The ••• called"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Timsy and Tim_2",
+    "masked": "Timsy and Tim_2"
+  },
+  {
+    "listed": [
+      "Ann"
+    ],
+    "text": "Cannot connect. Ann is offline",
+    "masked": "Cannot connect. ••• is offline"
+  },
+  {
+    "listed": [
+      "Pat"
+    ],
+    "text": "path /tmp/Pat/log",
+    "masked": "path /tmp/•••/log"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Welcome",
+    "masked": "Welcome"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Robin's card",
+    "masked": "•••'s card"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Mr Robinson",
+    "masked": "Mr •••son"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "hello ROBIN",
+    "masked": "hello •••"
+  },
+  {
+    "listed": [
+      "robin"
+    ],
+    "text": "Robin",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Robin Berg"
+    ],
+    "text": "Robin  Berg, Berlin",
+    "masked": "•••, Berlin"
+  },
+  {
+    "listed": [
+      "Robin Berg"
+    ],
+    "text": "Robin\nBerg",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, José",
+    "masked": "Hola, •••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, José",
+    "masked": "Hola, •••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, Jose",
+    "masked": "Hola, Jose"
+  },
+  {
+    "listed": [
+      "Strauß"
+    ],
+    "text": "STRAUSS",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "王芳"
+    ],
+    "text": "欢迎王芳回来",
+    "masked": "欢迎•••回来"
+  },
+  {
+    "listed": [
+      "김민"
+    ],
+    "text": "김민님",
+    "masked": "•••님"
+  },
+  {
+    "listed": [
+      "각"
+    ],
+    "text": "가\u11a8님",
+    "masked": "•••님"
+  },
+  {
+    "listed": [
+      "가"
+    ],
+    "text": "\uffa1\uffc2님",
+    "masked": "•••님"
+  },
+  {
+    "listed": [
+      "가"
+    ],
+    "text": "가\u11a8님",
+    "masked": "가\u11a8님"
+  },
+  {
+    "listed": [
+      "지수"
+    ],
+    "text": "지수\u3133",
+    "masked": "•••\u3133"
+  },
+  {
+    "listed": [
+      "지수"
+    ],
+    "text": "지수\uffa3",
+    "masked": "•••\uffa3"
+  },
+  {
+    "listed": [
+      "A1"
+    ],
+    "text": "A12 A1",
+    "masked": "A12 •••"
+  },
+  {
+    "listed": [
+      "Robin",
+      "Robin Berg"
+    ],
+    "text": "Robin Berg",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Robin, Robin",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "O."
+    ],
+    "text": "O.K. for O.",
+    "masked": "•••K. for •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u2019Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u2018Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u201bBrien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u02bcBrien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u02bbBrien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u2032Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O`Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\u00b4Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\uff07Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O\u2019Brien"
+    ],
+    "text": "Hi, O'Brien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\u2010Marie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\u2011Marie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\u2012Marie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\u2013Marie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\u2014Marie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\u2212Marie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Hi, Anne\uff0dMarie!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Anne\u2011Marie"
+    ],
+    "text": "Anne-Marie",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Rob \"Bo\" Berg"
+    ],
+    "text": "Rob \u201cBo\u201d Berg",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u00adbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u200bbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u200cbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u200dbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u2060bin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\ufeffbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u034fbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\u200fbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\ufe0fbin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Hi, Ro\udb40\udc01bin!",
+    "masked": "Hi, •••!"
+  },
+  {
+    "listed": [
+      "Ro\u00adbin"
+    ],
+    "text": "Robin",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, Jose\u200d\u0301",
+    "masked": "Hola, •••"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Ｒｏｂｉｎ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Ｔｉｍ"
+    ],
+    "text": "Tim, Time",
+    "masked": "•••, Time"
+  },
+  {
+    "listed": [
+      "Sofie"
+    ],
+    "text": "Soﬁe",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "𝐑𝐨𝐛𝐢𝐧",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "ガガ"
+    ],
+    "text": "ｶ\uff9eｶ\uff9eさん",
+    "masked": "•••さん"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Ti\u00adme and Tim\u00adber",
+    "masked": "Ti\u00adme and Tim\u00adber"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Ｔｉｍｅ",
+    "masked": "Ｔｉｍｅ"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Hi \u2068Tim\u2069Smith",
+    "masked": "Hi \u2068•••\u2069Smith"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Tim\u2019s, Tim\u02bcs",
+    "masked": "•••\u2019s, •••\u02bcs"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Tim\u2122",
+    "masked": "•••\u2122"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "OBrien, O Brien, O-Brien",
+    "masked": "OBrien, O Brien, O-Brien"
+  },
+  {
+    "listed": [
+      "Anne-Marie"
+    ],
+    "text": "Annemarie, Anne Marie",
+    "masked": "Annemarie, Anne Marie"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "R\u043ebin, R0bin",
+    "masked": "R\u043ebin, R0bin"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Ro\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b\u180f\u200b\u200f\u202a\u202e\u2060\u206f\u3164\ufe00\ufe0f\ufeff\uffa0\ufff0\ufff8\ud82f\udca0\ud82f\udca3\ud834\udd73\ud834\udd7a\udb40\udc00\udb43\udfffbin",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Weiß"
+    ],
+    "text": "WEIẞ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "WEIẞ"
+    ],
+    "text": "Weiß, WEISS",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "WEISS"
+    ],
+    "text": "WEIẞ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Weiß"
+    ],
+    "text": "Weis, Weise, WEIS",
+    "masked": "Weis, Weise, WEIS"
+  },
+  {
+    "listed": [
+      "Elif"
+    ],
+    "text": "ELİF",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "ELİF"
+    ],
+    "text": "Elif",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Nil"
+    ],
+    "text": "NİL, nil",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "NİL"
+    ],
+    "text": "Nil",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "İbrahim"
+    ],
+    "text": "İBRAHİM, ibrahim, Ibrahim",
+    "masked": "•••, •••, •••"
+  },
+  {
+    "listed": [
+      "ibrahim"
+    ],
+    "text": "İbrahim",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Nil"
+    ],
+    "text": "NI\u0307L, ni\u0307l",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "ni\u0307l"
+    ],
+    "text": "Nil",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Yıldız"
+    ],
+    "text": "YILDIZ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Nil"
+    ],
+    "text": "NİLE, ANİL",
+    "masked": "NİLE, ANİL"
+  },
+  {
+    "listed": [
+      "Νίκος"
+    ],
+    "text": "ΝΙΚΟΣ, ΝΊΚΟΣ",
+    "masked": "ΝΙΚΟΣ, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\ua78bBrien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O\ua78bBrien"
+    ],
+    "text": "O'Brien",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Ταΐσια"
+    ],
+    "text": "ΤΑΪ\u0301ΣΙΑ, ΤΑΙΣΙΑ",
+    "masked": "•••, ΤΑΙΣΙΑ"
+  },
+  {
+    "listed": [
+      "a'''''''''''''\"\"\"\"\"\"---------b"
+    ],
+    "text": "a'`\u00b4\u02b9\u02bb\u02bc\u02bd\u2018\u2019\u201b\u2032\ua78b\ua78c\"\u201c\u201d\u201e\u201f\u2033-\u2010\u2011\u2012\u2013\u2014\u2015\u2043\u2212b",
+    "masked": "•••"
+  }
+]

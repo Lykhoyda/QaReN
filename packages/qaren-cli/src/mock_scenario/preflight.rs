@@ -207,6 +207,7 @@ pub(crate) fn inventory(
     plan: &str,
     plan_file: &Path,
     login: Option<&str>,
+    listed: usize,
 ) -> Result<Value, Failure> {
     if output.timed_out() {
         return Err(input_refused());
@@ -226,7 +227,9 @@ pub(crate) fn inventory(
             content.and(Some("loginSteps")),
             Some("mockProtocol"),
             value.get("nonSecretInputs").and(Some("nonSecretInputs")),
-            Some("ok pendingLines requiredInputs"),
+            Some("ok pendingLines"),
+            (listed > 0).then_some("privateOnScreen"),
+            Some("requiredInputs"),
         ];
         let snapshot_fits = snapshot.is_none_or(|snapshot| {
             snapshot.as_object().is_some_and(|fields| fields.len() == 2)
@@ -235,6 +238,7 @@ pub(crate) fn inventory(
         });
         (shape(&value)? == expected.into_iter().flatten().collect::<Vec<_>>().join(" ")
             && negotiated(&value)
+            && (listed == 0 || value["privateOnScreen"].as_u64() == Some(listed as u64))
             && inventory_names(&value).is_ok()
             && snapshot_fits
             && in_plan(&pending, plan)

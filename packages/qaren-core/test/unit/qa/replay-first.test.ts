@@ -760,7 +760,7 @@ test('an ordinary long fill passes but its protected plan literal is not saved',
   assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
   assert.deepEqual(result.blocksWritten, []);
   assert.equal(result.blocks[0].saved, false);
-  assert.equal(result.blocks[0].unsavable, 'contains a protected plan-typed value');
+  assert.equal(result.blocks[0].unsavable, 'contains a protected value');
   assert.equal(existsSync(join(dir, '.qaren', 'actions', 'save-a-pin.yaml')), false);
   assert.equal(JSON.stringify(result).includes('4711'), false);
 });
@@ -806,7 +806,7 @@ for (const representation of ['title', 'comment', 'assertion'] as const) {
         outcome: 'pass',
         source,
         saved: false,
-        unsavable: 'contains a protected plan-typed value',
+        unsavable: 'contains a protected value',
       });
       assert.deepEqual(result.blocksWritten, []);
       if (source === 'patched') {

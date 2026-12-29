@@ -193,10 +193,10 @@ export function recipeMarkdown(
   requiredApp?: RequiredApp,
 ): { slug: string; markdown: string } | { unsavable: string } {
   // A link can carry a token, and a recipe holds the author's lines whole. First, because its
-  // hidden values would name a typed value as the reason.
+  // hidden values would name a protected value as the reason.
   if (blocks.some((block) => block.items.some((item) => item.kind === 'link')))
     return { unsavable: 'contains an Open link step' };
-  const withheld = { unsavable: 'contains a protected plan-typed value' };
+  const withheld = { unsavable: 'contains a protected value' };
   const hit = (text: string): boolean => matchPrivate(text, privateSet, 'persisted').hit;
   if (
     (title !== undefined && hit(title)) ||
@@ -249,7 +249,7 @@ export function serializeBlock(
   if (gap) return { unsavable: `line ${gap.line}: React coverage ${gap.reactCoverage}` };
   const protectedContent = (texts: string[]): boolean =>
     texts.some((text) => matchPrivate(text, privateSet, 'persisted').hit);
-  const withheld = { unsavable: 'contains a protected plan-typed value' };
+  const withheld = { unsavable: 'contains a protected value' };
   if (protectedContent([meta.appId, block.slug, block.title])) return withheld;
   const lines = [
     yaml.stringify({ appId: meta.appId }, { lineWidth: 0 }).trimEnd(),

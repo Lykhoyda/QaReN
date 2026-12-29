@@ -89,7 +89,7 @@ export function describeError(error: unknown): { code: string; message: string }
   }
   if (inputs?.hasStrictInputs)
     return { code: described.code, message: '[private output withheld]' };
-  return inputs?.hasInputs
+  return inputs?.hasInputs || inputs?.hasListed
     ? { ...described, message: inputs.redact(described.message) }
     : described;
 }

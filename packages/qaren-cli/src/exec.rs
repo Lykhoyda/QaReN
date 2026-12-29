@@ -286,8 +286,8 @@ impl CmdOutput {
         if self.names_private_key() {
             return format!("exit={code} {}", crate::redact::PRIVATE_KEY_WITHHELD);
         }
-        let stderr = crate::redact::redact_secrets(&self.stderr);
-        let stdout = crate::redact::redact_secrets(&self.stdout);
+        let stderr = crate::redact::redact_output(&self.stderr);
+        let stdout = crate::redact::redact_output(&self.stdout);
         let tail: String = stderr
             .lines()
             .chain(stdout.lines())

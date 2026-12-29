@@ -8,6 +8,7 @@ import {
   exitCodeFor,
   missingResult,
   parseEnvelope,
+  parsePrivateRequest,
   parsePublicRequest,
   parseRequest,
   readRequest,
@@ -787,4 +788,33 @@ test('B0 wire accepts only the fixed mask marker and masked names', () => {
     lines.map((line) => parseEnvelope(line)?.payload),
     [miss],
   );
+});
+
+// Intent: AI-799. The project's list of private texts travels only on the private line, and a bad list is refused
+// without any of its texts.
+test('a list of private texts is read from the private line alone', () => {
+  const line = (privateOnScreen: unknown) =>
+    JSON.stringify({
+      v: 1,
+      runId: 'check-1',
+      seq: 1,
+      type: 'request',
+      payload: { ...request, inputProtocol: 1, inputs: {}, privateOnScreen },
+    });
+  const listed = line({ texts: ['Robin'] });
+  const { privacy, request: parsed } = parsePrivateRequest(listed);
+  assert.equal(privacy.redact('Welcome, Robin'), 'Welcome, •••');
+  assert.doesNotMatch(JSON.stringify(parsed), /robin|privateOnScreen/i);
+  assert.doesNotMatch(JSON.stringify(parsePublicRequest(listed)), /robin|privateOnScreen/i);
+  for (const value of [
+    { texts: [] },
+    { texts: ['Robin', 'Robin'] },
+    ['Robin'],
+    { names: ['Robin'] },
+  ])
+    assert.throws(
+      () => parsePrivateRequest(line(value)),
+      (error: unknown) =>
+        error instanceof WireError && error.message === 'the list of private texts is invalid',
+    );
 });

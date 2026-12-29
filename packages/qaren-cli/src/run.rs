@@ -588,6 +588,10 @@ fn run_inner(
             login_block_dropped = true;
         }
     }
+    config
+        .refuse_private_list_without_strict(&req.config_path)
+        .map_err(|refusal| refusal.failure)?;
+    crate::redact::hide_listed_texts(config.private_texts());
     let physical_team = match physical_udid {
         Some(_) => Some(iphone::resolve_team(req.team.as_deref(), &config)?),
         None => None,
@@ -2050,6 +2054,7 @@ fn run_inner(
                 .then_some(&resolved_inputs),
             login_snapshot.as_ref(),
             fixtures.as_ref(),
+            config.private_texts(),
         ) {
             Ok(child) => child,
             Err(f) => {
@@ -2115,6 +2120,9 @@ fn run_inner(
                 }
             })
         };
+        outcome
+            .ledger
+            .keep_back_an_unapplied_list(config.private_texts().len());
         if navigation_only
             && outcome.failure.is_none()
             && !matches!(outcome.verdict, Verdict::Refused { .. })
@@ -3064,7 +3072,11 @@ fn run_inner(
                 tested_device: tested_device(&device),
                 machine: ctx.record.machine.clone(),
                 plan_sha256: sha256_hex(plan.as_bytes()),
-                plan_title: recipes::title(&plan),
+                // The one public text here the core did not mask.
+                plan_title: recipes::title(&plan).map(|title| crate::redact::redact_listed(&title)),
+                failing_picture_held: outcome
+                    .ledger
+                    .holds_failing_picture(config.private_texts().len()),
                 video_reason: video.reason(),
                 video_interruption: crate::publish::VideoInterruption::from_ledger(
                     video,
@@ -6301,6 +6313,10 @@ fn input_inventory(
     if let Some(slug) = &config.login_block {
         request["login"] = serde_json::json!({ "slug": slug, "source": source });
     }
+    let listed = config.private_texts().len();
+    if listed > 0 {
+        request["privateOnScreen"] = serde_json::json!({ "texts": config.private_texts() });
+    }
     if let Some(name) = mock {
         request["mockScenario"] = name.preflight();
     }
@@ -6308,7 +6324,13 @@ fn input_inventory(
     bytes.push(b'\n');
     let output = runner.run_private(&core::private_preflight_spec(node, runtime), &bytes);
     if mock.is_some() {
-        return preflight::inventory(&output, plan, plan_file, config.login_block.as_deref());
+        return preflight::inventory(
+            &output,
+            plan,
+            plan_file,
+            config.login_block.as_deref(),
+            listed,
+        );
     }
     if output.timed_out() || output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());
@@ -6326,6 +6348,16 @@ fn input_inventory(
         return Err(input_refused());
     }
     inventory_names(&value)?;
+    // A core that does not know the list ignores it. Checked on this first call, because the next one may already
+    // send plan lines to Jev.
+    if listed > 0 && value.get("privateOnScreen").and_then(Value::as_u64) != Some(listed as u64) {
+        return Err(Failure::new(
+            "preflight",
+            FailureCode::CoreRefused,
+            "the QaReN core this command runs did not confirm the private texts in `privateOnScreen`, so it may be older than the command; nothing was sent to Jev or the device",
+            "reinstall this QaReN release so the command and its core match, or unset QAREN_RUNTIME if it points elsewhere, then re-run",
+        ));
+    }
     let fields = value.as_object().ok_or_else(input_refused)?;
     if fields.keys().any(|key| {
         ![
@@ -6336,6 +6368,7 @@ fn input_inventory(
             "loginSnapshot",
         ]
         .contains(&key.as_str())
+            && !(listed > 0 && key.as_str() == "privateOnScreen")
     }) {
         return Err(input_refused());
     }
@@ -6543,6 +6576,10 @@ fn preflight_inputs(
     // The core refuses the restart line here: a kept app has no new process to wait for.
     if continued {
         request["continued"] = Value::Bool(true);
+    }
+    // The core masks these in the lines it sends to Jev.
+    if !config.private_texts().is_empty() {
+        request["privateOnScreen"] = serde_json::json!({ "texts": config.private_texts() });
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {

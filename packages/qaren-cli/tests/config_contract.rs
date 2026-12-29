@@ -517,7 +517,7 @@ fn manifest_deadline_defaults_to_420_seconds_and_validates_overrides() {
 const AGAIN: &str = "; then run the same command again";
 
 // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, privateOnScreen, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `privateOnScreen:`: texts; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
 #[test]
 fn the_documented_attach_limit_shape_loads_as_every_2_x_release_read_it() {
@@ -877,4 +877,43 @@ fn package_manager_loads_pnpm_and_npm_and_stays_unset_when_absent() {
             "{value}"
         );
     }
+}
+
+// Source: AI-799. A project lists private texts under privateOnScreen. A list that cannot apply as written is refused
+// by key and rule, and no refusal repeats an entry, since the terminal, the receipt and the logs would keep it.
+#[test]
+fn a_private_list_holds_1_to_50_texts_and_its_refusals_never_repeat_one() {
+    let list = |texts: serde_json::Value| {
+        format!("appId: a\nvideo: strict\nprivateOnScreen: {{\"texts\": {texts}}}\n")
+    };
+    let names = |count: usize| (0..count).map(|i| format!("Canary {i}")).collect::<Vec<_>>();
+    assert!(load("appId: a\n").unwrap().private_texts().is_empty());
+    assert_eq!(
+        load(&list(serde_json::json!(["Robin", "M\u{fc}ller"]))).unwrap().private_texts(),
+        ["Robin", "M\u{fc}ller"]
+    );
+    assert_eq!(load(&list(serde_json::json!(names(50)))).unwrap().private_texts().len(), 50);
+    assert!(load(&list(serde_json::json!(["\u{e9}".repeat(128)]))).is_ok());
+    for texts in [
+        serde_json::json!([]),
+        serde_json::json!(names(51)),
+        serde_json::json!(["Canary", "Canary"]),
+        serde_json::json!(["Canary", "\u{a0} "]),
+        serde_json::json!(["Canary", "\u{200b}\u{ad} "]),
+        serde_json::json!(["Canary\nname"]),
+        serde_json::json!([format!("Canary{}", "\u{e9}".repeat(126))]),
+        serde_json::json!("Canary"),
+        serde_json::json!([["Canary"]]),
+    ] {
+        let failure = load(&list(texts.clone())).unwrap_err();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{texts}");
+        assert!(!serde_json::to_string(&failure).unwrap().contains("Canary"), "{failure:?}");
+    }
+    for block in ["", " null", " [Canary]", "\n  text: [Canary]", "\n  texts: [Canary]\n  Canary: [a]"] {
+        let failure = load(&format!("appId: a\nvideo: strict\nprivateOnScreen:{block}\n")).unwrap_err();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{block}");
+        assert!(!serde_json::to_string(&failure).unwrap().contains("Canary"), "{failure:?}");
+    }
+    let config = load(&list(serde_json::json!(["Canary"]))).unwrap();
+    assert!(!format!("{config:?}").contains("Canary"));
 }
