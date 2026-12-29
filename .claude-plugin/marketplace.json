@@ -1,14 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "qaren",
-  "description": "A QA engineer for your coding agent. It tests each React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence and video when available.",
+  "description": "A QA engineer for your coding agent. It takes each React Native change through staged QA on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence and video when available, plus a QA report of what was covered. An optional project profile adapts it to your app.",
   "owner": {
     "name": "Anton Lykhoyda"
   },
   "plugins": [
     {
       "name": "qaren",
-      "description": "A QA engineer for your coding agent. It tests each React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence and video when available.",
+      "description": "A QA engineer for your coding agent. It takes each React Native change through staged QA on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence and video when available, plus a QA report of what was covered. An optional project profile adapts it to your app.",
       "version": "2.7.0",
       "source": "./packages/qaren-plugin",
       "category": "mobile-development",

@@ -9,12 +9,12 @@ with PASS or FAIL, and the evidence behind it. Guided setup prepares the iOS sim
 
 ## Your agent says it is done. Did anyone open the app?
 
-A coding agent checks its work the ways it can: types, lint, unit tests. It does not tap
-through the app. A screen that never appears, a tap that lands on nothing or a flow that
-breaks halfway gets past all of those and reaches review, or your users.
+Types, lint and unit tests do not show that a screen appears or that a flow finishes. A
+coding agent can tap through the app, but that alone does not settle which cases to try,
+and the agent is grading its own change.
 
-QaReN is the QA engineer on your agent's team. Your agent hands it the change and a short
-plan of what to check; QaReN runs that plan in the real app and tells both of you what
+QaReN is the QA engineer on your agent's team. Your agent scopes the change and writes
+plans of what to check; QaReN runs them in the real app and tells both of you what
 happened.
 
 ## What a check looks like
@@ -91,6 +91,24 @@ agent to set up QaReN for iOS simulators on an Apple silicon Mac:
 Prefer terminal commands or manual installation? See the [full installation guide](getting-started/).
 
 ## How it works
+
+QaReN is a QA harness for your coding agent: a staged QA process, a project profile and a
+verdict. Your agent runs the process. The `qaren` command-line tool drives the device and
+decides PASS, FAIL or a typed refusal. Each stage hands something you can read to the next.
+
+| Stage | What happens | What you get |
+| --- | --- | --- |
+| **Discover** | Drafts the project profile and tour plans from your app's source, for you to review. Optional. | `.qaren/QA.md` and tour plans |
+| **Scope** | Settles what to test and ranks the cases of a feature or change by harm. | Case charter |
+| **Plan** | Reuses saved plans and drafts the missing journeys. | Markdown plans |
+| **Run** | The CLI walks a plan in the real app, on your working tree or a pull request. | Receipt and evidence |
+| **Triage** | Names the supported cause of each non-pass and the next step, or says what is still unknown. | Cause and next step |
+| **Report** | Joins the cases to the run evidence and says what was not covered. | QA report |
+
+- [The project profile](profile/): one optional file, `.qaren/QA.md`, that teaches QaReN
+  your app. You review it before it is written, and playbooks add your own cases and steps.
+- [The QA report](plugin/#what-comes-back): one row per case with its evidence, and what
+  is not covered and why. Nothing in it is posted.
 
 Under the hood, QaReN is the `qaren` command-line tool. The plugin teaches your agent to
 drive it, and you can run the same commands yourself.

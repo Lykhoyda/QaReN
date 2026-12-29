@@ -49,6 +49,31 @@ const TRUST = [
   },
 ];
 
+const STAGES = [
+  [
+    'Discover',
+    "Drafts the project profile and tour plans from your app's source, for you to review. Optional.",
+    '.qaren/QA.md and tour plans',
+  ],
+  [
+    'Scope',
+    'Settles what to test and ranks the cases of a feature or change by harm.',
+    'Case charter',
+  ],
+  ['Plan', 'Reuses saved plans and drafts the missing journeys.', 'Markdown plans'],
+  [
+    'Run',
+    'The CLI walks a plan in the real app, on your working tree or a pull request.',
+    'Receipt and evidence',
+  ],
+  [
+    'Triage',
+    'Names the supported cause of each non-pass and the next step, or says what is still unknown.',
+    'Cause and next step',
+  ],
+  ['Report', 'Joins the cases to the run evidence and says what was not covered.', 'QA report'],
+];
+
 const GUIDES = [
   ['cli', 'The qaren CLI', 'Every command, its flags and what it refuses.'],
   ['check', 'Check a plan', 'qaren check, devices, the receipt and exit codes.'],
@@ -289,6 +314,39 @@ export function Home() {
 
         <section id="how-it-works" className="home-section home-last" aria-labelledby="hiw">
           <h2 id="hiw">How it works</h2>
+          <p className="home-narrow">
+            QaReN is a QA harness for your coding agent: a staged QA process, a project profile and
+            a verdict. Your agent runs the process. The <code className="docs-ic">qaren</code>{' '}
+            command-line tool drives the device and decides PASS, FAIL or a typed refusal. Each
+            stage hands something you can read to the next.
+          </p>
+          <div className="docs-table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Stage</th>
+                  <th scope="col">What happens</th>
+                  <th scope="col">What you get</th>
+                </tr>
+              </thead>
+              <tbody>
+                {STAGES.map(([stage, what, gets]) => (
+                  <tr key={stage}>
+                    <th scope="row">{stage}</th>
+                    <td>{what}</td>
+                    <td>{gets}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="home-narrow">
+            <a href={docs('profile')}>The project profile</a> is one optional file,{' '}
+            <code className="docs-ic">.qaren/QA.md</code>, that teaches QaReN your app. You review
+            it before it is written, and playbooks add your own cases and steps.{' '}
+            <a href={`${docs('plugin')}#what-comes-back`}>The QA report</a> has one row per case
+            with its evidence, and says what is not covered and why. Nothing in it is posted.
+          </p>
           <p className="home-narrow">
             Under the hood, QaReN is the <code className="docs-ic">qaren</code> command-line tool.
             The plugin teaches your agent to drive it, and you can run the same commands yourself.

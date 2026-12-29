@@ -15,6 +15,24 @@ skills tell it what to run; none of them drives a device directly.
 | "Map this app for QA"  | Reads the app's source, drafts a project profile and tour plans, and shows the draft in full before it writes or runs anything.                        |
 | "Report a QaReN bug"   | Drafts a sanitized GitHub issue about QaReN, shows it in full, and files it only after you confirm.                                                    |
 
+## The QA harness
+
+QaReN is a QA harness for your coding agent: a staged QA process, a project profile and a
+verdict. Your agent runs the process. The `qaren` command-line tool drives the device and
+decides PASS, FAIL or a typed refusal. Each stage hands something you can read to the next.
+
+| Stage | What happens | What you get |
+| --- | --- | --- |
+| **Discover** | Drafts the project profile and tour plans from your app's source, for you to review. Optional. | `.qaren/QA.md` and tour plans |
+| **Scope** | Settles what to test and ranks the cases of a feature or change by harm. | Case charter |
+| **Plan** | Reuses saved plans and drafts the missing journeys. | Markdown plans |
+| **Run** | `qaren check` or `qaren pr` walks a plan in the real app. | Receipt and evidence |
+| **Triage** | Names the supported cause of each non-pass and the next step, or says what is still unknown. | Cause and next step |
+| **Report** | Joins the cases to the run evidence and says what was not covered. | QA report |
+
+The [project profile](../profile/), `.qaren/QA.md`, is optional and adapts the process to
+your app. The stages that follow Discover are described under [Skills](#skills).
+
 ## What comes back
 
 For feature QA, your agent derives a case charter from the change and returns one QA report.
