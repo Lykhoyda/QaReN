@@ -857,10 +857,11 @@ qaren check --dry-run --plan-file <plan.md> [--platform android] --json
 qaren check --installed-app --dry-run --plan-file <plan.md> [--device <iPhone UDID> --team <TEAMID>]
 ```
 
-`--dry-run` makes every check the run makes before it reads a device, then
-stops: the flags, `.qaren/config.yaml`, the runtime inputs, the signing team's
-format and the plan, including the rules for a physical iPhone when `--device`
-names one. The device does not need to be connected or booted. The dry run starts
+`--dry-run` checks the flags, `.qaren/config.yaml`, the runtime inputs, the
+signing team's format and the plan as the run does, including the rules for a
+physical iPhone when `--device` names one, then stops before any device is read.
+The host platform, the native build cache folder and the `--app` file are checked
+only by the run. The device does not need to be connected or booted. The dry run starts
 no device, install, build, Metro or npm command, takes no lease, sends nothing to
 the model, creates no run folder and lists a leftover device helper without
 stopping it. A configured `loginBlock` is read as in the run, so its inputs must

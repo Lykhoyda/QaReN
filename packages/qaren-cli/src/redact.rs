@@ -11,8 +11,16 @@ pub fn redact_api_key(raw: &str) -> String {
     }
 }
 
+// JavaScript's trim set, which is what the core's Jev client calls a blank key: unlike Rust's, it takes U+FEFF and
+// leaves U+0085.
+pub(crate) fn is_blank_key(key: &str) -> bool {
+    key.chars()
+        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+}
+
 pub fn redact_known_key(raw: &str, key: Option<&str>) -> String {
-    let Some(key) = key.filter(|k| !k.is_empty()) else {
+    // Masking a blank key would replace the spaces or line breaks of a JSON receipt.
+    let Some(key) = key.filter(|k| !is_blank_key(k)) else {
         return raw.to_string();
     };
     let encoded = serde_json::to_string(key).unwrap_or_default();

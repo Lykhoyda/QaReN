@@ -482,7 +482,7 @@ fn model_key_missing(runner: &dyn Runner, model_lines: &[u64]) -> Option<Failure
         .env_var_os("TYPESAFE_API_KEY")
         .is_some_and(|key| {
             let key = key.to_string_lossy();
-            !key.trim().is_empty() && !key.contains(['\r', '\n'])
+            !crate::redact::is_blank_key(&key) && !key.contains(['\r', '\n'])
         });
     (!model_lines.is_empty() && !usable).then(|| {
         Failure::new(

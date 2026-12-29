@@ -1033,6 +1033,14 @@ const PHONE: &str = "00008130-0000000000000001";
 const PHONE_TARGET: &[&str] = &["--device", PHONE, "--team", "ABCDE12345"];
 const READ_ONLY_PLAN: &str = "1. Wait for \"Claims\" within 10 s\n✓ \"Claims overview\"\n";
 
+// A stand-in's first line: it writes nothing unless its log is still a plain file in the fixture folder.
+fn keep_log_inside(repo: &Path) -> String {
+    let dir = repo.display();
+    format!(
+        "[ ! -L '{dir}/commands.log' ] && [ \"$(cd -P -- '{dir}' && pwd -P)\" = '{dir}' ] || exit 97"
+    )
+}
+
 struct OfflineApp {
     repo: common::TempRepo,
     commands: std::path::PathBuf,
@@ -1079,7 +1087,8 @@ impl OfflineApp {
             std::fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*${{REGISTRY_AUTH:+ received REGISTRY_AUTH}}${{TYPESAFE_API_KEY:+ received the model key}}\" >> '{}'\n{then}\n",
+                    "#!/bin/sh\n{}\nprintf '%s\\n' \"{tool} $*${{REGISTRY_AUTH:+ received REGISTRY_AUTH}}${{TYPESAFE_API_KEY:+ received the model key}}\" >> '{}'\n{then}\n",
+                    keep_log_inside(&repo),
                     commands.display()
                 ),
             )
@@ -1112,6 +1121,12 @@ impl OfflineApp {
             .env_remove("QAREN_RUNTIME")
             .env_remove("TYPESAFE_API_KEY")
             .args(args);
+        // A value exported where the tests run would stand in for one a test leaves out.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("QAREN_INPUT_") {
+                command.env_remove(name);
+            }
+        }
         command
     }
 
@@ -1119,7 +1134,12 @@ impl OfflineApp {
     fn save_login_block(&self) {
         let qaren = self.repo.join("test-app/.qaren");
         std::fs::create_dir_all(qaren.join("actions")).unwrap();
-        std::fs::write(qaren.join("actions/login.yaml"), common::MOCK_LOGIN).unwrap();
+        // Only the saved block asks for this input, so a check that skips the block does not miss it.
+        let block = format!(
+            "{}# 2. Fill \"login-password\" with input LOGIN_PASSWORD\n- tapOn: {{ id: \"login-password\" }}\n- inputText: {{ input: \"LOGIN_PASSWORD\" }}\n",
+            common::MOCK_LOGIN
+        );
+        std::fs::write(qaren.join("actions/login.yaml"), block).unwrap();
         let config = std::fs::read_to_string(qaren.join("config.yaml")).unwrap();
         let login = "loginBlock: login\nloginMarker: { text: Email }\n";
         std::fs::write(qaren.join("config.yaml"), config + login).unwrap();
@@ -1157,7 +1177,8 @@ impl OfflineApp {
             std::fs::write(
                 &brought,
                 format!(
-                    "#!/bin/sh\nprintf '%s\\n' 'package {name}' >> '{}'\nexec '{}' \"$@\"\n",
+                    "#!/bin/sh\n{}\nprintf '%s\\n' 'package {name}' >> '{}'\nexec '{}' \"$@\"\n",
+                    keep_log_inside(&self.repo),
                     self.commands.display(),
                     program.path().display()
                 ),
@@ -1364,15 +1385,8 @@ fn an_ios_check_off_macos_is_refused_before_any_device_command() {
     ] {
         let app = OfflineApp::new(READ_ONLY_PLAN);
         let before = app.files();
-        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
-            .current_dir(app.repo.join("test-app"))
-            .env("PATH", app.repo.join("bin"))
-            .env("HOME", &*app.repo)
-            .env("QAREN_HOME", app.repo.join("qaren-home"))
-            .env("QAREN_LOCK_ROOT", app.repo.join("locks"))
-            .env("QAREN_NATIVE_CACHE_ROOT", app.repo.join("store"))
-            .env_remove("QAREN_RUNTIME")
-            .args(["check", "--plan-file", "plan.md", "--json"])
+        let output = app
+            .command("test-app", &["check", "--plan-file", "plan.md", "--json"])
             .args(installed.then_some("--installed-app"))
             .args(target)
             .output()
@@ -1476,6 +1490,18 @@ fn a_check_dry_run_refuses_what_the_run_refuses() {
     }
 }
 
+// On Linux the core lists a saved-actions folder through a private copy of its helper, which it must delete.
+fn reader_copies() -> Vec<std::path::PathBuf> {
+    let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core/dist/native");
+    let mut copies: Vec<_> = std::fs::read_dir(native)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".read."))
+        .collect();
+    copies.sort();
+    copies
+}
+
 // Intent: a user can check a development-build plan while no device is free: the run's own plan checks, with no
 // device, install, build or Metro command, no file left and no model call.
 #[test]
@@ -1532,7 +1558,18 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
             app.save_login_block();
         }
         let before = app.files();
+        let copies = reader_copies();
         let mut command = app.development_dry_run(target);
+        if login {
+            let refused = receipt_of(&app.development_dry_run(target).output().unwrap());
+            assert_eq!(
+                refused["failure"]["code"], "PLAN_INPUT_MISSING",
+                "{refused}"
+            );
+            let detail = refused["failure"]["detail"].as_str().unwrap();
+            assert!(detail.contains("LOGIN_PASSWORD"), "{detail}");
+            command.env("QAREN_INPUT_LOGIN_PASSWORD", "made-up-password");
+        }
         if let Some(key) = key {
             command.env("TYPESAFE_API_KEY", key);
         }
@@ -1571,7 +1608,22 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
             .count();
         assert!(keyless >= 1, "{:?}", app.commands());
         assert_eq!(app.files(), before);
+        assert_eq!(reader_copies(), copies);
     }
+}
+
+// Intent: the captain's rule for stand-ins: each writes only inside its own folder, following links first.
+#[test]
+fn a_recorder_writes_nothing_through_a_log_that_leads_elsewhere() {
+    let app = OfflineApp::new(READ_ONLY_PLAN);
+    app.bring_programs();
+    let elsewhere = common::temp_dir("qaren-elsewhere");
+    std::os::unix::fs::symlink(elsewhere.join("commands.log"), &app.commands).unwrap();
+    for program in ["bin/ps", "test-app/node_modules/.bin/ps"] {
+        let status = Command::new(app.repo.join(program)).status().unwrap();
+        assert_eq!(status.code(), Some(97), "{program}");
+    }
+    assert!(!elsewhere.join("commands.log").exists());
 }
 
 // Intent: the dry run gives the refusal the run gives, and without a model key it names the lines the model must read.
@@ -1609,15 +1661,28 @@ fn a_development_build_dry_run_refuses_what_the_run_refuses() {
         }
     }
     let app = OfflineApp::new("1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n");
-    let output = app.development_dry_run(&[]).output().unwrap();
-    let receipt = receipt_of(&output);
-    assert_eq!(output.status.code(), Some(4), "{receipt}");
-    assert_eq!(receipt["failure"]["code"], "JEV_UNREACHABLE");
-    let detail = receipt["failure"]["detail"].as_str().unwrap();
-    assert!(
-        detail.starts_with("the model must read line 2 of the plan"),
-        "{detail}"
-    );
+    // A usable key is what the core's Jev client accepts: not blank by JavaScript's trim, and one line.
+    for key in [None, Some(" "), Some("\n"), Some("\t"), Some("\u{feff}")] {
+        let mut command = app.development_dry_run(&[]);
+        if let Some(key) = key {
+            command.env("TYPESAFE_API_KEY", key);
+        }
+        let output = command.output().unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(4), "{key:?} {receipt}");
+        assert_eq!(receipt["failure"]["code"], "JEV_UNREACHABLE", "{key:?}");
+        let detail = receipt["failure"]["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with("the model must read line 2 of the plan"),
+            "{key:?} {detail}"
+        );
+    }
+    let output = app
+        .development_dry_run(&[])
+        .env("TYPESAFE_API_KEY", "\u{85}")
+        .output()
+        .unwrap();
+    assert_eq!(receipt_of(&output)["result"], "planned");
     app.assert_only_host_readings_and_plan_checks();
 }
 
