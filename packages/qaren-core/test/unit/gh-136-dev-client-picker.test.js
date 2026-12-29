@@ -6,6 +6,7 @@
 // so we can drive every branch deterministically without spawning a real CLI.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ownClock } from '../helpers/own-clock.ts';
 
 const MOD_PATH = '../../dist/handlers/dev-client-picker.js';
 
@@ -222,26 +223,25 @@ test('dismissPicker: returns dismissed:false with helpful reason when nothing ma
 
 // ── waitForBundle: cadence — fast-then-slow polling ──────────────────
 
-test('waitForBundle: returns within 500ms when picker dismissed quickly', async () => {
+test('waitForBundle: returns within 500ms when picker dismissed quickly', async (t) => {
   const { _setFetchCandidatesForTest, _resetFetchCandidatesForTest, waitForBundle } = await import(
     MOD_PATH
   );
-  let calls = 0;
-  _setFetchCandidatesForTest(async (_text) => {
-    calls++;
-    // First call (~100ms in): still loading. Second call (~200ms in): bundle loaded.
-    if (calls < 2) return { ok: true, candidates: [{ ref: 'e1', label: 'Development servers' }] };
+  const advance = ownClock(t);
+  const looks = [];
+  _setFetchCandidatesForTest(async () => {
+    looks.push(Date.now());
+    // The bundle loads between the first look and the second.
+    if (looks.length < 2)
+      return { ok: true, candidates: [{ ref: 'e1', label: 'Development servers' }] };
     return { ok: true, candidates: [] };
   });
   try {
-    const start = Date.now();
-    await waitForBundle();
-    const elapsed = Date.now() - start;
-    assert.ok(
-      elapsed < 500,
-      `waitForBundle should complete fast in single-server case; took ${elapsed}ms`,
-    );
-    assert.ok(calls >= 2, `waitForBundle should poll at least twice; saw ${calls} calls`);
+    let returnedAt;
+    void waitForBundle().then(() => (returnedAt = Date.now()));
+    while (returnedAt === undefined && Date.now() < 500) await advance(10);
+    assert.deepEqual(looks, [100, 200], 'a look every 100 ms while the picker may auto-advance');
+    assert.equal(returnedAt, 200, 'returns at the look that finds the picker gone');
   } finally {
     _resetFetchCandidatesForTest();
   }

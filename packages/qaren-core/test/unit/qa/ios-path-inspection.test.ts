@@ -29,12 +29,14 @@ test('quote-heavy non-path rows remain clear within the scan budget', async (t) 
   const stdout = Array.from({ length: 64 }, (_, i) => `${20 + i} ${command}\n`).join('');
   assert.ok(Buffer.byteLength(stdout) < 1024 * 1024);
   const scan = (async () => ({ stdout, stderr: '' })) as unknown as typeof execFile;
-  const started = performance.now();
+  // Processor time counts the scan's own work; a busy computer stretches only the time on the clock.
+  const started = process.cpuUsage();
   const status = await probeIosExternalRunnerStrict(scan, device);
-  const elapsed = performance.now() - started;
-  t.diagnostic(`64-row quote-heavy scan: ${elapsed.toFixed(1)}ms`);
+  const { user, system } = process.cpuUsage(started);
+  const spentMs = (user + system) / 1_000;
+  t.diagnostic(`64-row quote-heavy scan: ${spentMs.toFixed(1)}ms of processor time`);
   assert.equal(status, 'clear');
-  assert.ok(elapsed < 2_000, `quote-heavy scan took ${elapsed.toFixed(1)}ms`);
+  assert.ok(spentMs < 2_000, `quote-heavy scan took ${spentMs.toFixed(1)}ms of processor time`);
 });
 
 test('a scan with no unresolved rows cannot clear at or beyond its deadline', async (t) => {

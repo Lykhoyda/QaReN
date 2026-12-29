@@ -32,6 +32,7 @@ import {
   getPluginVersion,
 } from '../../../dist/runners/protocol.js';
 import type { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
+import { ownClock } from '../../helpers/own-clock.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const RECT = { x: 0, y: 0, width: 402, height: 874 };
@@ -599,41 +600,48 @@ test("Android installed-app start refuses QaReN's own runner app before any devi
 
 const openTimeout = refusal('INSTALLED_APP_OPEN_TIMEOUT', /stage session-open/);
 
-for (const options of [
-  { attachBudgetMs: 400, walkBudgetMs: 60_000, limit: 'attach budget' },
-  { attachBudgetMs: 60_000, walkBudgetMs: 1700, limit: 'remaining walk budget' },
+for (const { limit, abortsAtMs, ...budgets } of [
+  { attachBudgetMs: 400, walkBudgetMs: 60_000, limit: 'attach budget', abortsAtMs: 400 },
+  // The walk ends one second before its budget.
+  { attachBudgetMs: 60_000, walkBudgetMs: 1700, limit: 'remaining walk budget', abortsAtMs: 700 },
 ]) {
   test(
-    `installed-app start uses the ${options.limit} and waits for open cleanup`,
+    `installed-app start uses the ${limit} and waits for open cleanup`,
     { timeout: 5000 },
-    async () => {
-      const started = performance.now();
-      let abortedAt: number | undefined;
-      const calls: string[] = [];
-      await assert.rejects(
-        start(
-          async ({ action }) => {
-            calls.push(action);
-            assert.notEqual(action, 'snapshot');
-            if (action === 'close') return okResult({});
-            const signal = cancellationSignal();
-            if (!signal) return new Promise(() => undefined);
-            await once(signal, 'abort');
-            abortedAt = performance.now() - started;
-            await delay(100);
-            calls.push('cleaned');
-            throw signal.reason;
-          },
-          async () => 41,
-          { ...options, checkDriver: () => delay(300) },
-        ),
-        openTimeout,
-      );
-      assert.ok(abortedAt !== undefined);
-      if (options.attachBudgetMs === 400)
-        assert.ok(abortedAt >= 350 && abortedAt < 650, abortedAt.toString());
-      else assert.ok(performance.now() - started < 2000);
-      assert.deepEqual(calls, ['open', 'cleaned', 'close']);
+    async (t) => {
+      const advance = ownClock(t);
+      const calls: [string, number][] = [];
+      const note = (call: string) => calls.push([call, Date.now()]);
+      let ended = false;
+      const starting = assert
+        .rejects(
+          start(
+            async ({ action }) => {
+              note(action);
+              assert.notEqual(action, 'snapshot');
+              if (action === 'close') return okResult({});
+              const signal = cancellationSignal();
+              if (!signal) return new Promise(() => undefined);
+              await once(signal, 'abort');
+              note('aborted');
+              await delay(100);
+              note('cleaned');
+              throw signal.reason;
+            },
+            async () => 41,
+            { ...budgets, checkDriver: () => delay(300) },
+          ),
+          openTimeout,
+        )
+        .finally(() => (ended = true));
+      while (!ended && Date.now() < 2000) await advance(10);
+      assert.deepEqual(calls, [
+        ['open', 300],
+        ['aborted', abortsAtMs],
+        ['cleaned', abortsAtMs + 100],
+        ['close', abortsAtMs + 100],
+      ]);
+      await starting;
     },
   );
 }

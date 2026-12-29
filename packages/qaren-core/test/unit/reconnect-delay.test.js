@@ -5,6 +5,7 @@ import {
   interruptibleSleep,
   reconnect,
 } from '../../dist/cdp/reconnection.js';
+import { ownClock } from '../helpers/own-clock.ts';
 
 // Minimal mock ReconnectContext — interruptibleSleep only touches isDisposed / isSoftReconnectRequested
 function makeMockCtx(overrides = {}) {
@@ -134,55 +135,38 @@ test('computeReconnectDelay: jitter=0 disables randomness even with default rng'
 // 500ms (default slice) so preemption latency stays bounded regardless of the
 // underlying delay.
 
-test('interruptibleSleep: completes full delay when no interruption requested', async () => {
+// Runs one sleep and says how and when it ended. `raise` holds what happens at which millisecond.
+// The clock stops one slice past the delay: a sleep still pending then has no end time.
+async function slept(t, ctx, delayMs, sliceMs, raise = {}) {
+  const advance = ownClock(t);
+  let ended;
+  void interruptibleSleep(delayMs, ctx, sliceMs).then((completed) => {
+    ended = { completed, atMs: Date.now() };
+  });
+  await advance(0);
+  while (!ended && Date.now() < delayMs + (sliceMs ?? 500)) {
+    raise[Date.now()]?.();
+    await advance(10);
+  }
+  return ended;
+}
+
+test('interruptibleSleep: completes full delay when no interruption requested', async (t) => {
   const { ctx } = makeMockCtx();
-  const start = Date.now();
-  const completed = await interruptibleSleep(300, ctx, 100);
-  const elapsed = Date.now() - start;
-  assert.equal(completed, true, 'returns true when full delay elapsed');
-  assert.ok(elapsed >= 290 && elapsed < 500, `elapsed should be ~300ms, got ${elapsed}`);
+  assert.deepEqual(await slept(t, ctx, 300, 100), { completed: true, atMs: 300 });
 });
 
-test('interruptibleSleep: exits within one slice when softReconnect requested mid-sleep', async () => {
-  const { state, ctx } = makeMockCtx();
-  const sliceMs = 100;
-  // Flip the flag after 150ms — between slice 1 and slice 2 of a 1000ms sleep
-  setTimeout(() => {
-    state.softReconnectRequested = true;
-  }, 150);
+for (const flag of ['softReconnectRequested', 'disposed']) {
+  test(`interruptibleSleep: exits at the next slice when ${flag} is set mid-sleep`, async (t) => {
+    const { state, ctx } = makeMockCtx();
+    const raise = { 150: () => (state[flag] = true) };
+    assert.deepEqual(await slept(t, ctx, 1000, 100, raise), { completed: false, atMs: 200 });
+  });
+}
 
-  const start = Date.now();
-  const completed = await interruptibleSleep(1000, ctx, sliceMs);
-  const elapsed = Date.now() - start;
-
-  assert.equal(completed, false, 'returns false when interrupted');
-  // Flag flipped at ~150ms; next slice boundary checked by ~200ms worst case
-  assert.ok(elapsed < 350, `should exit within ~250ms of flag flip, got ${elapsed}`);
-  assert.ok(elapsed < 1000, `must NOT wait out the full 1000ms delay, got ${elapsed}`);
-});
-
-test('interruptibleSleep: exits within one slice when disposed mid-sleep', async () => {
-  const { state, ctx } = makeMockCtx();
-  const sliceMs = 100;
-  setTimeout(() => {
-    state.disposed = true;
-  }, 150);
-
-  const start = Date.now();
-  const completed = await interruptibleSleep(1000, ctx, sliceMs);
-  const elapsed = Date.now() - start;
-
-  assert.equal(completed, false, 'returns false when disposed');
-  assert.ok(elapsed < 350, `should exit within ~250ms of dispose, got ${elapsed}`);
-});
-
-test('interruptibleSleep: returns false immediately when flag already set before call', async () => {
+test('interruptibleSleep: returns false immediately when flag already set before call', async (t) => {
   const { ctx } = makeMockCtx({ softReconnectRequested: true });
-  const start = Date.now();
-  const completed = await interruptibleSleep(1000, ctx, 100);
-  const elapsed = Date.now() - start;
-  assert.equal(completed, false);
-  assert.ok(elapsed < 50, `should return almost instantly, got ${elapsed}ms`);
+  assert.deepEqual(await slept(t, ctx, 1000, 100), { completed: false, atMs: 0 });
 });
 
 test('interruptibleSleep: zero or negative delay returns true immediately', async () => {
@@ -191,25 +175,14 @@ test('interruptibleSleep: zero or negative delay returns true immediately', asyn
   assert.equal(await interruptibleSleep(-100, ctx), true);
 });
 
-test('interruptibleSleep: honors D653 worst case — 30s sleep preempted within 500ms slice', async () => {
-  // Simulates M2's worst-case scenario: reconnect at attempt 7+, 30s backoff
-  // sleep, softReconnect arrives 2s in. With default 500ms slices, preemption
-  // latency <= 500ms. We shrink the numbers to keep the test fast but preserve
-  // the proportion (30s:500ms = 60:1).
+test('interruptibleSleep: honors D653 worst case — 30s sleep preempted within 500ms slice', async (t) => {
+  // The 30 s back-off of attempt 7+, with the slice reconnect() leaves at its default.
   const { state, ctx } = makeMockCtx();
-  setTimeout(() => {
-    state.softReconnectRequested = true;
-  }, 40);
-
-  const start = Date.now();
-  const completed = await interruptibleSleep(3000, ctx, 50); // 60:1 ratio like prod
-  const elapsed = Date.now() - start;
-
-  assert.equal(completed, false, 'preempted');
-  assert.ok(
-    elapsed < 150,
-    `prod-equivalent preemption should be <500ms/prod scaled ~100ms test, got ${elapsed}`,
-  );
+  const raise = { 2100: () => (state.softReconnectRequested = true) };
+  assert.deepEqual(await slept(t, ctx, 30_000, undefined, raise), {
+    completed: false,
+    atMs: 2500,
+  });
 });
 
 test('computeReconnectDelay: cumulative delay over 30 attempts vs old linear (reduction proof)', () => {
