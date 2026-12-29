@@ -1,6 +1,6 @@
 mod common;
 
-use common::{live, live_in, none_live, within_3s};
+use common::{live, live_in, none_live, session_of, within_3s};
 use qaren::adapters::android::build_spec;
 use qaren::adapters::metro::{start_spec, Listen};
 use qaren::adapters::pnpm::{
@@ -675,8 +675,7 @@ fn a_command_that_only_mentions_pnpm_gets_no_private_terminal() {
     let mut child = real_runner()
         .spawn_piped(&spec, &app.0.join("log"))
         .unwrap();
-    // SAFETY: getsid only reads.
-    let (session, own) = unsafe { (libc::getsid(child.pid), libc::getsid(0)) };
+    let [session, own] = [child.pid, 0].map(|pid| session_of(pid).unwrap());
     drop(child.stdin);
     assert!(within_3s(|| child.handle.try_wait().unwrap().is_some()));
     assert_eq!(session, own);
@@ -996,23 +995,19 @@ fn the_look_for_live_processes_finds_one_that_its_own_thread_replaces() {
     let mut ended = Command::new("/bin/echo").spawn().unwrap();
     ended.wait().unwrap();
     let mut sleep = Command::new("/bin/sleep");
-    // SAFETY: setsid is safe between fork and exec.
-    unsafe {
-        sleep.arg("30").pre_exec(|| match libc::setsid() {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        })
-    };
-    let mut sleep = sleep.spawn().unwrap();
+    let mut sleep = sleep.arg("30").process_group(0).spawn().unwrap();
     let (gone, pid) = (ended.id() as i32, sleep.id() as i32);
+    let session = session_of(0).unwrap();
     // As ps on Linux prints such rows, each for the process it is about.
     let skipped = live_in(&format!(" {gone} 4294967295 X+\n"), gone);
-    let found = ["4294967295 X+".to_string(), format!("{pid} Zl+")]
-        .map(|row| live_in(&format!(" {gone} 4294967295 X+\n {pid} {row}\n"), pid));
+    let rows = ["4294967295 X+".to_string(), format!("{pid} Zl+")]
+        .map(|row| format!(" {gone} 4294967295 X+\n {pid} {row}\n"));
+    // It leads its group and is only a member of its session, so each look finds it in another way.
+    let found = [pid, session].map(|leader| rows.clone().map(|rows| live_in(&rows, leader)));
     sleep.kill().unwrap();
     sleep.wait().unwrap();
     assert!(skipped.is_empty(), "{skipped:?}");
-    assert_eq!(found, [[pid], [pid]]);
+    assert_eq!(found, [[[pid], [pid]], [[pid], [pid]]]);
 }
 
 // The same for a command that QaReN logs and stops itself, such as a Metro on pnpm 12.6.0 whose worker has its own group.

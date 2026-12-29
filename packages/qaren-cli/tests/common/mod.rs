@@ -367,24 +367,27 @@ pub fn live_in(listed: &str, leader: i32) -> Vec<i32> {
             // Group -1, as ps prints it: Linux shows it for a process that it removes, but for a moment also for a
             // living one that another of its threads replaces.
             let group = match row[1] {
-                "4294967295" => group_of(pid)?,
+                // SAFETY: getpgid only reads.
+                "4294967295" => looked_up(pid, unsafe { libc::getpgid(pid) })?,
                 // With `l` there are more threads, and only the first has ended.
                 _ if row[2].starts_with('Z') && !row[2].contains('l') => return None,
                 group => group.parse().unwrap(),
             };
-            // SAFETY: getsid only reads.
-            let member = group == leader || unsafe { libc::getsid(pid) } == leader;
-            member.then_some(pid)
+            (group == leader || session_of(pid) == Some(leader)).then_some(pid)
         })
         .collect()
 }
 
-// None for a process that is gone. A refusal says nothing about the process, so it fails the test.
-fn group_of(pid: i32) -> Option<i32> {
-    // SAFETY: getpgid only reads.
-    let group = unsafe { libc::getpgid(pid) };
-    if group >= 0 {
-        return Some(group);
+pub fn session_of(pid: i32) -> Option<i32> {
+    // SAFETY: getsid only reads.
+    looked_up(pid, unsafe { libc::getsid(pid) })
+}
+
+// What getpgid or getsid just answered about `pid`; None for a process that is gone. A refusal says nothing about the
+// process, so it fails the test.
+fn looked_up(pid: i32, answer: i32) -> Option<i32> {
+    if answer >= 0 {
+        return Some(answer);
     }
     let why = std::io::Error::last_os_error();
     assert_eq!(why.raw_os_error(), Some(libc::ESRCH), "{pid}: {why}");
