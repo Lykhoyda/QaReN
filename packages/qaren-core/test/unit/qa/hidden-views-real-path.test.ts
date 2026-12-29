@@ -2120,6 +2120,14 @@ test('on iOS words behind an open native sheet never pass as gone beside a view 
       wrap({ animatedProps: {} }, text('0')),
     ),
     behindSheet('as a spoken number on a view that is not accessible', '40', 'RCTView', progress()),
+    // Device QA saw this pass on iOS 27.2: the page under a form sheet is hidden from accessibility.
+    overSheet(
+      'split over two texts of a hidden page under a form sheet',
+      'invoice Sheet',
+      'react',
+      () => [hidden(sheetPage(text(HARBOR), text('Sheet'))), formSheet()],
+      listedSheet(0.9602),
+    ),
     behindSheet(
       'as two halves on two touchables',
       HARBOR,

@@ -5071,8 +5071,8 @@ view. The app also answers for every other view in sight, except a nested text a
 cannot read as plain: it compares that view's text, label, title, placeholder or spoken value
 with the quoted words. A view it says does not hold them settles, also inside another element,
 and behind an open sheet or `Modal`. The app answers too for a text that only an animated view
-around it keeps from being plain, such as one in an animated scroll view: that animation moves
-the text and cannot change its words. QaReN gets no content of such a text, so the app joins
+around it keeps from being plain, such as one in an animated scroll view, also on a page hidden
+from accessibility under a form sheet: that animation moves the text and cannot change its words. QaReN gets no content of such a text, so the app joins
 these texts with the plain ones, and when they can show the words together it does not tell QaReN
 of any of these texts that it lacks the words. So the check can pass while a part-height native
 sheet is open and the words are nowhere.

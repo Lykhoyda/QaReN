@@ -835,19 +835,18 @@ export const INJECTED_HELPERS = `
       var apart;
       try {
         if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;
-        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
-          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;
-          // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.
-          if (flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {
-            plain = false;
-            own = 1;
-            totalChars = 0;
-            try { apart = blockText(record); } catch (_) {}
-            own = 0;
-            if (apart && apart.kind === 'block') plainView = !control; else apart = null;
-          }
-          if (!apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
+        var inSight = !(host.hidden || record.flat || flat && asked.kinds.test(said));
+        if (inSight && /^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;
+        // An animated view around a text, such as an animated scroll view, moves it and cannot change its words.
+        if ((inSight || host.hidden) && flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {
+          plain = false;
+          own = 1;
+          totalChars = 0;
+          try { apart = blockText(record); } catch (_) {}
+          own = 0;
+          if (apart && apart.kind === 'block') plainView = inSight && !control; else apart = null;
         }
+        if (inSight && !apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
         do {
           paths.forEach(function(path) {
             var v = path.reduce(ownData, fiber.memoizedProps);

@@ -432,19 +432,18 @@ export const DECLARED_EDITS: EditList = {
         '      var apart;\n' +
         '      try {\n' +
         '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
-        '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
-        '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;\n' +
-        '          // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.\n' +
-        '          if (flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
-        '            plain = false;\n' +
-        '            own = 1;\n' +
-        '            totalChars = 0;\n' +
-        '            try { apart = blockText(record); } catch (_) {}\n' +
-        '            own = 0;\n' +
-        "            if (apart && apart.kind === 'block') plainView = !control; else apart = null;\n" +
-        '          }\n' +
-        '          if (!apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
+        '        var inSight = !(host.hidden || record.flat || flat && asked.kinds.test(said));\n' +
+        '        if (inSight && /^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;\n' +
+        '        // An animated view around a text, such as an animated scroll view, moves it and cannot change its words.\n' +
+        '        if ((inSight || host.hidden) && flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
+        '          plain = false;\n' +
+        '          own = 1;\n' +
+        '          totalChars = 0;\n' +
+        '          try { apart = blockText(record); } catch (_) {}\n' +
+        '          own = 0;\n' +
+        "          if (apart && apart.kind === 'block') plainView = inSight && !control; else apart = null;\n" +
         '        }\n' +
+        '        if (inSight && !apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +
         '            var v = path.reduce(ownData, fiber.memoizedProps);\n' +
