@@ -79,9 +79,17 @@ fn release_json(tag: &str) -> String {
     .to_string()
 }
 
+// `git commit`, `git push` (`git-receive-pack`) and `git pull` start `git maintenance run --auto`
+// in the background, which repacks once `.git/objects/17` crosses the version's loose-object limit
+// (2 in Git 2.54.0 to 2.55.1, where `maintenance.geometric-repack.auto` defaulted to 100; 28 in
+// Git 2.53 and older or 2.56 and newer, where the default is 6700); background `repack -d` deletes
+// loose objects while local `git clone` copies `.git/objects` without a lock or while the test
+// drops its temporary directory.
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args([
+            "-c",
+            "maintenance.auto=false",
             "-c",
             "user.name=t",
             "-c",
@@ -106,18 +114,33 @@ fn git(dir: &Path, args: &[&str]) -> String {
 // A checkout whose stand-in installer installs a complete runtime recording `sha`, says what
 // ensure-qaren.sh says on stderr and fills QAREN_INSTALL_REPORT the way its write_report does.
 fn checkout(f: &Fixture, version: &str, sha: &str) -> PathBuf {
+    checkout_with(f, version, sha, |_| {})
+}
+
+fn checkout_with(
+    f: &Fixture,
+    version: &str,
+    sha: &str,
+    prepare_seed: impl FnOnce(&Path),
+) -> PathBuf {
     let upstream = f.root.join("upstream.git");
     let seed = f.root.join("seed");
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q"]);
     write_checkout_files(&seed, f, version, sha);
+    prepare_seed(&seed);
     git(&seed, &["add", "-A"]);
     git(&seed, &["commit", "-qm", "seed"]);
+    // `git push` clears `GIT_CONFIG_PARAMETERS` before running `git-receive-pack` in a local bare
+    // remote, and `qaren update` runs `git pull` without the test helper's `-c` flags, so each
+    // cloned repository records `maintenance.auto=false` in its own config at clone time.
     git(
         &f.root,
         &[
             "clone",
             "-q",
+            "-c",
+            "maintenance.auto=false",
             "--bare",
             seed.to_str().unwrap(),
             upstream.to_str().unwrap(),
@@ -129,6 +152,8 @@ fn checkout(f: &Fixture, version: &str, sha: &str) -> PathBuf {
         &[
             "clone",
             "-q",
+            "-c",
+            "maintenance.auto=false",
             upstream.to_str().unwrap(),
             work.to_str().unwrap(),
         ],
@@ -1464,4 +1489,49 @@ fn a_home_whose_parent_is_missing_is_refused_without_creating_it() {
     );
     assert!(!f.root.join("missing").exists());
     assert!(!f.installer_ran());
+}
+
+fn arm_synchronous_auto_repack(repo: &Path) {
+    // `auto=-1` tells `git maintenance run --auto` to repack loose objects on every run without
+    // depending on SHA-1 object prefixes or version-specific thresholds, and `gc.autoDetach=false`
+    // makes any unblocked maintenance run finish before `git` returns so no sleep is needed.
+    git(repo, &["config", "maintenance.loose-objects.enabled", "true"]);
+    git(repo, &["config", "maintenance.loose-objects.auto", "-1"]);
+    git(repo, &["config", "gc.autoDetach", "false"]);
+}
+
+fn pack_files(git_dir: &Path) -> usize {
+    std::fs::read_dir(git_dir.join("objects/pack"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".pack"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn fixture_repositories_never_repack_loose_objects_across_seed_push_and_pull() {
+    let f = Fixture::new("no-auto-repack");
+    let work = checkout_with(&f, "2.5.1", OLD, arm_synchronous_auto_repack);
+    let seed_git = f.root.join("seed/.git");
+    let upstream = f.root.join("upstream.git");
+    assert_eq!(
+        pack_files(&seed_git),
+        0,
+        "seed wrote a packfile during commit"
+    );
+
+    for repo in [&upstream, &work] {
+        arm_synchronous_auto_repack(repo);
+    }
+    install_runtime(&f, &dev_version("2.5.1", &head(&work)), OLD);
+    push_upstream_commit(&f, "2.6.0", NEW, "feat: keep loose objects");
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert_eq!(report.outcome, UpdateOutcome::Updated, "{progress}");
+
+    for (name, git_dir) in [("upstream.git", upstream), ("checkout/.git", work.join(".git"))] {
+        assert_eq!(pack_files(&git_dir), 0, "{name} wrote a packfile");
+    }
 }

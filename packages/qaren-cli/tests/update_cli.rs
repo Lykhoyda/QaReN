@@ -10,9 +10,17 @@ use std::process::{Command, Output};
 const TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
 const SHA: &str = "7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e";
 
+// `git commit`, `git push` (`git-receive-pack`) and `git pull` start `git maintenance run --auto`
+// in the background, which repacks once `.git/objects/17` crosses the version's loose-object limit
+// (2 in Git 2.54.0 to 2.55.1, where `maintenance.geometric-repack.auto` defaulted to 100; 28 in
+// Git 2.53 and older or 2.56 and newer, where the default is 6700); background `repack -d` deletes
+// loose objects while local `git clone` copies `.git/objects` without a lock or while the test
+// drops its temporary directory.
 fn git(dir: &Path, args: &[&str]) {
     let done = Command::new("git")
         .args([
+            "-c",
+            "maintenance.auto=false",
             "-c",
             "user.name=t",
             "-c",
@@ -34,13 +42,17 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 struct Checkout {
-    _root: common::TempRepo,
+    root: common::TempRepo,
     work: PathBuf,
     home: PathBuf,
     user: PathBuf,
 }
 
 fn checkout() -> Checkout {
+    checkout_with(|_| {})
+}
+
+fn checkout_with(prepare_seed: impl FnOnce(&Path)) -> Checkout {
     let root = common::temp_dir("qaren-update-cli");
     let seed = root.join("seed");
     let home = root.join("qaren-home");
@@ -74,14 +86,20 @@ echo "$rd/bin/qaren"
     )
     .unwrap();
     git(&seed, &["init", "-q"]);
+    prepare_seed(&seed);
     git(&seed, &["add", "-A"]);
     git(&seed, &["commit", "-qm", "seed"]);
     let upstream = root.join("upstream.git");
+    // `git push` clears `GIT_CONFIG_PARAMETERS` before running `git-receive-pack` in a local bare
+    // remote, and `qaren update` runs `git pull` without the test helper's `-c` flags, so each
+    // cloned repository records `maintenance.auto=false` in its own config at clone time.
     git(
         &root,
         &[
             "clone",
             "-q",
+            "-c",
+            "maintenance.auto=false",
             "--bare",
             seed.to_str().unwrap(),
             upstream.to_str().unwrap(),
@@ -93,12 +111,14 @@ echo "$rd/bin/qaren"
         &[
             "clone",
             "-q",
+            "-c",
+            "maintenance.auto=false",
             upstream.to_str().unwrap(),
             work.to_str().unwrap(),
         ],
     );
     Checkout {
-        _root: root,
+        root,
         work,
         home,
         user,
@@ -394,4 +414,69 @@ fn a_second_sigint_does_not_cut_the_installers_rollback_short() {
         runtime.join("current").is_dir(),
         "qaren update exited before the previous runtime was put back"
     );
+}
+
+fn arm_synchronous_auto_repack(repo: &Path) {
+    // `auto=-1` tells `git maintenance run --auto` to repack loose objects on every run without
+    // depending on SHA-1 object prefixes or version-specific thresholds, and `gc.autoDetach=false`
+    // makes any unblocked maintenance run finish before `git` returns so no sleep is needed.
+    git(repo, &["config", "maintenance.loose-objects.enabled", "true"]);
+    git(repo, &["config", "maintenance.loose-objects.auto", "-1"]);
+    git(repo, &["config", "gc.autoDetach", "false"]);
+}
+
+fn pack_files(git_dir: &Path) -> usize {
+    std::fs::read_dir(git_dir.join("objects/pack"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".pack"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn fixture_repositories_never_repack_loose_objects_across_seed_push_and_pull() {
+    let c = checkout_with(arm_synchronous_auto_repack);
+    let seed_git = c.root.join("seed/.git");
+    let upstream = c.root.join("upstream.git");
+    assert_eq!(
+        pack_files(&seed_git),
+        0,
+        "seed wrote a packfile during commit"
+    );
+
+    for repo in [&upstream, &c.work] {
+        arm_synchronous_auto_repack(repo);
+    }
+    let other = c.root.join("other");
+    git(
+        &c.root,
+        &[
+            "clone",
+            "-q",
+            upstream.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(other.join("change.txt"), "feat: keep loose objects\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "feat: keep loose objects"]);
+    git(&other, &["push", "-q", "origin", "HEAD"]);
+
+    let done = update(&c, &[]);
+    assert_eq!(done.status.code(), Some(0), "{}", text(&done.stderr));
+    assert!(
+        text(&done.stdout).starts_with("updated qaren 2.6.0-dev."),
+        "{}",
+        text(&done.stdout)
+    );
+
+    for (name, git_dir) in [
+        ("upstream.git", upstream),
+        ("checkout/.git", c.work.join(".git")),
+    ] {
+        assert_eq!(pack_files(&git_dir), 0, "{name} wrote a packfile");
+    }
 }
