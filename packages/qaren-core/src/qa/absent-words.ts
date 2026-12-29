@@ -1,5 +1,6 @@
 // What `✓ "X" is not on screen` asks the injected program to compare in the app. The program holds only the generic
 // comparison, because its size is bounded; which props speak, and which leave a view unread, is decided here.
+import { MODAL_HOST_TYPES } from './host-association.js';
 import { INPUT_HOST_TYPES } from './input-host-types.js';
 
 // Characters nobody sees: direction marks, zero-width spaces and joiners, soft hyphens, style selectors. Apps put them
@@ -21,7 +22,7 @@ export function readFor(words: string): (text: string) => string {
 // The program describes a view as lines: its host type, each `own` prop, each `wrap` prop of every fiber between it
 // and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled. A text run
 // outside any text adds no words: it may be what a person typed into the field around it.
-// For a shown text those folded words are all words of the outermost control around it.
+// For a shown text on a control those folded words are all words of the outermost control around it.
 // A prop is its JSON, `[length]` for an object or array, or undefined. JSON escapes line breaks, so a line is one prop.
 const OWN = [
   'accessibilityLabel',
@@ -153,6 +154,8 @@ export function absentWordsRequest(quoted: string, platform?: string): string {
     // Matched against text kind and host type. A nested text's words are its owner's.
     shown: String(platform === 'ios' ? /^(?!.*VirtualText|u.*TT)/ : /(?!)/),
     join: String(platform === 'ios'),
+    // The kinds of window the evidence reads in front of a view.
+    windows: `/^(${[...MODAL_HOST_TYPES, 'RNSFullWindowOverlay', 'TrueSheetView'].join('|')})$/`,
     match: `RegExp(${scriptLiteral(`^${any(match)}`)})`,
     unread: `RegExp(${scriptLiteral(`^${any(unread)}`)})`,
   };

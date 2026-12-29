@@ -1663,6 +1663,8 @@ const deepHidden = () => {
   return hidden(view);
 };
 
+const capitalsBar = () => tabBar(text('Home', { style: { textTransform: 'uppercase' } }));
+
 test('on iOS a check above a bottom tab bar settles for words that are nowhere', () =>
   assertVerdicts([
     onTabs('a notification over its list', 'Payment declined', 'PASS'),
@@ -1691,12 +1693,28 @@ test('on iOS a check above a bottom tab bar settles for words that are nowhere',
     ),
     // The app joins the texts it alone can read and cannot tell two tabs from two parts of one label.
     onTabs('the names of two tabs, one after the other', 'Tasks Profile', 'RCTText'),
-    // The app vouches for no control text it could not read by itself, such as a name drawn in capitals.
+    onTabs('a name in capitals, words nowhere', 'Report saved', 'PASS', capitalsBar()),
     onTabs(
-      'a name in capitals, words nowhere',
+      'a name in capitals beside a closed sheet',
+      'Report saved',
+      'PASS',
+      capitalsBar(),
+      host('TrueSheetView', {}),
+    ),
+    // The control's answer is not the text's own, so it lifts no doubt a window or a second element raises.
+    onTabs(
+      'a name in capitals behind an open sheet',
       'Report saved',
       'RCTText',
-      tabBar(text('Home', { style: { textTransform: 'uppercase' } })),
+      capitalsBar(),
+      trueSheet(),
+    ),
+    onTabs('a name in capitals behind a Modal', 'Report saved', 'RCTText', capitalsBar(), modal()),
+    onTabs(
+      'a name in capitals in two elements',
+      'Report saved',
+      'RCTText',
+      accessible(capitalsBar()),
     ),
   ]));
 
@@ -2137,6 +2155,22 @@ test('on iOS an animated page settles no text that animates itself or shows the 
       'a text with a part that animates itself',
       host('RCTText', {}, [wrap(own(), host('RCTVirtualText', {}, [fiber(6, null, '0')]))]),
     ),
+    nowhere(
+      'a text with a part that plain animatedProps may draw over',
+      host('RCTText', {}, [
+        wrap({ animatedProps: {} }, host('RCTVirtualText', {}, [fiber(6, null, '0')])),
+      ]),
+    ),
+    // Each is short enough alone; together they pass the characters one read may hold for styled text.
+    overSheet(
+      'a fifth long text on a page no animation reaches',
+      'Copper refund',
+      'RCTText',
+      () => [
+        stillSheetPage(...Array.from({ length: 5 }, () => text('x'.repeat(4000)))),
+        trueSheet(),
+      ],
+    ),
     behindSheet('split over two texts', HARBOR, 'RCTText', text('Harbor'), text('invoice')),
   ]);
 });
@@ -2209,12 +2243,19 @@ test('screens outside the native sheet repair keep their answers', () => {
       listedSheet(0.96, 0.7),
     ),
     // Only a sheet is drawn smaller: a page with no open sheet must be listed at its own size.
-    overSheet(
-      'a page listed 4 percent smaller with no open sheet',
-      'Copper refund',
-      'page',
-      () => [sheetPage(sheetTitle())],
-      listedSheet(0.96),
+    ...(
+      [
+        [1, 'PASS'],
+        [0.96, 'page'],
+      ] as const
+    ).map(([scale, expected]) =>
+      overSheet(
+        `a page listed at ${scale} of its size with no open sheet`,
+        'Copper refund',
+        expected,
+        () => [stillSheetPage(sheetTitle())],
+        listedSheet(scale),
+      ),
     ),
     uncovered('a form sheet over a page that is not hidden', 'RNSModalScreen'),
     sheetOnPage(

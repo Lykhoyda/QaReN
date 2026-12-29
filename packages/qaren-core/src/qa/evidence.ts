@@ -539,10 +539,13 @@ const doubtedBesideFlat = (
     !['absent', 'false'].includes(nodes[at].accessibility?.accessible ?? 'absent');
   // React Native marks every text accessible, and an element speaks for the texts in it.
   const speaks = (at: number): boolean => (text ? isLabelled(nodes[at]) : element(at));
-  // On iOS the app answers 'clear' for a shown text React does not hold as plain only after reading its own content.
+  // On iOS, behind a window, the app answers 'clear' for a shown text React does not hold as plain only after reading
+  // that text's own content.
   const read = ios && text && !sizeless(node) && hosts[index].words === 'clear';
   const blind = !read && unreadable(node, true);
   const path = hostPath(typography, index) ?? [];
+  // An answer on a control may be its control's, not the text's own: it lifts only the doubt of a window in front.
+  const held = blind || (path.some((at) => hosts[at].capabilities.press) && unreadable(node, true));
   const outside = (at: number): boolean =>
     hosts[at].hidden !== true && !hostPath(typography, at)?.includes(index);
   if (
@@ -553,14 +556,14 @@ const doubtedBesideFlat = (
   const modal = path.findIndex((at) => MODAL_HOST_TYPES.has(nodes[at].hostType ?? ''));
   const around = path.slice(1, modal < 0 ? undefined : modal);
   const flat = around.filter((at) => sizeless(nodes[at]));
-  if (flat.length > 0 && (speaks(index) || blind)) return true;
+  if (flat.length > 0 && (speaks(index) || held)) return true;
   if (text && !sizeless(node) && flat.some((at) => hosts[at].clips !== true)) return true;
   // An unreadable text's words may be split over it and another one. Only a text in one element at most, with no window
   // in front of it, is on the phone's list.
   if (
     text &&
-    blind &&
-    (around.filter(element).length > 1 || outsideModal(typography, hosts, path, false, true))
+    ((held && around.filter(element).length > 1) ||
+      (blind && outsideModal(typography, hosts, path, false, true)))
   )
     return true;
   if (clear) return false;

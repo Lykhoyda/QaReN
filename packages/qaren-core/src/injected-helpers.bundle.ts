@@ -768,7 +768,7 @@ export const INJECTED_HELPERS = `
 
     // With \`own\` set, only an animation of the text itself counts: on it, or on a wrapper up to the view around it.
     function moves(record) {
-      for (var f = record.fiber; own && f && (f === record.fiber || !isHostFiber(f) || f.type === 'RCTText'); f = f.return) if (animatedTypographyOwner(f)) return true;
+      for (var f = record.fiber; own && f && (f === record.fiber || !isHostFiber(f) || f.type === 'RCTText'); f = f.return) if (animatedTypographyOwner(f) || ownData(f.memoizedProps, 'animatedProps') != null) return true;
       return !own && record.animated;
     }
 
@@ -823,8 +823,15 @@ export const INJECTED_HELPERS = `
       var words = bare(asked.words), ends = [];
       var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); });
       for (var at = 1; at < words.length; at++)
-        if (parts.some(function(p) { return p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);
+        // Out of time, the split is not ruled out.
+        if (Date.now() >= deadline) return true;
+        else if (parts.some(function(p) { return p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);
       return parts.some(function(p) { return ends.some(function(at) { return p.indexOf(words.slice(at)) === 0; }); });
+    }
+
+    // A window in front, as the evidence reads one: a closed sheet holds no view.
+    function framing(r, at) {
+      return asked.windows.test(r.hostType) && (r.hostType !== 'TrueSheetView' || hostRecords.some(function(c) { return c.node.parentHostIndex === at; }));
     }
 
     // Only a code leaves.
@@ -837,13 +844,13 @@ export const INJECTED_HELPERS = `
         if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
           if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;
           // An animated view around a shown text, such as an animated scroll view, moves it and cannot change its words.
-          if (flat && asked.join && /^u.*TT/.test(record.node.text.kind + said)) {
+          if (flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {
             plain = false;
             own = 1;
             totalChars = 0;
-            apart = blockText(record);
+            try { apart = blockText(record); } catch (_) {}
             own = 0;
-            if (apart.kind === 'block') plainView = !control; else apart = null;
+            if (apart && apart.kind === 'block') plainView = !control; else apart = null;
           }
           if (!apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
         }
@@ -860,9 +867,9 @@ export const INJECTED_HELPERS = `
           : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');
         host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
-        // For a shown text React does not hold as plain, 'clear' says the app read that text's own content.
+        // Behind a window, 'clear' on a shown text React does not hold as plain says the app read that text's own content.
         if (apart) read.push({ content: apart.content, host: host });
-        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear') delete host.words;
+        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear' && (!control || hostRecords.some(framing))) delete host.words;
       } catch (_) {}
       // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.
       if (plainView && host.words === 'unread') delete host.words;

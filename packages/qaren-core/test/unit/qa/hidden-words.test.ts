@@ -59,6 +59,15 @@ async function beginOn(
   absent: string | undefined,
   ...roots: Fiber[]
 ) {
+  return capture('', platform, absent, roots);
+}
+// `before` runs in the app's own context, ahead of the read.
+async function capture(
+  before: string,
+  platform: string | undefined,
+  absent: string | undefined,
+  roots: Fiber[],
+) {
   const current = roots.map((root) => ({ current: root }));
   const sandbox = createSandbox();
   Object.assign(sandbox, {
@@ -69,6 +78,7 @@ async function beginOn(
   });
   const args = absent === undefined ? 'true' : `true, ${absentWordsRequest(absent, platform)}`;
   const { default: vm } = await import('node:vm');
+  vm.runInContext(before, sandbox);
   const started = vm.runInContext(`__QAREN.beginQaCapture(${args})`, sandbox);
   await new Promise((r) => setTimeout(r, 5));
   const reply =
@@ -129,6 +139,69 @@ test('the app answers for shown views only on iOS beside a view without a size, 
   assert.deepEqual(await sent('ios'), none);
   assert.deepEqual(await sent('ios', flat('RCTText')), none);
   assert.deepEqual(await sent('android', flat('RCTRefreshControl')), none);
+});
+
+const flatView = () => {
+  const node = host('RCTView', { testID: 'flat' });
+  node.stateNode = { measureInWindow: (cb: (...r: number[]) => void) => cb(10, 20, 374, 0) };
+  return node;
+};
+
+// Intent: the captain allowed two codes or no answer for a text the app joins inside itself, never its words.
+test('a text on an animated page answers only a code or nothing, joined or unreadable alike', async () => {
+  const unreadableStyle = () =>
+    host('RCTText', {
+      children: 'Walnut deal',
+      get fontSizeMultiplier(): number {
+        throw new Error('unreadable');
+      },
+    });
+  const pages: Array<[string, Fiber[], unknown[]]> = [
+    ['read alone', [text('Pewter total'), text('Report saved')], ['clear', 'match']],
+    ['split over two texts', [text('Report'), text('saved')], [undefined, undefined]],
+    ['a style that throws', [unreadableStyle()], [undefined]],
+  ];
+  for (const [name, under, expected] of pages)
+    for (const platform of ['ios', 'android']) {
+      for (const beside of [[flatView()], []]) {
+        const { tree, wire } = await beginOn(
+          platform,
+          'Report saved',
+          host('RCTView', {}, [...beside, wrap({ entering: {} }, host('RCTView', {}, under))]),
+        );
+        // Past the outer view, the flat one and the animated view that holds the texts.
+        const answers = tree.hostEvidence.hosts.slice(2 + beside.length).map((h: Props) => h.words);
+        const asked = platform === 'ios' && beside.length > 0;
+        assert.deepEqual(answers, asked ? expected : under.map(() => undefined), name);
+        for (const words of ['Pewter', 'Walnut', 'Report saved', '"content":'])
+          assert.equal(wire.includes(words), false, `${name}: ${words}`);
+      }
+    }
+});
+
+// Intent: the app tries a text again only for an animation around it, not to get past the limit on one read.
+test('a fifth long text that no animation reaches gets no answer', async () => {
+  const long = Array.from({ length: 5 }, () => text('x'.repeat(4000)));
+  const { tree } = await beginOn('ios', 'Report saved', host('RCTView', {}, [flatView(), ...long]));
+  assert.equal(tree.hostEvidence.hosts.at(-1).words, undefined);
+});
+
+// Intent: comparing joined texts stays inside the time one read has, and a comparison cut short passes nothing.
+test('joined texts that the read has no time left to compare get no clear', async () => {
+  const spreadRunsLate = `const now = Date.now.bind(Date);
+    Date.now = () => now() + (new Error().stack.includes('at spread') ? 1e9 : 0);`;
+  const page = () =>
+    host('RCTView', {}, [
+      flatView(),
+      wrap({ entering: {} }, host('RCTView', {}, [text('Pewter')])),
+    ]);
+  for (const [before, expected] of [
+    ['', 'clear'],
+    [spreadRunsLate, undefined],
+  ] as const) {
+    const { tree } = await capture(before, 'ios', 'Report saved', [page()]);
+    assert.equal(tree.hostEvidence.hosts.at(-1).words, expected);
+  }
 });
 
 const codes = async (absent: string, ...under: Fiber[]) => {
