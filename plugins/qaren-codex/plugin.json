@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "qaren",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "A QA engineer for your coding agent. It runs React Native QA plans with the local qaren CLI on an iOS simulator, an Android emulator, or a USB Android phone, and reports PASS or FAIL with local evidence. Desktop only. Phrase steps, and step recovery when TYPESAFE_API_KEY is set, send screen evidence to https://api.typesafe.ai/v1/systemone.",
   "author": {
     "name": "Anton Lykhoyda",
