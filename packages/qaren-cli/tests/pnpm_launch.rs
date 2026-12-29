@@ -963,21 +963,26 @@ fn caller_whose_limit_is_used_up() {
         .spawn_group(&spec.env("PATH", &path_with(&root)), &root.join("log"))
         .unwrap();
     numbers(&root, "who");
-    let mut before = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
+    // Only the soft limit changes, and the hard one is read again each time: macOS lowers the hard limit on processes to
+    // the most one user may have as soon as it is set, and then only root can raise it.
+    let set_soft = |soft: libc::rlim_t| {
+        let mut now = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit of this process.
+        assert_eq!(unsafe { libc::getrlimit(limit, &mut now) }, 0);
+        let before = now.rlim_cur;
+        now.rlim_cur = soft.min(now.rlim_max);
+        // SAFETY: setrlimit reads one rlimit.
+        assert_eq!(unsafe { libc::setrlimit(limit, &now) }, 0);
+        before
     };
-    // SAFETY: getrlimit writes and setrlimit reads one rlimit of this process.
-    let set = |to: &libc::rlimit| assert_eq!(unsafe { libc::setrlimit(limit, to) }, 0);
-    assert_eq!(unsafe { libc::getrlimit(limit, &mut before) }, 0);
-    set(&libc::rlimit {
-        rlim_cur: 0,
-        ..before
-    });
+    let before = set_soft(0);
     let other = Command::new("/bin/ps").output();
     let ended = reaped(&mut runner, spawned.pid);
     let left = runner.left_running();
-    set(&before);
+    set_soft(before);
     assert!(other.is_err(), "the limit had no effect");
     assert!(ended);
     std::fs::write(root.join("left"), left.unwrap_or_default()).unwrap();
