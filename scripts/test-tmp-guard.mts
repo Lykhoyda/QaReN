@@ -116,24 +116,12 @@ async function main(): Promise<number> {
   // Catch forwarded signals before creating the folder or starting the command so an early signal
   // cannot end the guard first and leave the folder behind.
   let child: ChildProcess | undefined;
-  const listeners = FORWARDED.map((signal) => {
-    const forward = () => {
-      if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-        child.kill(signal);
-      }
-    };
-    process.on(signal, forward);
-    return [signal, forward] as const;
-  });
-  const detachSignals = () => {
-    for (const [signal, forward] of listeners) process.off(signal, forward);
-  };
+  for (const signal of FORWARDED) process.on(signal, () => child?.kill(signal));
 
   let root: string;
   try {
     root = mkdtempSync(join(tmpdir(), 'qaren-tmp-'));
   } catch (error) {
-    detachSignals();
     return refuse(
       printable(
         `TEST_TMP_SETUP: cannot create a temp folder in ${tmpdir()}: ${String(error)}; the command was not run; next: point TMPDIR at a folder this user can write to, then rerun`,
@@ -172,7 +160,6 @@ async function main(): Promise<number> {
   } finally {
     inspected = inspect(root);
     notRemoved = remove(root);
-    detachSignals();
   }
 
   const kept =
