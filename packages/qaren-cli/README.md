@@ -6542,10 +6542,12 @@ costs no picture.
   out, such as from under a panel along one side that holds the row's whole text, the
   step reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the
   cover is gone. The list may sit in another place by then, for example under a header
-  that loaded, as long as the step has sent no drag. After a drag, such a change ends the
-  step with `SCROLL_NAVIGATED`, because the drag may have opened another page. If the
+  that loaded, as long as the step has sent no drag. After a drag, such a change can end
+  the step with `SCROLL_NAVIGATED`, because the drag may have opened another page. If the
   cover stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways step with
-  `is covered`, and `a view over the list hides its words`.
+  `is covered`, and `a view over the list hides its words`. When the snapshot alone
+  already shows that the cover leaves no room, Scroll until refuses at once, as before,
+  without this wait and without naming the view.
 - The exception is a cover with a vertical list of its own whose content reaches that
   list's lower edge, such as a picker or sheet with many options. Android can name the
   page's list last there. A drag on the page's list that starts on the cover's list then
@@ -6564,9 +6566,10 @@ costs no picture.
 - A quoted Wait or check for a row under such a cover reads again until its own time is
   over, then fails with `is under a view that hides it`. A row whose own word shows is
   never hidden.
-- Both messages name the view by its testID or frame. A step fails on a cover only when
-  two pictures at least 0.5 seconds apart agree. The second can end up to 3 seconds
-  after the step's own time.
+- The messages `a view over the list hides its words` and `is under a view that hides it`
+  name the view by its testID or frame. A step fails with one of them only when two
+  pictures at least 0.5 seconds apart agree. The second can end up to 3 seconds after the
+  step's own time.
 - `"Row 4" is not on screen` still fails for a row under a cover, because the row is
   there. Taps, a plain Scroll and a described Wait or check do not use this rule.
 
