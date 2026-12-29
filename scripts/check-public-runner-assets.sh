@@ -3,7 +3,8 @@
 # already have its exact runner bytes public. Fetches the runner zips and qaren
 # tarballs named by the committed trust root from release v<plugin version> and
 # fails on a missing release or asset, a draft, or any SHA-256 / length
-# difference. Nothing here ever rebuilds, replaces or re-hashes a public byte.
+# difference. When tag v<version> has the install.sh generator, the public
+# install.sh must equal the one that tag's files make. Nothing here ever rebuilds, replaces or re-hashes a public byte.
 #
 # The Version Packages PR always checks its release tag against VERSION_PR_HEAD.
 # Other checkouts whose version and root manifest equal their base stay offline:
@@ -173,6 +174,33 @@ elif [ "$REPAIR" = true ]; then
   echo "re-attached the missing runner-manifest.json asset to release v$V from the trust root"
 else
   fail "release v$V carries no runner-manifest.json asset"
+fi
+
+# The tag's own files decide what install.sh must hold, so a later change to the
+# generator or the installer never fails an already published release.
+contents() {
+  gh api "repos/{owner}/{repo}/contents/$1?ref=v$V" -H "Accept: application/vnd.github.raw+json"
+}
+GENERATOR=scripts/build-release-installer.ts
+INSTALLER=packages/qaren-plugin/scripts/ensure-qaren.sh
+if contents "$GENERATOR" > "$TMP/build-release-installer.ts" 2> "$TMP/contents.err"; then
+  UNREAD="could not read the install.sh sources at tag v$V"
+  contents "$INSTALLER" > "$TMP/ensure-qaren.sh" || fail "$UNREAD"
+  contents runner-manifest.json > "$TMP/tag-manifest.json" || fail "$UNREAD"
+  # The tag's code runs here, so it gets no token.
+  env -u GH_TOKEN -u GITHUB_TOKEN node "$TMP/build-release-installer.ts" \
+    --manifest "$TMP/tag-manifest.json" --installer "$TMP/ensure-qaren.sh" --out "$TMP/expected-install.sh" \
+    || fail "could not make install.sh from the files at tag v$V"
+  jq -e 'any(.assets[]; .name == "install.sh")' "$TMP/release.json" >/dev/null \
+    || fail "release v$V carries no install.sh"
+  gh release download "v$V" --pattern install.sh --output "$TMP/published-install.sh" \
+    || fail "could not download install.sh from release v$V — a failed transfer is not divergence"
+  cmp -s "$TMP/published-install.sh" "$TMP/expected-install.sh" \
+    || fail "the install.sh asset on release v$V differs from the one its tag makes — never repaired automatically"
+  echo "public install.sh for v$V matches its tag"
+elif [ "$(jq -r '.status // empty' "$TMP/build-release-installer.ts" 2>/dev/null)" != "404" ]; then
+  cat "$TMP/contents.err" >&2
+  fail "could not determine whether tag v$V has the install.sh generator — refusing to guess"
 fi
 
 NAMES=$(for A in "${ASSETS[@]}"; do printf '%s, ' "${A%% *}"; done)

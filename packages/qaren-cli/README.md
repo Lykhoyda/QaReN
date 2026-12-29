@@ -501,8 +501,8 @@ only if it fast-forwards.
 Outside a checkout, `qaren update` compares its own version with the latest published
 release, read from GitHub's releases API (or, when that API's rate limit is used up, from the
 release page's redirect) over HTTPS within 5 s in total. It prints up to five notes of the latest release, also when this binary is already current, and
-the commands that update the plugin in Claude Code, Codex and Cursor, a Claude Plugin Directory
-install and a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
+the commands that update the plugin in Claude Code, Codex and Cursor, install the latest
+release's CLI for a Claude Plugin Directory install, and update a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
 with outcome `unknown` when the latest release could not be read. `QAREN_OFFLINE=1` skips the
 network read. With `--json`, a QaReN home that cannot be used is answered with one document
 whose error kind is `home-unavailable`.
@@ -537,6 +537,18 @@ Android runner APKs, which provisioning verifies again before each install (see
 local asset with the same verification. Re-run `--install` to recover an
 interrupted installation. The installed binary discovers its adjacent runtime;
 it does not require the source checkout's `dist/` or `QAREN_RUNTIME` override.
+
+Without the plugin, a release's `install.sh` runs the same installer:
+
+```sh
+curl -fsSL https://github.com/Lykhoyda/QaReN/releases/latest/download/install.sh | bash
+```
+
+The release workflow attaches `install.sh`, which holds that release's runner manifest and
+installer; releases up to and including 2.7.0 have none. It passes its arguments to
+`--install`, so `bash -s -- --from-file <tarball>` and `bash -s -- --link` work when piping.
+See [Install the CLI from a release tag](../../README.md#install-the-cli-from-a-release-tag)
+for one exact release, what is verified and removal.
 
 The SessionStart hook runs `--print-bin` and prints a reminder to load the QA
 entry skill before running a selected plan once; it never downloads. The

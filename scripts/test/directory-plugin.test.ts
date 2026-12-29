@@ -394,13 +394,14 @@ test('using-qaren commit blob command verifies exact path at repo root and subfo
 // executed.
 test('root README release-tag CLI install snippet stops on clone failure and ignores a pre-existing QaReN directory', () => {
   const rootReadme = readFileSync(join(repoRoot, 'README.md'), 'utf8');
-  const sectionMatch = /### Install the CLI from a release tag[\s\S]*?```sh\n([\s\S]*?)\n```/.exec(
-    rootReadme,
-  );
-  assert.ok(
-    sectionMatch,
-    'README.md must include a sh block under Install the CLI from a release tag',
-  );
+  const section = rootReadme
+    .slice(rootReadme.indexOf('### Install the CLI from a release tag'))
+    .split('### Install from source')[0];
+  // Selected by content: the section also holds the one-command install, which reaches the network.
+  const cloneBlock = [...section.matchAll(/```sh\n([\s\S]*?)\n```/g)]
+    .map((match) => match[1])
+    .find((block) => block.includes('git clone'));
+  assert.ok(cloneBlock, 'README.md must keep the release-tag clone block for older releases');
 
   const dir = mkdtempSync(join(tmpdir(), 'qaren-readme-install-'));
   try {
@@ -419,7 +420,7 @@ test('root README release-tag CLI install snippet stops on clone failure and ign
     writeFileSync(decoyScript, `#!/usr/bin/env bash\ntouch "${marker}"\n`);
 
     const missingRemote = `file://${join(dir, 'no-such-remote.git')}`;
-    const cmd = sectionMatch[1]
+    const cmd = cloneBlock
       .replace('https://github.com/Lykhoyda/QaReN.git', missingRemote)
       .replace('v<version>', 'v0.0.0');
 

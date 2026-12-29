@@ -226,7 +226,7 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
   emulator jobs) builds the Linux archive in a pinned `ubuntu:22.04` container and checks the
   Expo compat fixture on a job-owned emulator. It is not a required check.
 - On a `main` push, `release.yml` stages and verifies a draft with the exact
-  candidate's runner zips, Apple silicon `qaren` tarball and trust root. Follow
+  candidate's runner zips, Apple silicon `qaren` tarball, trust root and `install.sh`. Follow
   the [Release workflow](.github/workflows/release.yml) handoff and partial-draft
   recovery. Publication, the Version Packages merge and the `main` → `develop`
   sync merge each need separate manual approval. Do not rerun historical

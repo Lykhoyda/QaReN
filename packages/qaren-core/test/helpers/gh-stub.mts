@@ -293,6 +293,20 @@ if (group === 'release' && sub === 'view') {
       target_commitish: release.target ?? 'main',
       assets: releaseAssetRecords(release),
     });
+  } else if (/^repos\/[^/]+\/[^/]+\/contents\/.+$/.test(path)) {
+    const file = path.slice(path.indexOf('/contents/') + '/contents/'.length);
+    const ref = new URLSearchParams(query ?? '').get('ref') ?? 'main';
+    const blob = spawnSync('git', [
+      '--git-dir',
+      gitDir(),
+      'show',
+      `${state.tags[ref] ?? ref}:${file}`,
+    ]);
+    if (blob.status !== 0) notFound('Not Found');
+    // Without the raw media type the REST API wraps the file in JSON.
+    if (flags('-H').some((header) => header === 'Accept: application/vnd.github.raw+json'))
+      process.stdout.write(blob.stdout);
+    else emit({ encoding: 'base64', content: blob.stdout.toString('base64') });
   } else if (/^repos\/[^/]+\/[^/]+\/git\/ref\/tags\/.+$/.test(path)) {
     const tag = path.slice(path.lastIndexOf('/') + 1);
     if (!state.tags[tag]) notFound('Not Found');

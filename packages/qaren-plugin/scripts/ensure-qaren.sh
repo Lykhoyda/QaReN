@@ -555,8 +555,8 @@ link_on_path() {
     version="${bin%/bin/qaren}"
     version="${version##*/}"
     if [ "$LINK" = 0 ]; then
-      link_hint="rerun --install --link to link $HOME/.local/bin/qaren and put that directory first on PATH"
-      [ "$target" != "$HOME/.local/bin/qaren" ] || link_hint="rerun --install with --link to replace it"
+      link_hint="rerun the install with --link to link $HOME/.local/bin/qaren and put that directory first on PATH"
+      [ "$target" != "$HOME/.local/bin/qaren" ] || link_hint="rerun the install with --link to replace it"
       if [[ "$current" != "$RUNTIME_ROOT"/* ]]; then
         LINK_STATUS=kept
         LINK_TARGET="$current"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ensure-qaren.sh --install --from-file: a verified tarball installs under a lock,
 # and anything that differs from the plugin's runner-manifest.json or could
-# write outside the runtime directory is refused with nothing installed.
+# write outside the runtime directory is refused with nothing installed. A release's install.sh
+# (scripts/build-release-installer.ts) runs the same installer with its manifest.
 #
 # Run: bash scripts/test/ensure-qaren-install.test.sh
 
@@ -28,7 +29,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/stubs" "$tmp/plugin/scripts" "$tmp/tools" "$tmp/minimal-tools"
 REQUIRED_TOOLS="uname dirname cat tar gzip shasum wc cut tr head du mktemp mkdir mv cp rm find ls sleep perl"
-for tool in $REQUIRED_TOOLS bash node readlink ln python3 chmod grep sort basename seq diff dd; do
+for tool in $REQUIRED_TOOLS bash node readlink ln python3 chmod grep sort basename seq diff dd awk tail; do
   tool_path=$(command -v "$tool") || exit 1
   ln -s "$tool_path" "$tmp/tools/$tool"
   case "$tool" in node | python3) ;; *) ln -s "$tool_path" "$tmp/minimal-tools/$tool" ;; esac
@@ -1082,6 +1083,81 @@ out=$(linux --install --from-file "$tmp/linux.tgz" --link); rc=$?
 check "linux: the right file moves the link" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$LINK")"
 rm -f "$tmp/linux-flipped.tgz" "$tmp/linux-malformed.tgz"
 check "linux never downloads" no "$([ -e "$tmp/network" ] && echo yes || echo no)"
+
+# Intent: without a clone or the full plugin, one command installs qaren: a release's install.sh,
+# piped to bash, holding that release's manifest and installer.
+RELEASE_SH="$tmp/install.sh"
+export PATH="$tmp/stubs:$tmp/home/bin:$tmp/tools"
+rm -f "$tmp/stubs/qaren"
+REAL_MKTEMP=$(command -v mktemp)
+# Every temporary folder is recorded; macOS mktemp ignores TMPDIR.
+printf '#!/bin/sh\nout=$("%s" "$@") || exit 1\n[ "$*" = -d ] && echo "$out" >> "%s/temp-folders"\necho "$out"\n' "$REAL_MKTEMP" "$tmp" > "$tmp/stubs/mktemp"
+printf '#!/bin/sh\necho download >> "%s/downloads"\nexec cat "%s/served"\n' "$tmp" "$tmp" > "$tmp/stubs/curl"
+chmod +x "$tmp/stubs/mktemp" "$tmp/stubs/curl"
+write_manifest "$tmp/good.tgz"
+node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/plugin/runner-manifest.json" \
+  --installer "$tmp/plugin/scripts/ensure-qaren.sh" --out "$RELEASE_SH"
+check "install.sh: generated" 0 "$?"
+
+piped() { HOME="$tmp/home" bash -s -- "$@" < "$RELEASE_SH" 2>"$tmp/stderr"; }
+downloads() { [ -f "$tmp/downloads" ] && wc -l < "$tmp/downloads" | tr -d ' ' || echo 0; }
+temp_left() { while IFS= read -r d; do [ ! -e "$d" ] || echo "$d"; done < "$tmp/temp-folders"; }
+
+reset_home
+rm -f "$tmp/downloads" "$tmp/temp-folders"
+cp "$tmp/good.tgz" "$tmp/served"
+out=$(piped); rc=$?
+check "install.sh: piped to bash installs" "0 $REAL_DEST/bin/qaren" "$rc $out"
+check "install.sh: links onto PATH" "$REAL_DEST/bin/qaren" "$(readlink "$tmp/home/bin/qaren")"
+check "install.sh: leaves no temporary folder" "" "$(temp_left)"
+out=$(piped); rc=$?
+check "install.sh: a second run downloads nothing" "0 1" "$rc $(downloads)"
+out=$(piped --link); rc=$?
+check "install.sh: options reach the installer" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$tmp/home/.local/bin/qaren")"
+
+# The two removal lines the README gives, run as written.
+removal=$(awk '/^```sh$/ { in_block = 1; block = ""; next } /^```$/ { if (in_block && block ~ /rm -r ~\/\.qaren\/runtime/) printf "%s", block; in_block = 0; next } in_block { block = block $0 "\n" }' "$ROOT/README.md")
+check "removal: the README has the lines" yes "$([ -n "$removal" ] && echo yes || echo no)"
+HOME="$tmp/home" bash -c "$removal" > /dev/null 2>&1
+check "removal: exits clean" 0 "$?"
+check "removal: no link or runtime is left" "no no" \
+  "$([ -L "$tmp/home/bin/qaren" ] && echo yes || echo no) $([ -e "$tmp/home/.qaren/runtime" ] && echo yes || echo no)"
+reset_home
+printf '#!/bin/sh\necho other\n' > "$tmp/home/bin/qaren"; chmod 755 "$tmp/home/bin/qaren"
+piped > /dev/null
+HOME="$tmp/home" bash -c "$removal" > /dev/null 2>&1
+check "removal: another program's qaren stays" other "$("$tmp/home/bin/qaren")"
+
+reset_home
+cp "$tmp/good.tgz" "$tmp/served"
+perl -e 'open my $f, "+<", $ARGV[0] or die; seek $f, 100, 0; read $f, my $b, 1; seek $f, 100, 0; print $f chr(ord($b) ^ 1)' "$tmp/served"
+out=$(piped); rc=$?
+check "install.sh: one changed byte refuses and installs nothing" "1 yes no" \
+  "$rc $(grep -q "does not match the manifest" "$tmp/stderr" && echo yes || echo no) $([ -e "$DEST" ] && echo yes || echo no)"
+check "install.sh: a refusal leaves no temporary folder" "" "$(temp_left)"
+
+# A download cut anywhere runs nothing: no download, no temporary folder, nothing in HOME.
+cp "$tmp/good.tgz" "$tmp/served"
+size=$(wc -c < "$RELEASE_SH" | tr -d ' ')
+last=$(tail -n 1 "$RELEASE_SH" | wc -c | tr -d ' ')
+ran=""
+reset_home
+rm -f "$tmp/downloads" "$tmp/temp-folders"
+for cut in 100 $((size / 4)) $((size / 2)) $((size * 3 / 4)) $((size - last - 3)) $((size - last)); do
+  head -c "$cut" "$RELEASE_SH" | HOME="$tmp/home" bash > /dev/null 2>&1
+  { [ ! -e "$tmp/home/.qaren" ] && [ ! -e "$tmp/downloads" ] && [ ! -e "$tmp/temp-folders" ]; } || ran="$ran $cut"
+done
+check "install.sh: a cut-off download runs nothing" "" "$ran"
+
+printf '{"assets":{}}\n' > "$tmp/no-version.json"
+node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/no-version.json" \
+  --installer "$SCRIPT" --out "$tmp/refused.sh" > /dev/null 2>&1
+check "generator: a manifest without a version is refused" "1 no" "$? $([ -e "$tmp/refused.sh" ] && echo yes || echo no)"
+printf 'echo\nQAREN_ENSURE_EOF\n' > "$tmp/marker.sh"
+node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/plugin/runner-manifest.json" \
+  --installer "$tmp/marker.sh" --out "$tmp/refused.sh" > /dev/null 2>&1
+check "generator: an installer that would end its own heredoc is refused" "1 no" "$? $([ -e "$tmp/refused.sh" ] && echo yes || echo no)"
+rm -f "$tmp/stubs/mktemp" "$tmp/stubs/curl"
 
 chmod 755 "$tmp/read-only-tools"
 [ -f "$tmp/sleep-pids" ] && kill $(cat "$tmp/sleep-pids") 2>/dev/null

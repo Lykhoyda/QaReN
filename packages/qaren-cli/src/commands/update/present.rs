@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use super::release::ONE_COMMAND_INSTALL;
 use super::domain::{
     ArtifactVerification, LinkStatus, LinkSummary, ReleaseCheck, StageRecord, StageStatus,
     UpdateError, UpdateMode, UpdateOutcome, UpdateReport,
@@ -275,7 +276,7 @@ fn release_block(release: &ReleaseCheck, steps: bool) -> String {
         out.push_str("    bash <plugin>/scripts/ensure-qaren.sh --install\n");
         out.push_str("  Claude Plugin Directory bundle or no plugin\n");
         out.push_str(&format!(
-            "    update the bundle in Claude Code, then install the CLI from the tag matching its version\n    git clone --depth 1 --branch {tag} https://github.com/Lykhoyda/QaReN.git <dir>\n    bash <dir>/packages/qaren-plugin/scripts/ensure-qaren.sh --install\n"
+            "    update the bundle in Claude Code, then install the CLI\n    {ONE_COMMAND_INSTALL}\n"
         ));
         out.push_str("  QaReN source checkout\n    run qaren update from the checkout root\n");
     }

@@ -16,7 +16,7 @@ booted Android emulator or one USB-connected Android phone. For Android, follow 
 
 ## Install
 
-Choose one of three options. Your agent can prepare the prerequisites above, or you
+Choose one of these options. Your agent can prepare the prerequisites above, or you
 can install the plugin yourself if they are already available.
 
 ### Ask your agent to install (recommended)
@@ -50,6 +50,19 @@ cursor-agent plugin marketplace add https://github.com/Lykhoyda/QaReN
 Then run `/qaren:setup` from your app's root. In Codex or Cursor, you can ask the
 agent to set up QaReN using the installed setup skill. Setup installs the matching
 CLI and runs the first smoke check; see [what setup does](#what-qarensetup-does).
+
+### Install only the CLI
+
+Without the plugin, for example beside the Claude Plugin Directory bundle, one command installs
+the latest release's `qaren`:
+
+```sh
+curl -fsSL https://github.com/Lykhoyda/QaReN/releases/latest/download/install.sh | bash
+```
+
+Releases up to and including 2.7.0 have no `install.sh`. The
+[README](https://github.com/Lykhoyda/QaReN/blob/develop/README.md#install-the-cli-from-a-release-tag)
+covers supported machines, one exact release, what is verified, those older releases and removal.
 
 ### Install from source
 

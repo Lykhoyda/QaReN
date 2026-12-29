@@ -502,12 +502,16 @@ function write(root: string, relative: string, content: string): void {
 }
 
 const MANIFEST_PATHS = ['runner-manifest.json', 'packages/qaren-plugin/runner-manifest.json'];
+const GENERATOR = 'scripts/build-release-installer.ts';
+const INSTALLER = 'packages/qaren-plugin/scripts/ensure-qaren.sh';
 
 type FixtureOptions = {
   // Also commit the generated trust root onto the candidate: the release head H.
   prepared?: boolean;
   preparedPluginManifest?: string;
   candidateExtraFiles?: Record<string, string>;
+  // The repository has the install.sh generator; releases up to 2.7.0 predate it.
+  installer?: boolean;
   releases?: Record<string, GhSeedRelease>;
   tags?: Record<string, string>;
   prs?: GhPullRequest[];
@@ -556,6 +560,10 @@ function createFixture(options: FixtureOptions = {}): Fixture {
   ]) {
     mkdirSync(join(seed, 'scripts'), { recursive: true });
     copyFileSync(join(repoRoot, 'scripts', script), join(seed, 'scripts', script));
+  }
+  if (options.installer) {
+    for (const path of [GENERATOR, INSTALLER])
+      write(seed, path, readFileSync(join(repoRoot, path), 'utf8'));
   }
   git(seed, 'add', '-A');
   git(seed, 'commit', '--quiet', '-m', 'seed');
@@ -1861,8 +1869,8 @@ function fakeClock(fixture: Fixture): { sleeps: () => string[] } {
 }
 
 // A release manually published from H with the verified bytes.
-function publishedFixture(): Fixture {
-  const fixture = createFixture({ prepared: true, prs: [versionPr()] });
+function publishedFixture(options: FixtureOptions = {}): Fixture {
+  const fixture = createFixture({ prepared: true, prs: [versionPr()], ...options });
   const head = fixture.head!;
   const state = fixture.gh.state();
   state.releases[TAG] = {
@@ -2458,6 +2466,109 @@ test('the sweep fails on divergent public bytes instead of rebuilding or replaci
     assert.equal(run.ok, false);
     assert.match(run.failed!.stderr, /public sha256 .* != trust root/);
     assert.ok(!ghCalls(fixture).some((c) => /^release (upload|create|edit|delete)/.test(c)));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+// --- install.sh ---
+
+// Intent: every release offers install.sh, so that QaReN installs without the
+// plugin, holding that release's own manifest and installer.
+test('staging attaches install.sh made from the candidate and refuses a draft whose copy differs or is missing', () => {
+  const fixture = createFixture({ prepared: true, installer: true });
+  try {
+    const staged = runStage(fixture, STAGE_PATH);
+    assert.ok(staged.ok, staged.failed?.stderr);
+    assert.equal(fixture.gh.state().releases[TAG].assets['install.sh'].uploads, 1);
+    const asset = fixture.gh.assetPath(TAG, 'install.sh');
+    const script = readFileSync(asset, 'utf8');
+    assert.ok(script.includes(manifestFor()), 'carries the release manifest');
+    assert.ok(script.includes(readFileSync(join(repoRoot, INSTALLER), 'utf8')));
+
+    writeFileSync(asset, `${script}# changed\n`);
+    const changed = runStage(fixture, STAGE_PATH);
+    assert.equal(changed.failed?.name, READBACK_STEP);
+    assert.match(changed.failed!.stderr, /install\.sh asset is missing or differs/);
+
+    seed(fixture, (state) => {
+      delete state.releases[TAG].assets['install.sh'];
+    });
+    const missing = runStage(fixture, STAGE_PATH);
+    assert.equal(missing.failed?.name, READBACK_STEP);
+    assert.match(missing.failed!.stderr, /install\.sh asset is missing or differs/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+// A release published from H whose install.sh is what H's generator makes.
+function publishedInstallerFixture(options: FixtureOptions = {}): Fixture {
+  const fixture = publishedFixture({ installer: true, ...options });
+  const dir = checkout(fixture, fixture.head!);
+  execFileSync(process.execPath, [
+    join(dir, GENERATOR),
+    '--manifest',
+    join(dir, 'runner-manifest.json'),
+    '--installer',
+    join(dir, INSTALLER),
+    '--out',
+    fixture.gh.assetPath(TAG, 'install.sh'),
+  ]);
+  seed(fixture, (state) => {
+    state.releases[TAG].assets['install.sh'] = { uploads: 1 };
+  });
+  return fixture;
+}
+
+test('the public install.sh must be what its tag makes, and is never repaired', () => {
+  const fixture = publishedInstallerFixture();
+  try {
+    const good = runSweep(fixture);
+    assert.ok(good.ok, good.failed?.stderr);
+    assert.match(stepStdout(good, SWEEP_STEP), /public install\.sh for v\S+ matches its tag/);
+
+    const unreadable = runCi(fixture, checkout(fixture, fixture.head!), VERSION_PR_RUN, {
+      GH_STUB_FAIL: 'api repos/{owner}/{repo}/contents',
+    });
+    assert.equal(unreadable.ok, false);
+    assert.match(unreadable.failed!.stderr, /could not determine whether tag .* generator/);
+
+    writeFileSync(fixture.gh.assetPath(TAG, 'install.sh'), 'curl elsewhere | bash\n');
+    const changed = runSweep(fixture);
+    assert.equal(changed.ok, false);
+    assert.match(changed.failed!.stderr, /install\.sh asset .* differs from the one its tag makes/);
+
+    seed(fixture, (state) => {
+      delete state.releases[TAG].assets['install.sh'];
+    });
+    const missing = runSweep(fixture);
+    assert.equal(missing.ok, false);
+    assert.match(missing.failed!.stderr, /carries no install\.sh/);
+    assert.ok(!ghCalls(fixture).some((c) => /^release (upload|create|edit|delete)/.test(c)));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("the tag's generator runs without the GitHub token", () => {
+  // Writes whatever token it can see, so an expected empty one passes only without it.
+  const fixture = publishedFixture({
+    installer: true,
+    candidateExtraFiles: {
+      [GENERATOR]: `import { writeFileSync } from 'node:fs';
+const out = process.argv[process.argv.indexOf('--out') + 1];
+writeFileSync(out, 'token=' + (process.env.GH_TOKEN ?? '') + (process.env.GITHUB_TOKEN ?? ''));
+`,
+    },
+  });
+  try {
+    writeFileSync(fixture.gh.assetPath(TAG, 'install.sh'), 'token=');
+    seed(fixture, (state) => {
+      state.releases[TAG].assets['install.sh'] = { uploads: 1 };
+    });
+    const run = runSweep(fixture);
+    assert.ok(run.ok, run.failed?.stderr);
   } finally {
     fixture.cleanup();
   }
