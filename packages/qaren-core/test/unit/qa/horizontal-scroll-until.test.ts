@@ -795,6 +795,24 @@ test('a pager under its own empty screen container drags once a page element rea
   assert.equal(f.rows.at(-1)?.groundProof?.status, 'proven');
 });
 
+// The question what takes the touch is only worth its answer for the drag that is then sent.
+test('the cover check asks about the drag in the band that the hit read proved free', async () => {
+  const { f, bands } = pagerWalker(() => 'hittable');
+  const asked: unknown[] = [];
+  f.deps.coverReads = {
+    layout: async () => undefined,
+    everyView: () => assert.fail('the check needs React alone'),
+    dragStart: (...drag) => {
+      asked.push(drag);
+      return { x1: 353, y1: 379 };
+    },
+  };
+  const result = await runPlan(parsePlan('1. Swipe left until "title-1"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  const [[direction, , within]] = asked as unknown[][];
+  assert.deepEqual([asked.length, direction, [within]], [1, 'right', bands]);
+});
+
 test('a pager under its own empty screen container stays covered when no page element reads hittable', async () => {
   const { f, log } = pagerWalker(() => 'not-hittable');
   const result = await runPlan(parsePlan('1. Swipe left until "title-1"').blocks!, f.deps);

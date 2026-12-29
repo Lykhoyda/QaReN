@@ -602,19 +602,20 @@ test('a host says when it cuts off what it holds: overflow hidden or scroll', ()
   );
 });
 
+const view = (opacity?: unknown): FiberSpec => ({
+  hostType: 'RCTView',
+  props: devFreeze({ style: devFreeze([devFreeze({ opacity }), null]) }),
+});
+const owned = (props: Record<string, unknown>, ...children: FiberSpec[]): FiberSpec => ({
+  name: 'AnimatedComponent',
+  props,
+  children,
+});
+const fades = (...children: FiberSpec[]) =>
+  digest(children).hostEvidence.hosts.map(({ fade }: { fade?: string }) => fade);
+
 // A drag was withheld from a list under a loading view that had faded out: iOS lets touches through it.
 test('a host says when it is faded out, and when only the phone knows', () => {
-  const view = (opacity?: unknown): FiberSpec => ({
-    hostType: 'RCTView',
-    props: devFreeze({ style: devFreeze([devFreeze({ opacity }), null]) }),
-  });
-  const owned = (props: Record<string, unknown>, ...children: FiberSpec[]): FiberSpec => ({
-    name: 'AnimatedComponent',
-    props,
-    children,
-  });
-  const fades = (...children: FiberSpec[]) =>
-    digest(children).hostEvidence.hosts.map(({ fade }: { fade?: string }) => fade);
   assert.deepEqual(fades(view(0), view(0.009), view(0.01), view(1), view()), [
     'out',
     'out',
@@ -638,6 +639,31 @@ test('a host says when it is faded out, and when only the phone knows', () => {
   // The style of an owner is that of its own host, not of what the host holds.
   const held = { ...view(1), children: [view(1)] };
   assert.deepEqual(fades(owned({ style: { viewDescriptors: {} } }, held)), ['unknown', undefined]);
+});
+
+// The read of a screen shares one second with every other fact about it.
+test('a style that repeats one object reads that object once', () => {
+  let reads = 0;
+  let style: unknown = new Proxy(
+    { flex: 1 },
+    {
+      ownKeys: (target) => {
+        reads++;
+        return Reflect.ownKeys(target);
+      },
+    },
+  );
+  for (let level = 0; level < 5; level++) style = Array(10).fill(style);
+  assert.deepEqual(fades(owned({ style }, view(0))), ['out']);
+  assert.equal(reads, 1);
+});
+
+test('a host does not know its fade when the styles are more than one read may look at', () => {
+  const styles = (count: number) => Array.from({ length: count }, () => ({ flex: 1 }));
+  assert.deepEqual(fades(owned({ style: styles(100) }, view(0))), ['out']);
+  assert.deepEqual(fades(owned({ style: styles(200) }, view(0))), ['unknown']);
+  const many = fades(...Array.from({ length: 200 }, () => owned({ style: styles(100) }, view(0))));
+  assert.deepEqual([many[0], many.at(-1)], ['out', 'unknown']);
 });
 
 test("a dev renderer's frozen props still yield touch facts and an order for every host", () => {

@@ -44,9 +44,12 @@ function phone(shown: Shows) {
   const now = () => (typeof shown === 'function' ? shown(actions.length, deps.now()) : shown);
   deps.platform = 'ios';
   const { scroll } = deps;
-  deps.scroll = async (direction, context) => {
+  let asked: unknown[] | undefined;
+  deps.scroll = async (direction, context, distance, within) => {
     // The iOS runner's client does this before each send: from then on the line is not walked again.
     context.authorize();
+    if (asked) assert.deepEqual([direction, distance, within], asked, 'the drag asked about');
+    asked = undefined;
     return scroll(direction, context);
   };
   deps.captureScreen = async () => {
@@ -59,8 +62,10 @@ function phone(shown: Shows) {
       return now().layout;
     },
     everyView: async () => assert.fail('React alone tells what lies over the list'),
-    dragStart: (direction, distance, within) =>
-      scrollDrag(scrollArgs(direction, distance, within)).coords,
+    dragStart: (...drag) => {
+      asked = drag;
+      return scrollDrag(scrollArgs(...drag)).coords;
+    },
   };
   return { deps, rows, actions };
 }
@@ -273,13 +278,18 @@ test('a sideways step names the cover, not a missing list', async () => {
   assert.deepEqual([drags, reason], [[], said(MODAL)]);
 });
 
+// What iOS and React each say of [state], with every row of it listed.
+const listing = async (state: Recorded): Promise<Required<Shown>> => ({
+  screen: await reading(state, false),
+  layout: layout(state),
+});
 // The list with nothing over it: iOS lists it again, and the selected tab outside it.
 async function uncovered(change?: Cover): Promise<Shown> {
   const state = recorded('list');
   change?.(state);
-  const screen = await reading(state, false);
-  elementOf(state, screen, 'tab-profile').selected = true;
-  return { screen, layout: layout(state) };
+  const shown = await listing(state);
+  elementOf(state, shown.screen, 'tab-profile').selected = true;
+  return shown;
 }
 const targetShown: Cover = ({ rows }) => {
   rows.find(([, , testID]) => testID === 'profile-note-3')![2] = TARGET;
@@ -327,6 +337,10 @@ const UNTOLD: Record<
   },
   'the list has no frame': (read, state) => {
     delete read.typography!.nodes[at(state, 'RCTScrollView')].rect;
+    return read;
+  },
+  'the cover has no frame': (read, state) => {
+    delete read.typography!.nodes[at(state, 'qa-dim')].rect;
     return read;
   },
 };
@@ -447,6 +461,20 @@ test('a clear view gets no drag also when iOS lists the target further down in t
 });
 
 const SMALL: Frame = [151, 400, 100, 100];
+// A tall row of cards in the page that scrolls, under [cover] in that same page. The drag moves the page.
+const nested =
+  (cover: Cover): Cover =>
+  (state) => {
+    const frame: Frame = [0, 300, 402, 300];
+    const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
+    state.rows.push([list, 'ScrollView', 'cards', frame]);
+    add(state, at(state, 'RCTScrollContentView'), 'RCTScrollView', 'cards', frame);
+    cover(state);
+  };
+const coveredTab: Cover = (state) => {
+  const other = beside(state, 'RNSTabsHostIOS', 'RNSTabsScreenIOS', 0);
+  add(state, other, 'RCTView', 'other-clear', FULL, CLEAR);
+};
 const SCROLLED_TODAY: Record<string, Cover> = {
   'with nothing over it': () => {},
   'under a small view on its middle': (state) => {
@@ -464,12 +492,17 @@ const SCROLLED_TODAY: Record<string, Cover> = {
     ...CLEAR,
     fade: 'unknown',
   }),
+  'in a page that scrolls, under a clear view of that page': nested((state) => {
+    const page = at(state, 'RCTScrollContentView');
+    add(state, page, 'RCTView', null, [0, 300, 402, 300], CLEAR);
+  }),
   'under a native view with touch rules of its own': (state) => {
     add(state, at(state, 'app-root'), 'PortalHostView', null, FULL);
   },
-  'beside a tab that does not show, whose list is covered': (state) => {
-    const other = beside(state, 'RNSTabsHostIOS', 'RNSTabsScreenIOS', 0);
-    add(state, other, 'RCTView', 'other-clear', FULL, CLEAR);
+  'beside a tab that does not show, whose list is covered': coveredTab,
+  'where React has no frame for it, beside such a tab': (state) => {
+    coveredTab(state);
+    state.hosts[at(state, 'RCTScrollView')][3] = null;
   },
   'on a page opened from one whose list is covered': (state) => {
     const other = beside(state, 'RNSScreenStack', 'RNSScreen', 1);
@@ -491,7 +524,7 @@ async function toTheEnd(change: Cover): Promise<Shown> {
   // Without the floating button and the tab bar, which cut the drag short.
   state.rows.length = 1 + state.rows.findLastIndex(([, , id]) => id?.startsWith('profile-note-'));
   change(state);
-  return { screen: await reading(state, false), layout: layout(state) };
+  return listing(state);
 }
 for (const [place, top, height, drags] of [
   ['on the point where the drag starts', 740, 50, 0],
@@ -504,12 +537,180 @@ for (const [place, top, height, drags] of [
     assert.equal((await walk(DOWN, shown)).drags.length, drags);
   });
 
-test('a clear view that the step has named still gets no drag when React does not answer', async () => {
-  const covered = await uncovered(overScreen('qa-clear', CLEAR));
-  const { drags, reason } = await walk(DOWN, (_, ms) =>
-    ms < 2_000 ? covered : { screen: covered.screen },
+// What a later read of the same covered screen may lose.
+const LOST: Record<string, (shown: Shown, state: Recorded) => Promise<void> | void> = {
+  'what React shows': (shown) => {
+    delete shown.layout;
+  },
+  "the view's frame": ({ layout }, state) => {
+    delete layout!.typography!.nodes[state.hosts.length - 1].rect;
+  },
+  "the list's frame in React": ({ layout }, state) => {
+    delete layout!.typography!.nodes[at(state, 'RCTScrollView')].rect;
+  },
+  "the list's place among the views": ({ layout }, state) => {
+    delete layout!.hosts[at(state, 'RNSScreenContentWrapper')].order;
+  },
+  'where React has the list': ({ layout }, state) => {
+    layout!.typography!.nodes[at(state, 'RCTScrollView')].rect!.y += 40;
+  },
+  "the list's frame in iOS": async (shown, state) => {
+    const rows = structuredClone(state.rows);
+    rows.find(([, type]) => type === 'ScrollView')![3] = null;
+    shown.screen = await reading({ ...state, rows }, false);
+  },
+};
+for (const [name, lose] of Object.entries(LOST))
+  test(`a clear view that the step has named holds the drag while a read does not tell ${name}`, async () => {
+    const state = recorded('list');
+    const open = await uncovered();
+    overScreen(null, CLEAR)(state);
+    const covered = await listing(state);
+    const less = { ...covered, layout: structuredClone(covered.layout) };
+    await lose(less, state);
+    const held = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : less));
+    assert.deepEqual([held.drags, held.reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+    // The view leaves after 6 s, and a whole read says so.
+    let first = 0;
+    const left = await walk(
+      DOWN,
+      (_, ms) => (ms < 2_000 ? covered : ms < 6_000 ? less : open),
+      (deps) => {
+        const { scroll } = deps;
+        deps.scroll = async (...drag) => {
+          first ||= deps.now();
+          return scroll(...drag);
+        };
+      },
+    );
+    assert.deepEqual([left.drags.length, left.cause], [6, 'scroll_target_absent']);
+    assert.ok(first >= 6_000, `the first drag went out at ${first} ms`);
+  });
+
+// An app whose window starts 20 points down the screen: iOS counts from the screen, React from the window.
+const lowered = async (change: Cover): Promise<Shown> => {
+  const state = recorded('list');
+  change(state);
+  const rows = state.rows.map(([parent, type, testID, [x, y, ...size], value], i): RowFact => {
+    const frame: Frame = i ? [x, y + 20, ...size] : [x, y, ...size];
+    return [parent, type, testID, frame, value];
+  });
+  return { ...(await listing(state)), screen: await reading({ ...state, rows }, false) };
+};
+
+test('a clear view gets no drag in a window that starts lower than the screen', async () => {
+  const { drags, reason } = await walk(DOWN, await lowered(overScreen(null, CLEAR)));
+  assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+  assert.equal((await walk(DOWN, await lowered(() => {}))).drags.length, 6);
+});
+
+// Only the testID that iOS and React share tells which of two lists at one place shows.
+const ownList =
+  (...ids: string[]): Cover =>
+  (state) => {
+    inNativeTabs(state);
+    overPage(state);
+    const cover = state.hosts.at(-1)!;
+    cover[4] = { ...cover[4], ...CLEAR };
+    ids.forEach((id, i) => {
+      if (i === 0) state.rows.find(([, type]) => type === 'ScrollView')![2] = id;
+      const lists = state.hosts.filter(([, type]) => type === 'RCTScrollView');
+      lists[i][2] = id;
+    });
+  };
+test('a covered list in a tab is told from the list of another tab by its testID', async () => {
+  const { drags, reason } = await walk(DOWN, await uncovered(ownList('notes')));
+  assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
+});
+for (const [name, ids] of [
+  ['without a testID', []],
+  ['with one testID for both lists', ['notes', 'notes']],
+] as const)
+  test(`a list in a tab gets its drags while the list of another tab may be the one that shows, ${name}`, async () => {
+    assert.equal((await walk(DOWN, await uncovered(ownList(...ids)))).drags.length, 6);
+  });
+
+// A row of chips in the list, as iOS and React place it. The last chip lies beyond its right edge.
+const CHIP = 'chip-far';
+const chips =
+  (cover: Cover = () => {}, moved = 0): Cover =>
+  (state) => {
+    const row: Frame = [0, 300, 402, 48];
+    const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
+    const native = state.rows.push([list, 'ScrollView', null, row]) - 1;
+    const react = add(state, at(state, 'RCTScrollContentView'), 'RCTScrollView', null, row);
+    const content = add(state, react, 'RCTScrollContentView', null, [-moved, 300, 700, 48], CLEAR);
+    for (const [id, x] of [
+      ['chip-near', 16],
+      [CHIP, 560],
+    ] as const) {
+      const frame: Frame = [x - moved, 308, 100, 32];
+      state.rows.push([native, 'Button', id, frame]);
+      add(state, content, 'RCTView', id, frame, CLEAR);
+    }
+    cover(state);
+  };
+const RIGHT = `1. Scroll right until "${CHIP}"`;
+
+for (const line of [RIGHT, `1. Swipe left until "${CHIP}"`])
+  test(`a clear view over a row of chips that iOS lists gets no sideways drag: ${line}`, async () => {
+    const shown = await uncovered(chips(overScreen(null, CLEAR)));
+    const { row, drags, reason, cause } = await walk(line, shown);
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+    assert.deepEqual(
+      [cause, row?.scrollBand],
+      ['scroll_container_unreachable', { status: 'unreachable' }],
+    );
+  });
+
+test('a row of chips with nothing over it, or once a clear view has left, scrolls sideways to its chip', async () => {
+  const [rest, moved] = [await uncovered(chips()), await uncovered(chips(undefined, 400))];
+  const covered = await uncovered(chips(overScreen(null, CLEAR)));
+  for (const shown of [
+    (sent: number) => (sent ? moved : rest),
+    (sent: number, ms: number) => (sent ? moved : ms < 5_000 ? covered : rest),
+  ]) {
+    const { outcome, drags } = await walk(RIGHT, shown);
+    assert.deepEqual([outcome, drags], ['pass', ['scroll right']]);
+  }
+});
+
+test('a clear view beside the row, or on the list around it, does not stop a sideways drag', async () => {
+  const over = await uncovered(chips(overScreen(null, CLEAR)));
+  const beside = await uncovered(
+    chips((state) => {
+      add(state, at(state, 'app-root'), 'RCTView', null, [0, 400, 402, 300], CLEAR);
+    }),
   );
-  assert.deepEqual([drags, reason], [[], said('the view "qa-clear"')]);
+  const moved = await uncovered(chips(undefined, 400));
+  assert.equal((await walk(RIGHT, over)).drags.length, 0);
+  const { outcome, drags } = await walk(RIGHT, (sent) => (sent ? moved : beside));
+  assert.deepEqual([outcome, drags], ['pass', ['scroll right']]);
+});
+
+// A pager takes a sideways drag wherever on its page it starts, and iOS lists it at the frame of the list on that page.
+test('a pager turns its page under a clear view on that page', async () => {
+  const pages = async (turned: boolean): Promise<Shown> => {
+    const state = recorded('list');
+    const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
+    const page = at(state, 'RCTScrollView');
+    const pager = add(state, state.hosts[page][0]!, 'RNCViewPager', null, PAGE);
+    state.hosts[page][0] = add(state, pager, 'RCTView', null, PAGE, CLEAR);
+    add(state, state.hosts[page][0]!, 'RCTView', null, PAGE, CLEAR);
+    // Only the pager is left in what iOS lists, with a view on each page.
+    state.rows.length = list + 1;
+    for (const [id, x] of [
+      ['page-one', turned ? -402 : 0],
+      ['page-two', turned ? 0 : 402],
+    ] as const)
+      state.rows.push([list, 'StaticText', id, [x, 116, 402, 675]]);
+    return listing(state);
+  };
+  const [first, second] = [await pages(false), await pages(true)];
+  const { outcome, drags } = await walk('1. Scroll right until "page-two"', (sent) =>
+    sent ? second : first,
+  );
+  assert.deepEqual([outcome, drags], ['pass', ['scroll right']]);
 });
 
 test('a dim that left gets the drag as soon as iOS lists the list again, also when React does not answer', async () => {

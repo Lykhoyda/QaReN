@@ -20,7 +20,7 @@ export type RowFact = [
   parent: number | null,
   type: string,
   testID: string | null,
-  frame: Frame,
+  frame: Frame | null,
   value?: string,
 ];
 export type HostFact = [
@@ -112,8 +112,8 @@ export async function reading(
       ...(testID ? { identifier: testID } : {}),
       ...(labels[row] ? { label: labels[row] } : {}),
       ...(value ? { value } : {}),
-      hittable: frame[2] > 0 && frame[3] > 0,
-      rect: rect(frame),
+      hittable: !!frame && frame[2] > 0 && frame[3] > 0,
+      ...(frame ? { rect: rect(frame) } : {}),
     };
   });
   return captureScreen({

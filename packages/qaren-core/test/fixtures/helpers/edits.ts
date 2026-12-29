@@ -569,8 +569,15 @@ export const DECLARED_EDITS: EditList = {
       from: '          if (touchKnown && touch.draw.clips) host.clips = true;\n',
       to:
         '          if (touchKnown && touch.draw.clips) host.clips = true;\n' +
-        '          var fade = qaFade(fiber);\n' +
+        '          var fade = touchKnown && qaFade(fiber, fadeBudget);\n' +
         '          if (fade) host.fade = fade;\n',
+      count: 1,
+    },
+    {
+      from: '      var iStart = Date.now();\n',
+      to:
+        '      var iStart = Date.now();\n' +
+        '      var fadeBudget = { visits: 16384, until: typography ? typography.deadline : iStart + 3000 };\n',
       count: 1,
     },
     // Version 118: the code only the unreached entry points ran.

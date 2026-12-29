@@ -2,7 +2,7 @@ import { hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
 import { exactIdentities } from './identity.js';
 import { clip } from './native-presence.js';
 import type { Target } from './plan.js';
-import { inside, keepsLayer, paintOrder, reactHitTest } from './react-hit-test.js';
+import { inside, keepsLayer, paintOrder, reactHitTest, type ReactHit } from './react-hit-test.js';
 import { applicationFrame } from './screen.js';
 import type { NativeNode, ReactHostEvidence, Screen } from './screen.js';
 
@@ -14,15 +14,19 @@ export type ListCover =
   | { kind: 'modal' | 'sheet' | 'screen'; holds?: string }
   | { kind: 'view'; testID?: string; frame: Rect };
 
-/** The frame of the list that iOS lists for a drag, and the point where that drag touches down. */
+/** A list that iOS lists, and where the drag for it touches down, both from the origin that React measures from. */
 export interface ListedDrag {
   list: Rect;
+  // The list's testID, when no other element that iOS lists has it.
+  testID?: string;
+  sideways: boolean;
   x: number;
   y: number;
 }
 
 const LIST_TYPES: ReadonlySet<string> = new Set(['RCTScrollView', 'ScrollView']);
 const SHEET_TYPE = 'TrueSheetView';
+const isPager = (type: string): boolean => type.endsWith('ViewPager');
 // iOS and React round a frame apart by less than a point.
 const SAME_PLACE = { scale: 1, x: 0, y: 0, tolerance: 1 };
 
@@ -34,7 +38,7 @@ function presentedKind(type: string): Exclude<ListCover['kind'], 'view'> | undef
 
 // One of the pages a stack, a tab bar or a pager holds.
 const isPage = (type: string, holder: string): boolean =>
-  (/^RNS\w*Screen(IOS)?$/.test(type) && !presentedKind(type)) || holder.endsWith('ViewPager');
+  (/^RNS\w*Screen(IOS)?$/.test(type) && !presentedKind(type)) || isPager(holder);
 
 /**
  * What covers the list a scroll step for [target] would drag, on an iOS screen, by [layout], a read of React alone.
@@ -62,7 +66,8 @@ export function listCover(
   const all = nodes.map((_, host) => host);
   const lineage = all.map((host) => hostPath(typography, host) ?? []);
   const holds = (holder: number, host: number) => lineage[host].includes(holder);
-  const clips = (host: number) => hosts[host].clips || LIST_TYPES.has(typeOf(host));
+  const isList = (host: number) => LIST_TYPES.has(typeOf(host));
+  const clips = (host: number) => hosts[host].clips || isList(host);
   const place = new Map(paint.order.map((host, index) => [host, index]));
   // React keeps the host of a closed sheet, with nothing in it.
   const presented = all.filter(
@@ -95,9 +100,17 @@ export function listCover(
     );
   };
 
+  // Whether a list's content runs past its top or bottom edge.
+  const scrollsUp = (list: number) =>
+    isList(list) &&
+    nodes.some(
+      ({ parentHostIndex, rect }) =>
+        parentHostIndex === list && !!rect && rect.height > (nodes[list].rect?.height ?? Infinity),
+    );
+
   // The outermost view that takes a touch on this point of the list, or the outermost one with a testID.
   const viewOver = (list: number, x: number, y: number): number | 'unresolved' | undefined => {
-    // iOS lists no list inside an accessible group, covered or not, and React does not tell a faded view from a cover.
+    // iOS lists no list inside an accessible group, covered or not, so a missing list says nothing of a cover there.
     if (lineage[list].some((at) => nodes[at].accessibility?.accessible === 'true'))
       return undefined;
     // A stack, a tab bar and a pager keep pages mounted that do not show, and React does not say which one does.
@@ -120,8 +133,13 @@ export function listCover(
       pagesBeside.includes(host) ||
       (around !== undefined && !holds(around, host) && !holds(host, around));
     const at = (host: number) => !!nodes[host].rect && inside(nodes[host].rect!, x, y);
-    const passing = (host: number): ReactHostEvidence['hosts'][number]['pointerEvents'] => {
-      if (apart(host) || (clips(host) && !at(host))) return 'none';
+    const passing = (
+      host: number,
+      unmeasured: boolean,
+    ): ReactHostEvidence['hosts'][number]['pointerEvents'] => {
+      if (apart(host)) return 'none';
+      if (unmeasured && host !== list && holds(list, host)) return 'none';
+      if (clips(host) && !at(host) && !(unmeasured && !nodes[host].rect)) return 'none';
       const { fade, testID, pointerEvents } = hosts[host];
       if (drag && !holds(host, list)) {
         if (fade === 'out') return 'none';
@@ -134,13 +152,19 @@ export function listCover(
       const passes = (host !== list && holds(host, list)) || typeOf(host).startsWith('RNS');
       return passes && pointerEvents !== 'none' ? 'box-none' : pointerEvents;
     };
-    const reached = hosts.map((host, i) => ({ ...host, pointerEvents: passing(i) }));
-    const hit = reactHitTest({ ...layout, hosts: reached }, (rect) => rect, true)(x, y);
+    const hitBy = (unmeasured: boolean) => {
+      const reached = hosts.map((host, i) => ({ ...host, pointerEvents: passing(i, unmeasured) }));
+      return reactHitTest({ ...layout, hosts: reached }, (rect) => rect, true, unmeasured)(x, y);
+    };
+    const onList = (hit: ReactHit) => hit === 'none' || (hit !== 'unresolved' && holds(list, hit));
+    const hit = hitBy(false);
     if (hit === 'unresolved') return hit;
-    if (hit === 'none' || holds(list, hit)) return undefined;
-    const takers = lineage[hit].filter(
-      (host) => at(host) && reached[host].pointerEvents !== 'box-none',
-    );
+    // A view whose frame this read lost may still lie over the list.
+    if (hit === 'none' || onList(hit)) return onList(hitBy(true)) ? undefined : 'unresolved';
+    // The drag scrolls a page that holds both the list and what lies over it, and that may bring the target.
+    if (drag && !drag.sideways && lineage[hit].some((at) => holds(at, list) && scrollsUp(at)))
+      return undefined;
+    const takers = lineage[hit].filter((host) => at(host) && passing(host, false) !== 'box-none');
     // iOS lists the list, so only a view that is sure to take the drag covers it. A native view of a type that is not
     // known here may pass touches on by rules of its own.
     const known = (host: number) => typeOf(host) === 'RCTView' || presentedKind(typeOf(host));
@@ -159,21 +183,28 @@ export function listCover(
     return { kind, holds: inner === undefined ? undefined : hosts[inner].testID };
   };
 
-  const isList = (host: number) => LIST_TYPES.has(typeOf(host));
-  let told = !paint.unknown.some(isList);
   // The list drawn last is the one in front.
   const lists = paint.order.filter(isList).reverse();
   if (drag) {
+    const { testID } = drag;
+    const same = all.filter((host) => testID !== undefined && hosts[host].testID === testID);
+    const own = same.length === 1 && isList(same[0]) ? same : undefined;
+    // iOS lists a pager as a scroll view too, often at the frame of the list on its page.
+    const pagers = drag.sideways ? all.filter((host) => isPager(typeOf(host))) : [];
+    const candidates = own ?? [...lists, ...paint.unknown.filter(isList), ...pagers];
+    if (candidates.some((host) => !nodes[host].rect || paint.unknown.includes(host)))
+      return undefined;
     // React may keep a list at the same place on a page that does not show. The drag is lost only if none gets it.
-    const covers = lists
-      .filter((list) => sameFrame(nodes[list].rect, drag.list, SAME_PLACE))
-      .map((list) => viewOver(list, drag.x, drag.y));
-    if (told && (!covers.length || covers.includes(undefined))) return 'clear';
+    const covers = candidates
+      .filter((host) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE))
+      .map((host) => viewOver(host, drag.x, drag.y));
+    // The two reads may place one list apart.
+    if (!covers.length) return undefined;
+    if (covers.includes(undefined)) return 'clear';
     const [cover] = covers;
-    return told && typeof cover === 'number' && !covers.includes('unresolved')
-      ? named(cover)
-      : undefined;
+    return typeof cover === 'number' && !covers.includes('unresolved') ? named(cover) : undefined;
   }
+  let told = !paint.unknown.some(isList);
   for (const list of lists) {
     const part = visiblePart(list);
     const cover =

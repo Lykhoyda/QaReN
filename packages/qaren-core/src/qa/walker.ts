@@ -169,6 +169,7 @@ import {
   behindAppAlert,
   insideAlert,
   elementFrame,
+  elementWindowOrigin,
   elementViewport,
   applicationFrame,
   isNativeInput,
@@ -590,7 +591,7 @@ export interface WalkerDeps {
     everyView(budgetMs?: number): Promise<Screen>;
     // Where [scroll] with these arguments would touch down now.
     dragStart(
-      direction: 'up' | 'down',
+      direction: ScrollDirection,
       distance?: number,
       within?: NativeNode['rect'],
     ): { x1: number; y1: number } | undefined;
@@ -1005,6 +1006,35 @@ const drawnUnread = (drawnCause: DrawnUnread) => ({ drawnText: 'unread', drawnCa
 // a later one this long after: a single read can land before a card renders or while it is still leaving.
 export const ABSENCE_SETTLE_MS = 1_000;
 export const SCROLL_ATTEMPTS = 6;
+
+// The drag a Scroll until sends next, and the list it is for, if the screen lists one.
+interface UntilDrag {
+  list: Element | undefined;
+  direction: ScrollDirection;
+  distance: number | undefined;
+  within: NativeNode['rect'];
+}
+
+// Undefined when the reading lost the frame of the list.
+function listedDrag(
+  { direction, distance, within }: UntilDrag,
+  list: Element,
+  screen: Screen,
+  reads: NonNullable<WalkerDeps['coverReads']>,
+): ListedDrag | undefined {
+  const frame = elementFrame(list);
+  const start = reads.dragStart(direction, distance, within);
+  if (!frame || !start) return undefined;
+  const { x, y } = elementWindowOrigin(list) ?? { x: 0, y: 0 };
+  const { testID } = list;
+  return {
+    list: { ...frame, x: frame.x - x, y: frame.y - y },
+    testID: screen.elements.filter((e) => e.testID === testID).length === 1 ? testID : undefined,
+    sideways: direction === 'left' || direction === 'right',
+    x: start.x1 - x,
+    y: start.y1 - y,
+  };
+}
 
 // The plan grammar refuses a sideways scroll without an until target, so only the until loop sees one.
 function verticalScroll(direction: ScrollDirection): 'down' | 'up' {
@@ -4867,44 +4897,23 @@ async function walkBlockScoped(
     }
     return look ? 'looked' : undefined;
   };
-  // The vertical drag a Scroll until for [target] sends from [within].
-  const untilDrag = (
-    target: Target,
-    screen: Screen,
-    towards: 'up' | 'down',
-    within: NativeNode['rect'],
-  ) => {
-    // Android's drag cannot hold still before it lifts, so a distance would not place the target.
-    const placement =
-      deps.platform === 'ios' && within ? scrollUntilPlacement(target, screen, within) : undefined;
-    const direction = placement?.direction ?? scrollUntilDirection(target, screen, towards);
-    return { placement, direction };
-  };
-  // What covers the list a quoted Scroll until would drag on iOS, [towards] when it drags up or down. As listCover
-  // answers; [held] says that the step waits for a cover of a list that iOS listed.
+  // What covers the list a quoted Scroll until would drag on iOS, as listCover answers. [drag] is the drag for a list that
+  // iOS lists; [held] says that the step waits for a cover of such a list.
   const listCovered = async (
     target: Target,
     screen: Screen,
-    towards: 'up' | 'down' | undefined,
+    drag: UntilDrag | undefined,
     held: boolean,
   ): Promise<ListCover | 'clear' | undefined> => {
     const reads = deps.coverReads;
     if (deps.platform !== 'ios' || !reads || target.quoted === undefined) return undefined;
-    let drag: ListedDrag | undefined;
-    if (screen.elements.some(isScrollContainer)) {
-      const container = scrollUntilContainer(target, screen);
-      const list = container && elementFrame(container);
-      if (!towards || !list) return 'clear';
-      const within = scrollUntilBand(target, screen);
-      const { placement, direction } = untilDrag(target, screen, towards, within);
-      const start = reads.dragStart(direction, placement?.distance, within);
-      if (!start) return 'clear';
-      drag = { list, x: start.x1, y: start.y1 };
-    }
+    const listed = screen.elements.some(isScrollContainer);
+    // A cover that iOS left the list out for is gone once iOS lists the list, also when nothing tells more.
+    const untold = listed && !held ? 'clear' : undefined;
+    const list = drag?.list && listedDrag(drag, drag.list, screen, reads);
+    if (listed && !list) return untold;
     const layout = await layoutRead(reads);
-    const over = layout && listCover(target, screen, layout, drag);
-    // A cover that iOS left the list out for is gone once iOS lists the list, also when the read does not tell.
-    return over ?? (drag && !held ? 'clear' : undefined);
+    return (layout && listCover(target, screen, layout, list)) ?? untold;
   };
   // The screenshot of a passed Wait, and whether another view may hide the element it counted.
   const coverNote = async (
@@ -8747,23 +8756,74 @@ async function walkBlockScoped(
             by: waited,
             since: -Infinity,
           };
+          // The drag this step sends next, or the reason why it has none.
+          const nextDrag = async (): Promise<UntilDrag | string> => {
+            const target = item.until!;
+            if (!sideways) {
+              const { screen } = observation;
+              const within = bandFor(item, target, screen);
+              // Android's drag cannot hold still before it lifts, so a distance would not place the target.
+              const placement =
+                deps.platform === 'ios' && within
+                  ? scrollUntilPlacement(target, screen, within)
+                  : undefined;
+              const direction =
+                placement?.direction ??
+                scrollUntilDirection(target, screen, verticalScroll(item.direction));
+              const list = scrollUntilContainer(target, screen);
+              return { list, direction, distance: placement?.distance, within };
+            }
+            let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
+            if (typeof current === 'string')
+              return `TARGET_NOT_FOUND: "${target.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`;
+            owner ??= current;
+            const behindAlert = behindAppAlert(current, observation.screen);
+            let band = horizontalScrollBand(current, observation.screen);
+            if (
+              !behindAlert &&
+              deps.platform === 'ios' &&
+              deps.hitProbe &&
+              band.status === 'overlay-cut' &&
+              (!band.band || scrollBandTooSmall(band.band, 'horizontal'))
+            ) {
+              const ground = await sidewaysGround(item, deadline, ownerNow);
+              observation = ground.observation;
+              if (ground.owner && ground.band) {
+                current = ground.owner;
+                band = ground.band;
+              }
+            }
+            scrollBands.set(item.line, band);
+            if (
+              !band.band ||
+              band.status === 'too-small' ||
+              scrollBandTooSmall(band.band, 'horizontal')
+            )
+              return `TARGET_NOT_FOUND: the list holding "${target.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`;
+            const placement = horizontalPlacement(target, observation.screen, current, sideways);
+            return {
+              list: current,
+              direction: placement?.direction ?? sideways,
+              distance: placement?.distance,
+              within: band.band,
+            };
+          };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
+            // A drag that expires before dispatch was never sent: the retry starts from this state.
+            const unsent = { owner, beforeScroll, lastDrag };
+            const listed = observation.screen.elements.some(isScrollContainer);
+            let next = listed && !waited ? await nextDrag() : undefined;
             const over = waited
               ? undefined
               : await listCovered(
                   item.until,
                   observation.screen,
-                  sideways ? undefined : verticalScroll(item.direction),
+                  typeof next === 'string' ? undefined : next,
                   covered?.listed === true,
                 );
             if (over === 'clear') covered = undefined;
-            else if (over)
-              covered = {
-                by: over,
-                since: covered?.since ?? deps.now(),
-                listed: observation.screen.elements.some(isScrollContainer),
-              };
+            else if (over) covered = { by: over, since: covered?.since ?? deps.now(), listed };
             if (covered) {
               const until = Math.min(covered.since + WAIT_BUDGET_MS, deadline);
               if (deps.now() + WAIT_POLL_MS >= until) {
@@ -8771,6 +8831,7 @@ async function walkBlockScoped(
                 // Without the await, a miss that unreached throws would skip the catch that re-walks the line.
                 return await unreached(coveredReason(covered.by, attempts), covered.by);
               }
+              ({ owner } = unsent);
               await pause(WAIT_POLL_MS);
               observation = await captureOnce(item, false, false, 'resolve', deadline);
               // Nothing was sent since the last read, so what changed on the screen is not this step's doing.
@@ -8781,81 +8842,20 @@ async function walkBlockScoped(
               found = await visible(observation);
               continue;
             }
-            let send: (context: QaDispatchContext) => Promise<ActResult>;
-            let row: Element | undefined;
-            // A drag that expires before dispatch was never sent: the retry starts from this state.
-            const unsent = { owner, beforeScroll, lastDrag };
-            if (sideways) {
-              let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
-              if (typeof current === 'string')
-                return unreached(
-                  `TARGET_NOT_FOUND: "${item.until.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`,
-                );
-              owner ??= current;
-              const behindAlert = behindAppAlert(current, observation.screen);
-              let band = horizontalScrollBand(current, observation.screen);
-              if (
-                !behindAlert &&
-                deps.platform === 'ios' &&
-                deps.hitProbe &&
-                band.status === 'overlay-cut' &&
-                (!band.band || scrollBandTooSmall(band.band, 'horizontal'))
-              ) {
-                const ground = await sidewaysGround(item, deadline, ownerNow);
-                observation = ground.observation;
-                if (ground.owner && ground.band) {
-                  current = ground.owner;
-                  band = ground.band;
-                }
-              }
-              row = current;
-              scrollBands.set(item.line, band);
-              if (
-                !band.band ||
-                band.status === 'too-small' ||
-                scrollBandTooSmall(band.band, 'horizontal')
-              )
-                return unreached(
-                  `TARGET_NOT_FOUND: the list holding "${item.until.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`,
-                );
-              const placement = horizontalPlacement(
-                item.until,
-                observation.screen,
-                current,
-                sideways,
-              );
-              const within = band.band;
-              send = (context) =>
-                deps.scroll(
-                  placement?.direction ?? sideways,
-                  context,
-                  placement?.distance,
-                  within,
-                  placement !== undefined,
-                );
-              beforeScroll = { screen: observation.screen, container: current };
-            } else {
-              const screen = observation.screen;
-              const within = bandFor(item, item.until, screen);
-              const { placement, direction } = untilDrag(
-                item.until,
-                screen,
-                verticalScroll(item.direction),
-                within,
-              );
+            next ??= await nextDrag();
+            if (typeof next === 'string') return unreached(next);
+            const { direction, distance, within } = next;
+            const row = sideways && next.list;
+            let endAtRest: EndAtRest = distance !== undefined;
+            if (direction === 'up' || direction === 'down') {
               const turned =
                 lastDrag !== undefined && (lastDrag.turned || lastDrag.direction !== direction);
-              send = (context) =>
-                deps.scroll(
-                  direction,
-                  context,
-                  placement?.distance,
-                  within,
-                  placement !== undefined && (turned ? 'always' : true),
-                );
+              if (endAtRest && turned) endAtRest = 'always';
               lastDrag = { direction, turned };
-              beforeScroll = { screen, container };
             }
+            beforeScroll = { screen: observation.screen, container: row || container };
+            const send = (context: QaDispatchContext) =>
+              deps.scroll(direction, context, distance, within, endAtRest);
             const beforeSignature = screenSignature(observation.screen);
             const before = observation.screen;
             let act: ActResult;
