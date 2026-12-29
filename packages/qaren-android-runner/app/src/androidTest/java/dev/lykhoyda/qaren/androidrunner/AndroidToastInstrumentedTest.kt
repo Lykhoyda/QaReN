@@ -35,6 +35,7 @@ class AndroidToastInstrumentedTest {
     private val device = UiDevice.getInstance(instrumentation)
     private lateinit var dispatcher: CommandDispatcher
     private lateinit var server: CommandServer
+    private var commandSeq = 0
 
     @Before
     fun serveTheFixture() {
@@ -42,43 +43,40 @@ class AndroidToastInstrumentedTest {
         RunnerRuntime.dispatcher = dispatcher
         server = CommandServer(0, null, RunnerAuthority(CAPABILITY, "toast", "toast", 1L, "toast", testPackage))
         server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
-        AndroidToastFixtureActivity.current = null
+        commandSeq = 0
         instrumentation.context.startActivity(
             Intent()
                 .setClassName(testPackage, AndroidToastFixtureActivity::class.java.name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        assertTrue(device.wait(Until.hasObject(By.text(AndroidToastFixtureActivity.TITLE)), 10_000))
+        assertTrue(device.wait(Until.hasObject(By.text(TOAST_FIXTURE_TITLE)), 10_000))
         awaitToastState("absent", 5_000L)
     }
 
     @After
     fun leaveFixture() {
-        AndroidToastFixtureActivity.current?.let { activity ->
-            instrumentation.runOnMainSync { activity.cancelToast() }
-        }
+        runCatching { sendFixtureCommand(TOAST_ACTION_CANCEL) }
         server.stop()
         device.pressHome()
     }
 
     @Test
     fun reportsTextToastWordsCustomToastUnreadabilityAndPostDismissalAbsence() {
-        val activity = checkNotNull(AndroidToastFixtureActivity.current)
         val markedWords = "Tulip \u2068total\u2069"
 
-        instrumentation.runOnMainSync { activity.showTextToast(markedWords) }
+        sendFixtureCommand(TOAST_ACTION_TEXT, markedWords)
         val shown = awaitToastState("shown", 5_000L)
         assertEquals(markedWords, shown.optString("text"))
         assertFalse(JSONObject(snapshotOverHttp(includeToast = false)).getJSONObject("data").has("toast"))
 
-        instrumentation.runOnMainSync { activity.cancelToast() }
+        sendFixtureCommand(TOAST_ACTION_CANCEL)
         awaitToastState("absent", 6_000L)
 
-        instrumentation.runOnMainSync { activity.showCustomToast("Custom toast body") }
+        sendFixtureCommand(TOAST_ACTION_CUSTOM, "Custom toast body")
         val custom = awaitToastState("unreadable", 5_000L)
         assertEquals("custom", custom.optString("reason"))
 
-        instrumentation.runOnMainSync { activity.cancelToast() }
+        sendFixtureCommand(TOAST_ACTION_CANCEL)
         awaitToastState("absent", 6_000L)
     }
 
@@ -132,6 +130,22 @@ class AndroidToastInstrumentedTest {
             ToastProbe.evaluate(testPackage, ToastProbe.parseToastQueue(android10Dump)),
         )
         assertNull(ToastProbe.parseToastQueue("Current Notification Manager state:\n  Toast Queue:\n    Malformed\n  \n"))
+    }
+
+    private fun sendFixtureCommand(action: String, words: String = "") {
+        val seq = ++commandSeq
+        instrumentation.context.startActivity(
+            Intent()
+                .setClassName(testPackage, AndroidToastFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(TOAST_EXTRA_ACTION, action)
+                .putExtra(TOAST_EXTRA_WORDS, words)
+                .putExtra(TOAST_EXTRA_SEQ, seq),
+        )
+        assertTrue(
+            "Timed out waiting for fixture command #$seq ($action)",
+            device.wait(Until.hasObject(By.text("$TOAST_FIXTURE_TITLE #$seq")), 5_000),
+        )
     }
 
     private fun awaitToastState(expected: String, budgetMs: Long): JSONObject {

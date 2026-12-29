@@ -35,6 +35,7 @@
         <activity
             android:name="dev.lykhoyda.qaren.androidrunner.AndroidToastFixtureActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

@@ -153,6 +153,7 @@ class ToastProbeTest {
                             written.addAndGet(step)
                             offset += step
                         }
+                        Thread.sleep(220L)
                         repeat(tailRepeats) {
                             out.write(tailChunk)
                             written.addAndGet(tailChunk.size)
@@ -166,7 +167,10 @@ class ToastProbeTest {
                 isDaemon = true
                 start()
             }
+            val earlyStart = System.nanoTime()
             val slice = ToastProbe.readNotificationHeader(Channels.newInputStream(pipe.source()), timeoutMs = 1_500L)
+            val earlyMs = (System.nanoTime() - earlyStart) / 1_000_000L
+            assertTrue("Header did not return before delayed 280 KiB tail (${earlyMs}ms)", earlyMs < 190L)
             writer.join(5_000L)
             assertTrue("Writer thread did not finish draining", !writer.isAlive)
             assertNull("Writer hit broken pipe: ${writerError.get()}", writerError.get())
@@ -188,7 +192,7 @@ class ToastProbeTest {
                     Channels.newOutputStream(pipe.sink()).use { out ->
                         out.write("Current Notification Manager state:\n  Toast Queue:\n".toByteArray(Charsets.UTF_8))
                         out.flush()
-                        Thread.sleep(160L)
+                        Thread.sleep(320L)
                         repeat(40) { out.write(tailChunk) }
                         out.flush()
                     }
@@ -199,8 +203,11 @@ class ToastProbeTest {
                 isDaemon = true
                 start()
             }
+            val timeoutStart = System.nanoTime()
             val slice = ToastProbe.readNotificationHeader(Channels.newInputStream(pipe.source()), timeoutMs = 60L)
+            val timeoutElapsedMs = (System.nanoTime() - timeoutStart) / 1_000_000L
             assertNull(slice)
+            assertTrue("Timeout did not return promptly (${timeoutElapsedMs}ms)", timeoutElapsedMs < 260L)
             writer.join(5_000L)
             assertTrue("Slow writer thread did not finish draining", !writer.isAlive)
             assertNull("Slow writer hit broken pipe after timeout: ${writerError.get()}", writerError.get())
