@@ -1132,9 +1132,18 @@ impl OfflineApp {
 
     fn assert_only_host_readings_and_plan_checks(&self) {
         let commands = self.commands();
-        let host = ["vm_stat", "sysctl", "cat /proc", "ps ", "node --version", "node <core>/qa/walk.js --preflight-stdin"];
+        let host = [
+            "vm_stat",
+            "sysctl",
+            "cat /proc",
+            "ps ",
+            "node --version",
+            "node <core>/qa/walk.js --preflight-stdin",
+        ];
         assert!(
-            commands.iter().all(|line| host.iter().any(|allowed| line.starts_with(allowed))),
+            commands
+                .iter()
+                .all(|line| host.iter().any(|allowed| line.starts_with(allowed))),
             "{commands:?}"
         );
     }
@@ -1474,20 +1483,49 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
     const IOS: &str = "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro";
     const ANDROID: &str = "the Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro";
     const MIXED: &str = "1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n3. Tap the first claim\n\u{2713} \"Claim 1\"\n";
-    const FAULT: &str = "1. Fail the next request to \"/claims\" with status 500\n2. Tap \"Claims\"\n";
+    const FAULT: &str =
+        "1. Fail the next request to \"/claims\" with status 500\n2. Tap \"Claims\"\n";
     const SIMULATOR: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
     let with_apk = format!("{ANDROID}, the APK file");
     let with_login = format!("{IOS}, the saved sign-in");
     let named = Some("made-up-key");
     for (plan, target, key, login, unchecked, model) in [
         (READ_ONLY_PLAN, &[][..], None, false, IOS, None),
-        (READ_ONLY_PLAN, &["--device", SIMULATOR, "--no-hold", "--no-build"][..], None, false, IOS, None),
-        (READ_ONLY_PLAN, &["--platform", "android"][..], None, false, ANDROID, None),
-        (READ_ONLY_PLAN, &["--platform", "android", "--app", "app.apk"][..], None, false, &with_apk, None),
+        (
+            READ_ONLY_PLAN,
+            &["--device", SIMULATOR, "--no-hold", "--no-build"][..],
+            None,
+            false,
+            IOS,
+            None,
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--platform", "android"][..],
+            None,
+            false,
+            ANDROID,
+            None,
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--platform", "android", "--app", "app.apk"][..],
+            None,
+            false,
+            &with_apk,
+            None,
+        ),
         (READ_ONLY_PLAN, &[][..], None, true, &with_login, None),
         (FAULT, &[][..], None, false, IOS, None),
         (MIXED, &[][..], named, false, IOS, Some("lines 2, 3: ")),
-        (MIXED, &[][..], named, true, &with_login, Some("lines 2, 3: ")),
+        (
+            MIXED,
+            &[][..],
+            named,
+            true,
+            &with_login,
+            Some("lines 2, 3: "),
+        ),
     ] {
         let app = OfflineApp::new(plan);
         if login {
@@ -1504,11 +1542,25 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
         assert_eq!(receipt["result"], "planned");
         assert_eq!(receipt["outcomes"]["not_checked"], unchecked);
         let said = String::from_utf8_lossy(&output.stderr);
-        assert!(said.contains(&format!("not checked: {unchecked}\n")), "{said}");
-        let needs = receipt["outcomes"].get("needs_model").map(|lines| lines.as_str().unwrap());
+        assert!(
+            said.contains(&format!("not checked: {unchecked}\n")),
+            "{said}"
+        );
+        let needs = receipt["outcomes"]
+            .get("needs_model")
+            .map(|lines| lines.as_str().unwrap());
         assert_eq!(needs.is_some(), model.is_some(), "{receipt}");
-        assert!(needs.unwrap_or_default().starts_with(model.unwrap_or_default()), "{receipt}");
-        assert_eq!(said.contains("needs the model: lines 2, 3: "), model.is_some(), "{said}");
+        assert!(
+            needs
+                .unwrap_or_default()
+                .starts_with(model.unwrap_or_default()),
+            "{receipt}"
+        );
+        assert_eq!(
+            said.contains("needs the model: lines 2, 3: "),
+            model.is_some(),
+            "{said}"
+        );
         app.assert_only_host_readings_and_plan_checks();
         // The inventory children read no plan line for the model; the child that judges the plan holds no key.
         assert_eq!(receipt["preflight_jev"]["calls"], 0);
@@ -1562,7 +1614,10 @@ fn a_development_build_dry_run_refuses_what_the_run_refuses() {
     assert_eq!(output.status.code(), Some(4), "{receipt}");
     assert_eq!(receipt["failure"]["code"], "JEV_UNREACHABLE");
     let detail = receipt["failure"]["detail"].as_str().unwrap();
-    assert!(detail.starts_with("the model must read line 2 of the plan"), "{detail}");
+    assert!(
+        detail.starts_with("the model must read line 2 of the plan"),
+        "{detail}"
+    );
     app.assert_only_host_readings_and_plan_checks();
 }
 
@@ -1573,19 +1628,40 @@ fn a_check_dry_run_rejects_flags_it_cannot_honor() {
     let simulator = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
     for (args, says) in [
         (&["pr", "12"][..], only),
-        (&["check", "--continue-from", "check-20261229T072214Z"], conflict),
+        (
+            &["check", "--continue-from", "check-20261229T072214Z"],
+            conflict,
+        ),
         (&["check", "--mock-scenario", "empty-claims"], conflict),
         (&["check", "--installed-app", "--hold"], conflict),
         (
-            &["check", "--installed-app", "--device", simulator, "--boot-device"],
+            &[
+                "check",
+                "--installed-app",
+                "--device",
+                simulator,
+                "--boot-device",
+            ],
             conflict,
         ),
         (
-            &["check", "--installed-app", "--device", simulator, "--restart-device"],
+            &[
+                "check",
+                "--installed-app",
+                "--device",
+                simulator,
+                "--restart-device",
+            ],
             conflict,
         ),
         (
-            &["check", "--installed-app", "--device", simulator, "--shutdown-device-on-exit"],
+            &[
+                "check",
+                "--installed-app",
+                "--device",
+                simulator,
+                "--shutdown-device-on-exit",
+            ],
             conflict,
         ),
     ] {
