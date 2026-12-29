@@ -239,6 +239,10 @@ pub enum GroupPresence {
     Unknown,
 }
 
+// Group -1, as ps on Linux prints it. The kernel shows it for a process that it removes, but also for a living one
+// that another of its threads replaces, so skipping the row could call a living group gone.
+const NO_GROUP: &str = "4294967295";
+
 pub fn group_presence(runner: &mut dyn Runner, pgid: i32) -> GroupPresence {
     group_presence_until(runner, pgid, None)
 }
@@ -269,9 +273,18 @@ pub(crate) fn group_presence_until(
     let mut pids = std::collections::HashSet::new();
     for row in output.stdout.lines() {
         let cols: Vec<_> = row.split_whitespace().collect();
-        if cols.len() != 3
-            || !cols[0].parse::<i32>().is_ok_and(|id| id > 0)
-            || !cols[1].parse::<i32>().is_ok_and(|id| id >= 0)
+        let group = match cols.as_slice() {
+            [pid, NO_GROUP, _] => pid
+                .parse()
+                .ok()
+                .and_then(|pid| crate::exec::group_of(pid).ok()),
+            [_, group, _] => group.parse().ok().filter(|id| *id >= 0).map(Some),
+            _ => None,
+        };
+        let Some(group) = group else {
+            return GroupPresence::Unknown;
+        };
+        if !cols[0].parse::<i32>().is_ok_and(|id| id > 0)
             || !pids.insert(cols[0].parse::<i32>().ok())
             // macOS prints `?` for a process caught mid-exec or mid-exit; its pgid still counts.
             || !cols[2].starts_with(['R', 'S', 'D', 'T', 't', 'Z', 'X', 'I', 'W', 'U', '?'])
@@ -282,7 +295,7 @@ pub(crate) fn group_presence_until(
         {
             return GroupPresence::Unknown;
         }
-        present |= cols[1].parse::<i32>().ok() == Some(pgid);
+        present |= group == Some(pgid);
     }
     if present {
         GroupPresence::Present
