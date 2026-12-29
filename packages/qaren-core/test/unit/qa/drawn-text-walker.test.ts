@@ -506,7 +506,7 @@ test('a text sharing letters in another case with a runtime input is read, and i
   );
   assert.equal(
     ledger.failure?.suggestion,
-    'If the app cuts this text on purpose, check the part it draws: ✓ "Add your ••• n"',
+    'If the app cuts this text on purpose, check a part the screen draws in full.',
   );
   assert.doesNotMatch(JSON.stringify([ledger, device.rows, device.notes]), /\bpolicy\b/iu);
 });

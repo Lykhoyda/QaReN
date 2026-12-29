@@ -6812,14 +6812,14 @@ whitespace-delimited token containing it. Numeric runs must occur contiguously
 in the code after removing whitespace, punctuation and symbols, including single
 digits: filling `48-15` protects a standalone `4`. Secure-text fragments match
 any three or more contiguous characters of the value, punctuation included and
-within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Reports, logs and model
-requests hide text fragments in any letter case: `CANARY` for a typed `hunter-canary`, and
-`SCHMIDT` for the runtime input `anna.schmidt@example.com`. Saved blocks, the decision to
-withhold a picture or video and the decision to read a [drawn text](#drawn-text-on-ios)
-compare fragments as typed. The failure codes QaReN reads back, such as `UNVERIFIED_FILL`,
-and its identity tokens stay readable when only a fragment matches them, unless the value
-contains the whole code or token. Fragment masks do not establish complete-value identity in
-model comparisons.
+within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Reports, the screen
+check's own log lines and model requests hide text fragments in any letter case: `CANARY` for a
+typed `hunter-canary`, and `SCHMIDT` for the runtime input `anna.schmidt@example.com`. Saved
+blocks, the decision to withhold a picture or video and the decision to read a
+[drawn text](#drawn-text-on-ios) compare fragments as typed. The failure codes QaReN reads back,
+such as `UNVERIFIED_FILL`, and its identity tokens stay readable when only a fragment matches
+them, unless the value contains the whole code or token. Fragment masks do not establish
+complete-value identity in model comparisons.
 Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
 or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` and
 `Company` this way from the start of the run, and a phrase check, wait or scroll that names such a word
@@ -10900,7 +10900,8 @@ What a listed text does in a run:
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
-  the questions sent to Jev.
+  the questions sent to Jev. When a word or value around it is also private because of a
+  runtime input or a typed password, that word or value is masked whole.
 - In QaReN's logs, the first words of a listed text at the end of a line are masked too,
   because the rest can follow on the next line. With `Robin Hood` listed, a line that ends in
   "Robin" loses that word.

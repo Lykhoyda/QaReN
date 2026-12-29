@@ -1799,10 +1799,6 @@ pub fn listed_texts() -> Vec<String> {
     capture_input_scope().map_or_else(Vec::new, |scope| scope.listed())
 }
 
-pub fn redact_listed(line: &str) -> String {
-    crate::listed::mask(line, &listed_texts())
-}
-
 // Apps show a declared e-mail in parts or encoded, so each derived form is redacted with it.
 fn email_forms(value: &str) -> Vec<String> {
     let whole = value.trim();

@@ -125,6 +125,70 @@ test('private values that a listed text joins leave no part of any of them reada
   );
 });
 
+// The privacy a run holds after it typed the value, as a runtime input or into a password field.
+function typedAs(kind: 'input' | 'password', value: string, listed: string[]): ObservedPrivacy {
+  const privacy = new ObservedPrivacy([value]);
+  if (kind === 'input') privacy.classifyInputs([value]);
+  else {
+    privacy.concealFallback(value, true);
+    privacy.didFill(value);
+  }
+  privacy.listTexts(listed);
+  return privacy;
+}
+
+// Intent: AI-799, and the rule that a part of a typed value is hidden in any letter case. A value that is typed and
+// listed is hidden by both: only the typed value's rule covers a part of it, and only the list its full-width form.
+test('a value that is typed and listed is hidden in every letter case by either rule', () => {
+  for (const [value, ...shown] of [
+    ['schmidt', 'SCHMIDT', 'Schmidt', 'SCHMI', 'ＳＣＨＭＩＤＴ'],
+    ['SCHMIDT', 'schmidt', 'Midt', 'ｓｃｈｍｉｄｔ'],
+    ['Weiß', 'WEISS', 'WEIẞ', 'WEI', 'ＷＥＩＳＳ'],
+    ['ELİF', 'elif', 'Elif', 'LIF', 'ｅｌｉｆ'],
+  ])
+    for (const kind of ['input', 'password'] as const) {
+      const set = typedAs(kind, value, [value]).privateSet();
+      for (const text of shown)
+        for (const policy of ['model', 'durable', 'identifier'] as const)
+          assert.deepEqual(
+            matchPrivate(`Back ${text} Step`, set, policy),
+            { text: 'Back ••• Step', hit: true },
+            `${kind} ${value} ${text} ${policy}`,
+          );
+    }
+});
+
+// Intent: AI-799, and the rule that a part of a typed value is hidden in any letter case. The mask over a listed text
+// must not cut a word that holds more of a typed value, or the rest of the word is too short to be known as a part.
+test('a listed text inside a typed value leaves no rest of that value readable', () => {
+  for (const [value, listed, ...shown] of [
+    ['Schmidt9x', 'Schmidt', 'SCHMIDT9X', 'schmidt9', 'xSchmidt9'],
+    ['Weiß-77', 'Weiß', 'WEISS-7', 'WEIẞ-7'],
+    ['anna.schmidt@example.com', 'Schmidt', 'A.SCHMIDT', 'a.Schmidt'],
+    ['elif.kaya@example.com', 'Elif', 'ELİF.K', 'Elif.k'],
+  ])
+    for (const kind of ['input', 'password'] as const) {
+      const set = typedAs(kind, value, [listed]).privateSet();
+      for (const text of shown)
+        for (const policy of ['model', 'durable', 'identifier'] as const)
+          assert.deepEqual(
+            matchPrivate(`Back ${text} Step`, set, policy),
+            { text: 'Back ••• Step', hit: true },
+            `${kind} ${listed} in ${text} ${policy}`,
+          );
+    }
+});
+
+// Intent: AI-799. Jev compares texts by their tokens, so a token stands for the listed text alone, never for a longer
+// text that also holds a part of a typed value.
+test('a judge token for a listed text covers nothing more', () => {
+  const mask = typedAs('password', 'Hood-4711', ['Robin Hood']).maskForModel([], []);
+  const token = mask.apply('Robin Hood');
+  assert.match(token, /^\[QAREN_VALUE_\d\]$/);
+  assert.equal(mask.apply('Hello ROBIN HOOD today'), `Hello ${token} today`);
+  assert.equal(mask.apply('Hello Robin Hood-47 today'), 'Hello ••• today');
+});
+
 test('a list is one to fifty different texts of at most 256 bytes without control characters', () => {
   assert.deepEqual(parsePrivateOnScreen(undefined), []);
   assert.deepEqual(parsePrivateOnScreen({ texts: ['Robin'] }), ['Robin']);

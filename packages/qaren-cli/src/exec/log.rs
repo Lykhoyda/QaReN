@@ -887,6 +887,29 @@ mod command_log_tests {
         );
     }
 
+    // Source: AI-799. A test input that is also listed, or holds a listed text, is hidden whole in a kept log in every
+    // letter case.
+    #[test]
+    fn a_test_input_that_is_listed_too_is_hidden_whole_in_every_letter_case() {
+        let dir = crate::test_tmp::TestDir::new("log-listed-input");
+        let path = dir.join("core.log");
+        let scope = std::sync::Arc::new(
+            crate::redact::InputValues::from_values(vec!["Weiß-4711".into(), "Elif".into()])
+                .with_listed(vec!["Weiß".into(), "Elif".into()]),
+        );
+        crate::redact::with_input_scope(scope, || {
+            let mut log = CommandLog::create(&path).unwrap();
+            log.write("a WEIẞ-4711 b WEISS-4711 c weiß-4711 d\ne ELİF f elif g Ｅｌｉｆ h\n".as_bytes())
+                .unwrap();
+            log.finish().unwrap();
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "a [REDACTED_INPUT] b [REDACTED_INPUT] c [REDACTED_INPUT] d\n\
+             e [REDACTED_INPUT] f [REDACTED_INPUT] g [REDACTED_INPUT] h\n"
+        );
+    }
+
     fn kept_log(listed: &[&str], chunks: &[&str]) -> Vec<String> {
         let dir = crate::test_tmp::TestDir::new("log-lines");
         let path = dir.join("core.log");

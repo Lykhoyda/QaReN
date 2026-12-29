@@ -578,100 +578,99 @@ export function matchPrivate(
     set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
   );
   if (!rules.length && !fragments.length && !listed.length) return { text, hit: false };
-  let hit = false;
-  const parts: { text: string; masked: boolean }[] = [];
-  let offset = 0;
-  if (rules.length || listed.length) {
-    const folded = foldCase(rules.some((rule) => rule.anyCase) ? text : '');
-    const matches = rules
-      .flatMap((rule) =>
-        [...(rule.anyCase ? folded.text : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
-          (match) => {
-            const start = rule.anyCase ? folded.starts[match.index] : match.index;
-            const end = rule.anyCase
-              ? folded.ends[match.index + match[0].length - 1]
-              : match.index + match[0].length;
-            return { start, end, rule, exact: forms(rule.value).includes(text.slice(start, end)) };
-          },
-        ),
-      )
-      .map((match) => ({ ...match, listed: false }))
-      .concat(
-        listed.map(({ start, end, value }) => ({
-          start,
-          end,
-          rule: { pattern: value, length: value.length, anyCase: true, value, input: false },
-          exact: false,
-          listed: true,
-        })),
-      )
-      .sort(
-        (a, b) =>
-          a.start - b.start ||
-          b.end - a.end ||
-          Number(b.exact) - Number(a.exact) ||
-          b.rule.length - a.rule.length,
+  const sharesPart = (word: string): boolean => {
+    const shown = partsAnyCase
+      ? foldCase(
+          word.replace(OWN_WORDS, (own) =>
+            fragments.some((value) => value.includes(foldCase(own).text)) ? own : '\0',
+          ),
+        ).text
+      : word;
+    return fragments.some((value) => {
+      const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
+      if (/^\d+$/u.test(value) || /^\d{3,}$/u.test(digits))
+        return (word.match(/\d+/gu) ?? []).some((candidate) => digits.includes(candidate));
+      const letters = [...value];
+      return letters.some(
+        (_, index) =>
+          index + SHORT <= letters.length &&
+          shown.includes(letters.slice(index, index + SHORT).join('')),
       );
-    // Private texts that overlap leave no part of any of them readable once one of them is listed.
-    const stretches: { end: number; listed: boolean }[] = [];
-    for (const match of matches) {
-      const last = stretches.at(-1);
-      stretches.push(
-        last && match.start < last.end
-          ? Object.assign(last, {
-              end: Math.max(last.end, match.end),
-              listed: last.listed || match.listed,
-            })
-          : { end: match.end, listed: match.listed },
-      );
-    }
-    for (const [index, { start, end, rule, exact }] of matches.entries()) {
-      if (start < offset) continue;
-      parts.push({ text: text.slice(offset, start), masked: false });
-      parts.push({
-        text: policy === 'model' && (!rule.input || exact) ? (token?.(rule.value) ?? MASK) : MASK,
-        masked: true,
-      });
-      const stretch = stretches[index];
-      offset = stretch.listed ? stretch.end : end;
-      hit = true;
-    }
-  }
-  parts.push({ text: text.slice(offset), masked: false });
-  const projected = parts
-    .map((part) =>
-      part.masked || !fragments.length
-        ? part.text
-        : part.text.replace(/\S+/gu, (match) => {
-            const shown = partsAnyCase
-              ? foldCase(
-                  match.replace(OWN_WORDS, (word) =>
-                    fragments.some((value) => value.includes(foldCase(word).text)) ? word : '\0',
-                  ),
-                ).text
-              : match;
-            if (
-              !fragments.some((value) => {
-                const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
-                if (/^\d+$/u.test(value) || /^\d{3,}$/u.test(digits))
-                  return (match.match(/\d+/gu) ?? []).some((candidate) =>
-                    digits.includes(candidate),
-                  );
-                const letters = [...value];
-                return letters.some(
-                  (_, index) =>
-                    index + SHORT <= letters.length &&
-                    shown.includes(letters.slice(index, index + SHORT).join('')),
-                );
-              })
-            )
-              return match;
-            hit = true;
-            return MASK;
-          }),
+    });
+  };
+  const folded = foldCase(rules.some((rule) => rule.anyCase) ? text : '');
+  const matches = rules
+    .flatMap((rule) =>
+      [...(rule.anyCase ? folded.text : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
+        (match) => {
+          const start = rule.anyCase ? folded.starts[match.index] : match.index;
+          const end = rule.anyCase
+            ? folded.ends[match.index + match[0].length - 1]
+            : match.index + match[0].length;
+          return { start, end, rule, exact: forms(rule.value).includes(text.slice(start, end)) };
+        },
+      ),
     )
-    .join('');
-  return { text: projected, hit };
+    .map((match) => ({ ...match, listed: false }));
+  type Match = (typeof matches)[number];
+  const inOrder = (a: Match, b: Match): number =>
+    a.start - b.start ||
+    b.end - a.end ||
+    Number(b.exact) - Number(a.exact) ||
+    b.rule.length - a.rule.length;
+  matches.sort(inOrder);
+  // The words that hold a part of a typed value are found before a listed text is masked: its mask would cut such a
+  // word, and the rest of it can be too short to be known as a part.
+  const words: Match[] = [];
+  let from = 0;
+  for (const { start, end } of [...matches, { start: text.length, end: text.length }]) {
+    if (start < from) continue;
+    for (const word of fragments.length ? text.slice(from, start).matchAll(/\S+/gu) : [])
+      if (sharesPart(word[0]))
+        words.push({
+          start: from + word.index,
+          end: from + word.index + word[0].length,
+          rule: { pattern: '', length: 0, anyCase: partsAnyCase, value: '', input: true },
+          exact: false,
+          listed: false,
+        });
+    from = end;
+  }
+  const hidden = [
+    ...matches,
+    ...words,
+    ...listed.map(({ start, end, value }) => ({
+      start,
+      end,
+      rule: { pattern: value, length: value.length, anyCase: true, value, input: false },
+      exact: false,
+      listed: true,
+    })),
+  ].sort(inOrder);
+  // Private texts that overlap leave no part of any of them readable once one of them is listed.
+  const stretches: { end: number; listed: boolean }[] = [];
+  for (const match of hidden) {
+    const last = stretches.at(-1);
+    stretches.push(
+      last && match.start < last.end
+        ? Object.assign(last, {
+            end: Math.max(last.end, match.end),
+            listed: last.listed || match.listed,
+          })
+        : { end: match.end, listed: match.listed },
+    );
+  }
+  let projected = '';
+  let offset = 0;
+  for (const [index, { start, end, rule, exact }] of hidden.entries()) {
+    if (start < offset) continue;
+    const upTo = stretches[index].listed ? stretches[index].end : end;
+    // A token stands for one value, so a mask that covers more than that value carries none.
+    const named = policy === 'model' && (!rule.input || exact) && upTo === end;
+    projected += text.slice(offset, start) + ((named ? token?.(rule.value) : undefined) ?? MASK);
+    offset = upTo;
+  }
+  return { text: projected + text.slice(offset), hit: hidden.length > 0 };
 }
 
 export function planLineBody(text: string): string {
