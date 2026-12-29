@@ -5,10 +5,12 @@
 package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -60,7 +62,9 @@ class AndroidToastInstrumentedTest {
         device.pressHome()
     }
 
+    // Android 10 and older keep no words for any toast, so the reader can never report one as shown there.
     @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.R)
     fun reportsTextToastWordsCustomToastUnreadabilityAndPostDismissalAbsence() {
         val markedWords = "Tulip \u2068total\u2069"
 

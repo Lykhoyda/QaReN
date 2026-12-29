@@ -128,8 +128,8 @@ class ToastProbeTest {
             )
         }
 
-        // 2. Writer sends 256 KiB (> 64 KiB kernel pipe buffer) after the toast header; reader returns the header
-        // early AND drains the full 256 KiB to EOF so the writer sees zero Broken pipe (Android 6-9 safety).
+        // 2. Writer sends about 290 KiB (> 64 KiB kernel pipe buffer) after the toast header; reader returns the header
+        // early AND drains all of it to EOF so the writer sees zero Broken pipe (Android 6-9 safety).
         Pipe.open().let { pipe ->
             val headerBytes = (
                 "Current Notification Manager state:\n" +
