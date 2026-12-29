@@ -1,7 +1,7 @@
 // Screens of the iOS Test App with a bar of its own (React Native's InputAccessoryView) docked on the open keyboard, as
 // the runner and React reported them. The character keys and unnamed wrappers of the app's own window are left out, and
 // so are React's views outside the bars. React lists every bar of the app, docked or not; `row` and `box` keep the docked
-// one alone.
+// one alone. `controls` lists what React says of the buttons of a bar that give no testID; `row` alone has such buttons.
 import { readFileSync } from 'node:fs';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import type { Screen } from '../../../dist/qa/screen.js';
@@ -20,6 +20,7 @@ export interface BarScreen {
   short: BarRow[];
   everyView: BarRow[];
   hosts: HostFact[];
+  controls?: { role: string; text: string; hostIndex: number }[];
 }
 
 const bars = (phone: string): Record<string, BarScreen> =>
@@ -61,7 +62,10 @@ export async function barReading(
       snapshotVerdict: { state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: [] },
       keyboardVisible: true,
     }),
-    // A walk reads React's hosts with every view only.
-    react: async () => (withReact ? { hostEvidence: rawHosts(bar) } : {}),
+    // A walk reads React's hosts with every view only, and its controls each time.
+    react: async () => ({
+      interactive: structuredClone(bar.controls ?? []),
+      ...(withReact ? { hostEvidence: rawHosts(bar) } : {}),
+    }),
   });
 }

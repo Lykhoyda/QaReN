@@ -1462,6 +1462,12 @@
         [11, "RCTText", null, [101, 13.666666507720947, 78, 17], {"ownLayer": true, "clips": true, "order": 0}],
         [12, "RCTText", null, [196, 13.666666507720947, 78, 17], {"ownLayer": true, "clips": true, "order": 0}],
         [13, "RCTText", null, [291, 13.666666507720947, 78, 17], {"ownLayer": true, "clips": true, "order": 0}]
+      ],
+      "controls": [
+        {"role": "button", "text": "Near chip", "capabilities": {"press": true, "fill": false}, "hostIndex": 10},
+        {"role": "button", "text": "Next chip", "capabilities": {"press": true, "fill": false}, "hostIndex": 11},
+        {"role": "button", "text": "Cut chip", "capabilities": {"press": true, "fill": false}, "hostIndex": 12},
+        {"role": "button", "text": "Far chip", "capabilities": {"press": true, "fill": false}, "hostIndex": 13}
       ]
     },
     "box": {

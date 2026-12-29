@@ -139,6 +139,37 @@ test('a Wait passes on the words in view in a scrolling row of the bar, and fail
   for (const quoted of ['Cut chip', 'Far chip']) await fails(quoted, row);
 });
 
+// The recorded row, moved along by a drag.
+const scrolled = (by: number): BarScreen => {
+  const row = recordedBar('row');
+  const content = row.hosts.findIndex(([, type]) => type === 'RCTScrollContentView');
+  // Each view is listed after the one it lies in.
+  const moving = new Set([content]);
+  row.hosts.forEach(([on], i) => on !== null && moving.has(on) && moving.add(i));
+  for (const i of moving) row.hosts[i][3]![0] -= by;
+  for (const [, type, , label, frame] of [...row.short, ...row.everyView])
+    if (label?.endsWith(' chip') && (type === 'Button' || frame[2] === 380)) frame[0] -= by;
+  return row;
+};
+
+test('a Wait fails on a word scrolled out of a row of the bar, though the views around the row keep its name', async () => {
+  // Device QA saw such a Wait pass on the first word of a row that stood scrolled along by 190.
+  const buttons = scrolled(190);
+  const labels = scrolled(190);
+  for (const row of [...labels.short, ...labels.everyView])
+    if (row[1] === 'Button' && row[3]?.endsWith(' chip')) row[1] = 'Other';
+  labels.controls = [];
+  for (const row of [buttons, labels]) {
+    for (const quoted of ['Near chip', 'Next chip']) await fails(quoted, row);
+    for (const quoted of ['Cut chip', 'Far chip']) await passes(quoted, row);
+  }
+});
+
+test('a Wait counts a word that a row of the bar scrolls past the edge of the screen by its middle', async () => {
+  await passes('Near chip', scrolled(44));
+  await fails('Near chip', scrolled(46));
+});
+
 // The view iOS docks a bar in, as the runner's ordinary reading leaves it out when iOS gives it no label.
 const unheld = (rows: BarRow[]): BarRow[] => {
   const [holder] = rows.findLast(([, , testID]) => testID === 'inputView')!;

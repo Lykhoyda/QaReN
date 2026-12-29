@@ -1153,6 +1153,8 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   if (!inAlert && !touch?.onTop(element)) return false;
   const ownIcons = touch?.ownIcons(element) ?? [];
   const listedAt = screen.elements.indexOf(element);
+  // A row of the bar can be scrolled so that a word stands partly outside the screen, where no view holds it whole.
+  const shown = bar ? clip(frame, viewport) : frame;
   return !screen.elements.some((other, i) => {
     // iOS alone proves only a row listed under the element to be its content: it can list a field inside the element and
     // a view drawn over it the same way, both beside the element and inside its frame.
@@ -1173,7 +1175,7 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     // Neither of these tells a cover, so React's answer above stands for both. iOS lists see-through views of the whole
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
-    if ((!bar && holds(rect, open)) || (i < listedAt && holds(rect, frame))) return false;
+    if ((!bar && holds(rect, open)) || (i < listedAt && holds(rect, shown))) return false;
     // iOS lists the shapes an SVG draws under the SVG's own row, in frames React does not report.
     const drawnBy = ancestorsOf(other).flatMap((holder) => elementFrame(holder) ?? []);
     if (drawnBy.some((holder) => ownIcons.some((icon) => nearRect(holder, icon)))) return false;
@@ -3022,14 +3024,30 @@ function textIdentities(quoted: string, screen: Screen): number {
 
 // The single elements whose own text is the quoted text.
 function equalTextCarriers(quoted: string, screen: Screen): Element[] {
-  return literalTextProjection(screen).elements.filter(
+  const carriers = literalTextProjection(screen).elements.filter(
     (e) =>
       contributesLiteralText(e) &&
       (e.kind === 'input' && e.value !== undefined
         ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
         : e.label) === quoted,
   );
+  return [...new Set(carriers.flatMap((carrier) => wordsOnBar(carrier, screen)))];
 }
+
+// On a docked bar, what holds the words of a [carrier]. The iOS runner names a view without a label after the first one
+// it finds inside, in view or not, and React's role for that one can reach the view as well. So the view around a row
+// stays in sight under a word that is scrolled out of the row.
+function wordsOnBar(carrier: Element, screen: Screen): Element[] {
+  if (carrier.nativeKind !== 'other' || !onDockedBar(carrier)) return [carrier];
+  const named = screen.elements.filter(
+    (e) => e.label === carrier.label && ancestorsOf(e).includes(carrier),
+  );
+  const own = named.filter((e) => !named.some((inner) => ancestorsOf(inner).includes(e)));
+  return own.length ? own : [carrier];
+}
+
+const onDockedBar = (element: Element): boolean =>
+  !!(dockedBarOf(element) ?? possibleDockedBarOf(element));
 
 export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHits): LiteralVerdict {
   if (target.quoted === undefined) return 'fail';
@@ -3294,8 +3312,7 @@ export function waitCover(
 // Whether a reading of every view could count a Wait's target as seen where this ordinary one does not: right above the
 // iOS keyboard, or on an app's bar docked on it.
 export function everyViewMayShow(target: Target, screen: Screen, hits?: OverlayHits): boolean {
-  const onBar = (element: Element) => !!(dockedBarOf(element) ?? possibleDockedBarOf(element));
-  if (screen.keyboardDrawnTop === undefined && !screen.elements.some(onBar)) return false;
+  if (screen.keyboardDrawnTop === undefined && !screen.elements.some(onDockedBar)) return false;
   const listed = { ...screen, everyView: screen.everyView ?? ('assumed' as const) };
   try {
     return targetVisible(target, listed, hits) || !!wrapperPresence(target, listed, hits);
