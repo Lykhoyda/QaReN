@@ -785,17 +785,27 @@ fn core_group_inventory_reads_a_process_whose_state_ps_cannot_report() {
 // The bug: one row whose group Linux no longer names, for a process that ends or replaces itself, made the whole
 // list unknown, so cleanup kept the lease of a group that was gone.
 #[test]
+#[cfg(target_os = "linux")]
 fn a_row_without_a_group_counts_only_for_the_group_the_kernel_still_names() {
+    use std::os::unix::process::CommandExt;
+    // A group of its own: the one this test inherits can be 1, which cleanup refuses.
+    let child = TestProcesses {
+        owner: std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+        groups: Vec::new(),
+    };
     let mut ended = std::process::Command::new("true").spawn().unwrap();
     ended.wait().unwrap();
-    // SAFETY: getpgid only reads.
-    let (living, group) = (std::process::id(), unsafe { libc::getpgid(0) });
+    let (living, ended) = (child.owner.id() as i32, ended.id() as i32);
     for (pid, recorded, told) in [
-        (ended.id(), 9000, "absent"),
-        (living, 9000, "absent"),
+        (ended, ended, "absent"),
+        (living, ended, "absent"),
         (
             living,
-            group,
+            living,
             "unresolved: process group remains but its leader ownership is unproven",
         ),
     ] {

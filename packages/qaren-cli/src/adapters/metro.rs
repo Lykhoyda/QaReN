@@ -274,7 +274,7 @@ pub(crate) fn group_presence_until(
     for row in output.stdout.lines() {
         let cols: Vec<_> = row.split_whitespace().collect();
         let group = match cols.as_slice() {
-            [pid, NO_GROUP, _] => pid
+            [pid, NO_GROUP, _] if cfg!(target_os = "linux") => pid
                 .parse()
                 .ok()
                 .and_then(|pid| crate::exec::group_of(pid).ok()),
