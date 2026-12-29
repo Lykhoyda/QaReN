@@ -4,11 +4,61 @@ pub(crate) fn set_redaction_key(key: Option<String>) {
     let _ = REDACTION_KEY.set(key);
 }
 
-pub fn redact_api_key(raw: &str) -> String {
+fn api_key() -> Option<String> {
     match REDACTION_KEY.get() {
-        Some(key) => redact_known_key(raw, key.as_deref()),
-        None => redact_known_key(raw, std::env::var("TYPESAFE_API_KEY").ok().as_deref()),
+        Some(key) => key.clone(),
+        None => std::env::var("TYPESAFE_API_KEY").ok(),
     }
+}
+
+pub fn redact_api_key(raw: &str) -> String {
+    redact_known_key(raw, api_key().as_deref())
+}
+
+pub(crate) fn redact_receipt_api_key(json: String) -> String {
+    redact_receipt_key(json, api_key().as_deref())
+}
+
+// Value by value: over the serialized receipt a short key such as "0" also rewrites numbers and JSON syntax. Member
+// names and the fields kept here are QaReN's own words.
+fn redact_receipt_key(json: String, key: Option<&str>) -> String {
+    const KEPT: [&str; 8] = [
+        "/schema",
+        "/verb",
+        "/run_id",
+        "/result",
+        "/phase",
+        "/emitted_at",
+        "/failure/phase",
+        "/failure/code",
+    ];
+    fn mask(value: &mut serde_json::Value, path: &str, key: &str) {
+        match value {
+            serde_json::Value::String(text) if !KEPT.contains(&path) => {
+                *text = redact_known_key(text, Some(key));
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter_mut().enumerate() {
+                    mask(item, &format!("{path}/{index}"), key);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (name, item) in map {
+                    mask(item, &format!("{path}/{name}"), key);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(key) = key.filter(|key| !is_blank_key(key)) else {
+        return json;
+    };
+    // A text that cannot be read back is masked whole rather than printed with the key.
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return redact_known_key(&json, Some(key));
+    };
+    mask(&mut value, "", key);
+    serde_json::to_string_pretty(&value).unwrap_or_else(|_| redact_known_key(&json, Some(key)))
 }
 
 // JavaScript's trim set, which is what the core's Jev client calls a blank key: unlike Rust's, it takes U+FEFF and
@@ -19,7 +69,7 @@ pub(crate) fn is_blank_key(key: &str) -> bool {
 }
 
 pub fn redact_known_key(raw: &str, key: Option<&str>) -> String {
-    // Masking a blank key would replace the spaces or line breaks of a JSON receipt.
+    // Masking a blank key would replace every space or line break.
     let Some(key) = key.filter(|k| !is_blank_key(k)) else {
         return raw.to_string();
     };
@@ -864,6 +914,26 @@ mod tests {
             redact_secrets("TYPESAFE_API_KEY=secret"),
             "TYPESAFE_API_KEY=<redacted>"
         );
+    }
+
+    // Intent: A4 of the development dry run plan: any usable key leaves a readable receipt, and is still masked.
+    #[test]
+    fn a_one_character_key_is_masked_in_receipt_words_and_leaves_its_numbers_and_envelope() {
+        let mut receipt = crate::receipt::Receipt::new(
+            "check",
+            "none",
+            crate::receipt::ReceiptResult::Planned,
+            "planned",
+            "2026-12-29T20:09:00Z".into(),
+        );
+        receipt.commands_executed = 10;
+        receipt.next_action = "wait 10 s".into();
+        let safe = super::redact_receipt_key(durable_json(&receipt).unwrap(), Some("0"));
+        let read: serde_json::Value = serde_json::from_str(&safe).unwrap();
+        assert_eq!(read["commands_executed"], 10);
+        assert_eq!(read["emitted_at"], "2026-12-29T20:09:00Z");
+        assert_eq!(read["schema"], "qaren/1");
+        assert_eq!(read["next_action"], "wait 1[REDACTED_SECRET] s");
     }
 
     #[test]

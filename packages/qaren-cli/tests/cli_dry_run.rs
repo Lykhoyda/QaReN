@@ -1033,7 +1033,7 @@ const PHONE: &str = "00008130-0000000000000001";
 const PHONE_TARGET: &[&str] = &["--device", PHONE, "--team", "ABCDE12345"];
 const READ_ONLY_PLAN: &str = "1. Wait for \"Claims\" within 10 s\n✓ \"Claims overview\"\n";
 
-// A stand-in's first line: it writes nothing unless its log is still a plain file in the fixture folder.
+// A stand-in's first line: it writes nothing when its log is a link or the fixture folder now resolves elsewhere.
 fn keep_log_inside(repo: &Path) -> String {
     let dir = repo.display();
     format!(
@@ -1545,6 +1545,14 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
         (FAULT, &[][..], None, false, IOS, None),
         (MIXED, &[][..], named, false, IOS, Some("lines 2, 3: ")),
         (
+            "1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n",
+            &[][..],
+            Some("0"),
+            false,
+            IOS,
+            Some("line 2: "),
+        ),
+        (
             MIXED,
             &[][..],
             named,
@@ -1594,8 +1602,12 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
             "{receipt}"
         );
         assert_eq!(
-            said.contains("needs the model: lines 2, 3: "),
+            said.contains("needs the model: "),
             model.is_some(),
+            "{said}"
+        );
+        assert!(
+            model.is_none_or(|lines| said.contains(&format!("needs the model: {lines}"))),
             "{said}"
         );
         app.assert_only_host_readings_and_plan_checks();
@@ -1612,7 +1624,6 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
     }
 }
 
-// Intent: the captain's rule for stand-ins: each writes only inside its own folder, following links first.
 #[test]
 fn a_recorder_writes_nothing_through_a_log_that_leads_elsewhere() {
     let app = OfflineApp::new(READ_ONLY_PLAN);

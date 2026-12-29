@@ -259,7 +259,7 @@ impl Receipt {
     }
 
     pub fn to_json(&self) -> String {
-        crate::redact::redact_api_key(&crate::redact::durable_json(self).unwrap_or_else(|e| {
+        crate::redact::redact_receipt_api_key(crate::redact::durable_json(self).unwrap_or_else(|e| {
             let mut fallback = serde_json::json!({
                 "schema": RECEIPT_SCHEMA,
                 "verb": self.verb,
