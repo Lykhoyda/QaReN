@@ -2999,9 +2999,12 @@ selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;
 a missing or ineligible target, or any change to its scale, x, y, width or height,
 withholds pixel proof, including a delayed reflow after the post-tap tree capture.
-The area of an Android text cursor or selection handle seen in either read around the
-baseline screenshot is left out of all three crops, because the handle can leave
-whatever the Tap did.
+On an Android display with a density other than 1, the crops do not show the target yet:
+its frame is already in pixels and is multiplied by the density again, so they are cut
+from another part of the screen, or not at all. The comparison is meant to leave out the
+area of an Android text cursor or selection handle, which can leave whatever the Tap did,
+but that area is misplaced in the same way, so a handle that leaves can still count as a
+pixel change there.
 The two control crops must agree and differ sufficiently from the
 original baseline; an unchanged selected chip or an unstable animation supplies
 no pixel proof. The [pixel comparator](../qaren-core/src/qa/tap-pixels.ts) owns
