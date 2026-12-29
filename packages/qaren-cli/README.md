@@ -3556,8 +3556,8 @@ withholds the failed step's still when the read shows a foreign window.
 <a id="android-opening-wait"></a>
 An app can need longer than the runner's own 10 seconds to come to the front on a
 slow or just started Android device. While the runner cannot read the app that the
-check has just opened, QaReN looks at the focused window, with up to 5 seconds for
-the read, and decides:
+check has just opened, QaReN looks at the focused window and decides. Each question it
+asks the device for this may take up to 5 seconds:
 
 | In front | What QaReN does |
 | --- | --- |
@@ -3567,7 +3567,9 @@ the read, and decides:
 | The app itself, or a window it cannot tell | Waits a second and reads again; the app is not started again |
 
 This also holds when the app is too busy to answer and one read ends after 35 seconds
-without a result, as long as QaReN's runner itself still answers.
+without a result, as long as QaReN's runner itself still answers. If the attach budget
+runs out during that first read, the check ends with `INSTALLED_APP_OPEN_TIMEOUT` instead
+and names no window; QaReN does not cut the read short, because a slow app may still answer.
 
 The tries end 60 seconds after the first one, and never later than 15 seconds before
 the attach budget (`deadlines.attach_seconds`) runs out, so that the cause is still
@@ -3575,7 +3577,8 @@ named and the runner stopped in time. A check with less time left than that afte
 first try makes no second one. If the launcher is still in front at the end, the
 refusal is `launcher`, and its detail adds whether the app is running and how long QaReN
 waited. Otherwise the run refuses `DEVICE_UNAVAILABLE` with `subreason: app-not-ready`
-and `ANDROID_APP_NOT_READY` in the detail. Each decision is one `open-wait` line in
+and `ANDROID_APP_NOT_READY` in the detail, with `front: unknown` when no time was left
+to look at the window again. Each decision is one `open-wait` line in
 `core.log`; a run with a SECRET [runtime input](#runtime-inputs) withholds these lines
 with the rest of that log. If QaReN's own runner stops answering during the wait, the check ends with
 `RN_ANDROID_RUNNER_DOWN` instead. With less than 10 seconds of the attach budget left

@@ -37,6 +37,7 @@ const focus = (window: string) => `mCurrentFocus=Window{6854d5d u0 ${window}}`;
 const LAUNCHER = focus(`${HOME_PKG}/${HOME_PKG}.NexusLauncherActivity`);
 const APP_WINDOW = focus(`${APP}/${APP}.MainActivity`);
 const STUCK_SYSTEM_UI = focus('Application Not Responding: com.android.systemui');
+const OTHER_APP = focus('com.android.settings/com.android.settings.Settings');
 const NO_WINDOW = 'mCurrentFocus=null';
 const MINUTES = 60_000;
 const RUNNER = {
@@ -61,9 +62,15 @@ interface Device {
   focus(ms: number): string;
   /** What one adb read of the focused window takes. */
   focusReadMs?: number;
+  /** What asking adb for the device's launcher takes. */
+  homeReadMs?: number;
   process?: () => Promise<boolean>;
+  /** What the runner takes to say that it is healthy; the client gives each question a second. */
+  healthMs?: (ms: number) => number;
   /** What is wrong with the runner; nothing unless it says so. */
   runner?: (ms: number) => 'gone' | 'drops-commands' | 'no-accessibility' | undefined;
+  /** The app is paused in front from then on, or from the start. */
+  pausedFrom?: number;
   /** The app is paused in front until then, so a read of its screen gets no answer. */
   pausedUntil?: number;
   reap?: () => Promise<void>;
@@ -96,7 +103,8 @@ async function open(device: Device, openWithinMs: number) {
     return true;
   };
   const readable = () => clock - start >= (device.readableAt ?? Infinity);
-  const paused = () => clock - start < (device.pausedUntil ?? 0);
+  const paused = () =>
+    clock - start >= (device.pausedFrom ?? 0) && clock - start < (device.pausedUntil ?? 0);
   let snapshotGeneration = 0;
   _setAndroidRunnerStateForTest({
     ...RUNNER,
@@ -116,7 +124,11 @@ async function open(device: Device, openWithinMs: number) {
       work(1_000).catch(() => {});
       throw new TypeError('fetch failed');
     }
-    if (health) return Response.json(HEALTH);
+    if (health) {
+      await work(device.healthMs?.(clock - start) ?? 0);
+      init!.signal!.throwIfAborted();
+      return Response.json(HEALTH);
+    }
     await work(Infinity, () => over || !paused() || init!.signal!.aborted);
     init!.signal!.throwIfAborted();
     const error =
@@ -159,7 +171,10 @@ async function open(device: Device, openWithinMs: number) {
     readAndroidOpeningFront: (serial, appId, deadline) =>
       readAndroidOpeningFront(serial, appId, deadline, {
         shell: async (_serial, command) => {
-          if (command === HOME_COMMAND) return HOME_OUT;
+          if (command === HOME_COMMAND) {
+            await work(device.homeReadMs ?? 0);
+            return HOME_OUT;
+          }
           assert.equal(command, FOCUS_COMMAND);
           await work(device.focusReadMs ?? 300);
           return device.focus(clock - start);
@@ -229,6 +244,17 @@ test("Android's own dialog ends the opening with its name, also when adb needs s
   assert.equal(body.code, 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT');
   assert.equal(body.error, 'front: system-dialog; reason: not-responding; process: system-ui');
   assert.deepEqual(calls, ['launch', 'start', 'reap']);
+});
+
+// Source: a review of this change. Each of two adb reads fits its own time on a slow device, together they do not.
+test('a slow device still tells the launcher and another app apart', async () => {
+  const slow = { focusReadMs: 3_000, homeReadMs: 3_000 };
+  const back = await open({ ...slow, readableAt: 18_000, focus: () => LAUNCHER }, 2 * MINUTES);
+  assert.equal(back.body.ok, true, JSON.stringify(back.body));
+  assert.deepEqual(back.calls, ['launch', 'start', 'start']);
+  const other = await open({ ...slow, focus: () => OTHER_APP }, 2 * MINUTES);
+  assert.equal(other.body.code, 'ANDROID_WALK_OTHER_APP_IN_FRONT');
+  assert.deepEqual(other.calls, ['launch', 'start', 'reap']);
 });
 
 test('an app paused in front for longer than one read may take is read once it goes on', async () => {
@@ -324,6 +350,22 @@ test('with less time left the wait ends 10 seconds before the opening does', asy
   const { body, tookMs } = await open({ focus: () => APP_WINDOW }, 40_000);
   assert.equal(body.code, 'ANDROID_APP_NOT_READY');
   assert.ok(tookMs >= 20_000 && tookMs <= 30_000, `took ${tookMs} ms`);
+});
+
+// Source: a review of this change. The runner's late answer leaves no time to read the window again.
+test('a runner that answers only as the time ends is still not the cause', async () => {
+  const { body, calls } = await open(
+    {
+      focus: () => APP_WINDOW,
+      pausedFrom: 11_000,
+      pausedUntil: Infinity,
+      healthMs: (ms) => (ms < 25_000 ? 0 : ms < 29_000 ? 1_200 : 900),
+    },
+    40_000,
+  );
+  assert.equal(body.code, 'ANDROID_APP_NOT_READY');
+  assert.match(body.error!, /front: unknown; waited 3\d s$/);
+  assert.deepEqual(calls, ['launch', 'start', 'read', 'reap']);
 });
 
 test('without time for a second try the first refusal still asks the walk what is in front', async () => {

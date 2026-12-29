@@ -216,11 +216,14 @@ export async function readAndroidOpeningFront(
       throw error;
     }
   };
-  const seen = await within(async () => {
-    const focus = await readFocus(serial, deps);
-    const read = await classifyFocus(focus, serial, appId, deps);
-    return { read, named: describeFront(read, focus, serial) };
-  });
+  const focus = await within(() => readFocus(serial, deps));
+  // Telling the launcher from another app can take a second adb read, which gets its own time.
+  const seen =
+    focus &&
+    (await within(async () => {
+      const read = await classifyFocus(focus, serial, appId, deps);
+      return { read, named: describeFront(read, focus, serial) };
+    }));
   const read: BackFront = seen?.read ?? { front: 'unknown' };
   const appAlive =
     read.front === 'launcher'

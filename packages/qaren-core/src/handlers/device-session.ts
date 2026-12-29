@@ -511,7 +511,12 @@ export function createDeviceSnapshotHandler(
       }
       if (!refusal.unread) return refusal;
       const seen = await interruptible(() => readOpeningFront(deviceId, appId, lastRead));
-      if (!seen) return refusal;
+      if (!seen) {
+        if (tries === 1) return refusal;
+        // Every try after the first ended with the runner answering, so the runner is not the cause.
+        note('front=unread next=limit');
+        throw androidOpeningError({ step: 'read-again', front: 'unknown' }, elapsed());
+      }
       const atLimit = performance.now() + ANDROID_OPENING_PAUSE_MS >= limit;
       // A mocked app started from here would lose the scenario it was launched with.
       const next = attachOnly && seen.step === 'bring-forward' ? 'read-again' : seen.step;
