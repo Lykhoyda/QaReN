@@ -9,7 +9,7 @@
     {
       "name": "qaren",
       "description": "A QA engineer for your coding agent. It tests each React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence and video when available.",
-      "version": "2.6.0",
+      "version": "2.7.0",
       "source": "./packages/qaren-plugin",
       "category": "mobile-development",
       "homepage": "https://github.com/Lykhoyda/QaReN"
