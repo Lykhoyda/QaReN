@@ -365,9 +365,9 @@ pub fn live_in(listed: &str, leader: i32) -> Vec<i32> {
             let row: Vec<&str> = line.split_whitespace().collect();
             let pid: i32 = row[0].parse().unwrap();
             // Linux takes the group from a process it is removing: -1, which ps prints as 4294967295.
-            let group = row[1].parse::<i32>().ok();
+            let group: i32 = row[1].parse().ok()?;
             // SAFETY: getsid only reads.
-            let member = group == Some(leader) || unsafe { libc::getsid(pid) } == leader;
+            let member = group == leader || unsafe { libc::getsid(pid) } == leader;
             (member && !row[2].starts_with('Z')).then_some(pid)
         })
         .collect()

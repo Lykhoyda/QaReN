@@ -948,7 +948,9 @@ fn caller_whose_limit_is_used_up() {
         "processes" => libc::RLIMIT_NPROC,
         _ => libc::RLIMIT_NOFILE,
     };
-    let script = "set -m; expo & while [ ! -e who ]; do /bin/sleep 0.05; done; exit 0";
+    // Nothing else ends this shell when the server never writes `who`: a command that is only started has no time limit.
+    let script = "set -m; expo & i=0; while [ -e alive ] && [ ! -e who ] && [ $i -lt 400 ]; do \
+                  i=$((i+1)); /bin/sleep 0.05; done; exit 0";
     let spec = CmdSpec::new(
         "pnpm-install",
         "pnpm",
@@ -985,22 +987,28 @@ fn caller_whose_limit_is_used_up() {
 #[test]
 fn a_process_without_a_readable_group_does_not_stop_the_look_for_live_ones() {
     use std::os::unix::process::CommandExt;
-    let mut sleep = Command::new("/bin/sleep")
-        .arg("30")
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut sleep = Command::new("/bin/sleep");
+    // SAFETY: setsid is safe between fork and exec.
+    unsafe {
+        sleep.arg("30").pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut sleep = sleep.spawn().unwrap();
     let pid = sleep.id() as i32;
     let listed = Command::new("/bin/ps")
         .args(["-A", "-o", "pid=,pgid=,stat="])
         .output()
         .unwrap();
     let listed = String::from_utf8(listed.stdout).unwrap();
-    // What ps printed for such a process.
-    let removed = " 765512 4294967295 S+\n";
+    // What ps printed for such a process, here with a number whose session can still be found.
+    let removed = format!(" {pid} 4294967295 S+\n");
+    let skipped = live_in(&removed, pid);
     let found = live_in(&format!("{removed}{listed}"), pid);
     sleep.kill().unwrap();
     sleep.wait().unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
     assert_eq!(found, [pid]);
 }
 

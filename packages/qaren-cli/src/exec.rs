@@ -1336,13 +1336,35 @@ fn session_members(leader: i32) -> std::io::Result<Vec<(i32, i32)>> {
     }
     let mut members = Vec::new();
     for pid in pids {
-        // SAFETY: getsid and getpgid only read. Both answer -1 for a process that is gone.
-        let (session, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
-        if session == leader && group > 0 && !ended(pid)? {
+        if session_of(pid)? != Some(leader) {
+            continue;
+        }
+        // SAFETY: getpgid only reads.
+        let Some(group) = looked_up(unsafe { libc::getpgid(pid) })? else {
+            continue;
+        };
+        if !ended(pid)? {
             members.push((pid, group));
         }
     }
     Ok(members)
+}
+
+fn session_of(pid: i32) -> std::io::Result<Option<i32>> {
+    // SAFETY: getsid only reads.
+    looked_up(unsafe { libc::getsid(pid) })
+}
+
+// What getsid or getpgid just answered; None for a process that is gone. A refusal is an error: that process can be alive.
+fn looked_up(answer: i32) -> std::io::Result<Option<i32>> {
+    if answer >= 0 {
+        return Ok(Some(answer));
+    }
+    let why = std::io::Error::last_os_error();
+    match why.raw_os_error() {
+        Some(libc::ESRCH) => Ok(None),
+        _ => Err(why),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1439,14 +1461,20 @@ fn still_running(left: &[Left]) -> Option<String> {
         pids,
     } in left
     {
-        // SAFETY: getsid only reads.
-        let same = |pid: &i32| unsafe { libc::getsid(*pid) } == *leader;
         // One of the first processes still in the session proves that the number still means this session.
-        if pids.as_ref().is_ok_and(|pids| !pids.iter().any(same)) {
-            continue;
-        }
-        let look = |_| session_members(*leader).map_err(|e| e.to_string());
-        match pids.clone().and_then(look) {
+        let look = |pids: &Vec<i32>| {
+            for pid in pids {
+                if session_of(*pid)? == Some(*leader) {
+                    return session_members(*leader);
+                }
+            }
+            Ok(Vec::new())
+        };
+        let members = match pids {
+            Ok(pids) => look(pids).map_err(|e| e.to_string()),
+            Err(why) => Err(why.clone()),
+        };
+        match members {
             Ok(members) => {
                 for (pid, group) in members {
                     let named = format!("{pid} (from {label})");
@@ -2553,5 +2581,87 @@ mod session_tests {
                 && told.ends_with(": pnpm-install (Too many open files (os error 24))"),
             "{told}"
         );
+    }
+
+    // The kernel refuses `call` to the calling thread from now on, as a security policy can.
+    #[cfg(target_os = "linux")]
+    fn refuse(call: libc::c_long) {
+        use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_JUMP, BPF_K, BPF_LD, BPF_RET, BPF_STMT, BPF_W};
+        let (load, equal, answer) = (
+            (BPF_LD | BPF_W | BPF_ABS) as u16,
+            (BPF_JMP | BPF_JEQ | BPF_K) as u16,
+            (BPF_RET | BPF_K) as u16,
+        );
+        let refused = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        // SAFETY: the filter reads the number of the call, which comes first, and outlives the prctl that copies it.
+        unsafe {
+            let mut steps = [
+                BPF_STMT(load, 0),
+                BPF_JUMP(equal, call as u32, 0, 1),
+                BPF_STMT(answer, refused),
+                BPF_STMT(answer, libc::SECCOMP_RET_ALLOW),
+            ];
+            let filter = libc::sock_fprog {
+                len: steps.len() as u16,
+                filter: steps.as_mut_ptr(),
+            };
+            let (on, none, mode) = (
+                1 as libc::c_ulong,
+                0 as libc::c_ulong,
+                libc::SECCOMP_MODE_FILTER,
+            );
+            assert_eq!(
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, none, none, none),
+                0
+            );
+            assert_eq!(
+                libc::prctl(libc::PR_SET_SECCOMP, mode as libc::c_ulong, &filter),
+                0
+            );
+        }
+    }
+
+    // The bug: a refused lookup counted as a process that is gone, so a receipt could look clean while a worker ran.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_process_that_the_kernel_refuses_to_look_up_is_told_as_unknown() {
+        let terminal = terminal::open().unwrap();
+        let mut sleep = Command::new("/bin/sleep");
+        let mut child = spawn_leader(sleep.arg("30"), Some(&terminal)).unwrap();
+        let pid = child.id() as i32;
+        let (session, group) = (libc::SYS_getsid, libc::SYS_getpgid);
+        // Refused from the look after the command on, or only for the later look for the receipt.
+        let told = [
+            (session, true),
+            (group, true),
+            (session, false),
+            (group, false),
+        ]
+        .map(|(call, at_once)| {
+            // A thread of its own, because the refusal lasts as long as the thread.
+            let looks = std::thread::spawn(move || {
+                let left = AllLeft::default();
+                if at_once {
+                    refuse(call);
+                }
+                settle_session(&left, "pnpm-install", pid, true);
+                if !at_once {
+                    refuse(call);
+                }
+                let left = left.lock().unwrap();
+                still_running(&left)
+            });
+            looks.join().unwrap()
+        });
+        child.kill().unwrap();
+        child.wait().unwrap();
+        for told in told {
+            let told = told.expect("told as nothing left");
+            assert!(
+                told.starts_with("unknown: ")
+                    && told.ends_with(": pnpm-install (Operation not permitted (os error 1))"),
+                "{told}"
+            );
+        }
     }
 }
