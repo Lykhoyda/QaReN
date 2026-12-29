@@ -1079,7 +1079,7 @@ impl OfflineApp {
             std::fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*${{REGISTRY_AUTH:+ received REGISTRY_AUTH}}\" >> '{}'\n{then}\n",
+                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*${{REGISTRY_AUTH:+ received REGISTRY_AUTH}}${{TYPESAFE_API_KEY:+ received the model key}}\" >> '{}'\n{then}\n",
                     commands.display()
                 ),
             )
@@ -1113,6 +1113,30 @@ impl OfflineApp {
             .env_remove("TYPESAFE_API_KEY")
             .args(args);
         command
+    }
+
+    // A configured sign-in with its saved block, in a real .qaren/actions folder.
+    fn save_login_block(&self) {
+        let qaren = self.repo.join("test-app/.qaren");
+        std::fs::create_dir_all(qaren.join("actions")).unwrap();
+        std::fs::write(qaren.join("actions/login.yaml"), common::MOCK_LOGIN).unwrap();
+        let config = std::fs::read_to_string(qaren.join("config.yaml")).unwrap();
+        let login = "loginBlock: login\nloginMarker: { text: Email }\n";
+        std::fs::write(qaren.join("config.yaml"), config + login).unwrap();
+    }
+
+    fn development_dry_run(&self, args: &[&str]) -> Command {
+        let check = ["check", "--plan-file", "plan.md", "--dry-run", "--json"];
+        self.command("test-app", &[&check, args].concat())
+    }
+
+    fn assert_only_host_readings_and_plan_checks(&self) {
+        let commands = self.commands();
+        let host = ["vm_stat", "sysctl", "cat /proc", "ps ", "node --version", "node <core>/qa/walk.js --preflight-stdin"];
+        assert!(
+            commands.iter().all(|line| host.iter().any(|allowed| line.starts_with(allowed))),
+            "{commands:?}"
+        );
     }
 
     // The app's packages bring programs with the names of the computer's, each of which goes on to the computer's.
@@ -1443,16 +1467,115 @@ fn a_check_dry_run_refuses_what_the_run_refuses() {
     }
 }
 
+// Intent: a user can check a development-build plan while no device is free: the run's own plan checks, with no
+// device, install, build or Metro command, no file left and no model call.
 #[test]
-fn a_check_dry_run_needs_installed_app_and_rejects_flags_it_cannot_honor() {
-    let only = "--dry-run is only valid for prepare and for check --installed-app";
+fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the_model() {
+    const IOS: &str = "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro";
+    const ANDROID: &str = "the Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro";
+    const MIXED: &str = "1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n3. Tap the first claim\n\u{2713} \"Claim 1\"\n";
+    const FAULT: &str = "1. Fail the next request to \"/claims\" with status 500\n2. Tap \"Claims\"\n";
+    const SIMULATOR: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
+    let with_apk = format!("{ANDROID}, the APK file");
+    let with_login = format!("{IOS}, the saved sign-in");
+    let named = Some("made-up-key");
+    for (plan, target, key, login, unchecked, model) in [
+        (READ_ONLY_PLAN, &[][..], None, false, IOS, None),
+        (READ_ONLY_PLAN, &["--device", SIMULATOR, "--no-hold", "--no-build"][..], None, false, IOS, None),
+        (READ_ONLY_PLAN, &["--platform", "android"][..], None, false, ANDROID, None),
+        (READ_ONLY_PLAN, &["--platform", "android", "--app", "app.apk"][..], None, false, &with_apk, None),
+        (READ_ONLY_PLAN, &[][..], None, true, &with_login, None),
+        (FAULT, &[][..], None, false, IOS, None),
+        (MIXED, &[][..], named, false, IOS, Some("lines 2, 3: ")),
+        (MIXED, &[][..], named, true, &with_login, Some("lines 2, 3: ")),
+    ] {
+        let app = OfflineApp::new(plan);
+        if login {
+            app.save_login_block();
+        }
+        let before = app.files();
+        let mut command = app.development_dry_run(target);
+        if let Some(key) = key {
+            command.env("TYPESAFE_API_KEY", key);
+        }
+        let output = command.output().unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(0), "{receipt}");
+        assert_eq!(receipt["result"], "planned");
+        assert_eq!(receipt["outcomes"]["not_checked"], unchecked);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(&format!("not checked: {unchecked}\n")), "{said}");
+        let needs = receipt["outcomes"].get("needs_model").map(|lines| lines.as_str().unwrap());
+        assert_eq!(needs.is_some(), model.is_some(), "{receipt}");
+        assert!(needs.unwrap_or_default().starts_with(model.unwrap_or_default()), "{receipt}");
+        assert_eq!(said.contains("needs the model: lines 2, 3: "), model.is_some(), "{said}");
+        app.assert_only_host_readings_and_plan_checks();
+        // The inventory children read no plan line for the model; the child that judges the plan holds no key.
+        assert_eq!(receipt["preflight_jev"]["calls"], 0);
+        let keyless = app
+            .commands()
+            .iter()
+            .filter(|line| line.contains("--preflight-stdin") && !line.contains("the model key"))
+            .count();
+        assert!(keyless >= 1, "{:?}", app.commands());
+        assert_eq!(app.files(), before);
+    }
+}
+
+// Intent: the dry run gives the refusal the run gives, and without a model key it names the lines the model must read.
+#[test]
+fn a_development_build_dry_run_refuses_what_the_run_refuses() {
+    for (plan, code, says) in [
+        (
+            "1. Wait for \"Home\"\n2. Wait for \"Claims\" within 60 s\n",
+            "PLAN_UNPARSEABLE",
+            "line 2: a Wait time limit",
+        ),
+        (
+            "1. Ask the person to \"open Claims\" and wait for \"Claim list\"\n",
+            "PLAN_UNPARSEABLE",
+            "line 1: ",
+        ),
+        (
+            "1. Fill \"login-email\" with input USERNAME\n2. Tap \"Claims\"\n",
+            "PLAN_INPUT_MISSING",
+            "USERNAME",
+        ),
+    ] {
+        let app = OfflineApp::new(plan);
+        let real = ["check", "--plan-file", "plan.md", "--json"];
+        let outputs = [
+            app.command("test-app", &real).output().unwrap(),
+            app.development_dry_run(&[]).output().unwrap(),
+        ];
+        for output in &outputs {
+            let receipt = receipt_of(output);
+            assert_eq!(output.status.code(), Some(4), "{receipt}");
+            assert_eq!(receipt["failure"]["code"], code, "{receipt}");
+            let detail = receipt["failure"]["detail"].as_str().unwrap();
+            assert!(detail.contains(says), "{detail}");
+        }
+    }
+    let app = OfflineApp::new("1. Wait for \"Claims\"\n2. \u{2713} \"Claims overview\"\n");
+    let output = app.development_dry_run(&[]).output().unwrap();
+    let receipt = receipt_of(&output);
+    assert_eq!(output.status.code(), Some(4), "{receipt}");
+    assert_eq!(receipt["failure"]["code"], "JEV_UNREACHABLE");
+    let detail = receipt["failure"]["detail"].as_str().unwrap();
+    assert!(detail.starts_with("the model must read line 2 of the plan"), "{detail}");
+    app.assert_only_host_readings_and_plan_checks();
+}
+
+#[test]
+fn a_check_dry_run_rejects_flags_it_cannot_honor() {
+    let only = "--dry-run is only valid for prepare and check";
     let conflict = "check --dry-run reads no device, so it cannot be combined with";
     let simulator = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
     for (args, says) in [
-        (&["check"][..], only),
-        (&["pr", "12"], only),
+        (&["pr", "12"][..], only),
+        (&["check", "--continue-from", "check-20261229T072214Z"], conflict),
+        (&["check", "--mock-scenario", "empty-claims"], conflict),
         (&["check", "--installed-app", "--hold"], conflict),
-        (&["check", "--installed-app", "--no-hold"], conflict),
         (
             &["check", "--installed-app", "--device", simulator, "--boot-device"],
             conflict,

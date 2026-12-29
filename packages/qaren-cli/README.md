@@ -850,6 +850,64 @@ package manager keeps its own configuration: QaReN does not rewrite it or
 validate credentials. Output withholding does not contain what
 those processes can write themselves or send over the network.
 
+### Check a plan without a device
+
+```sh
+qaren check --dry-run --plan-file <plan.md> [--platform android] --json
+qaren check --installed-app --dry-run --plan-file <plan.md> [--device <iPhone UDID> --team <TEAMID>]
+```
+
+`--dry-run` makes every check the run makes before it reads a device, then
+stops: the flags, `.qaren/config.yaml`, the runtime inputs, the signing team's
+format and the plan, including the rules for a physical iPhone when `--device`
+names one. The device does not need to be connected or booted. The dry run starts
+no device, install, build, Metro or npm command, takes no lease, sends nothing to
+the model, creates no run folder and lists a leftover device helper without
+stopping it. A configured `loginBlock` is read as in the run, so its inputs must
+be set.
+
+A plan that passes gives result `planned` and exit 0. It is not a test result. A
+refusal of a flag, the config, an input or a plan line is the one the run itself
+gives, with the same code and plan line numbers, and exit 4. A missing,
+unreadable or invalid config file gives result `failed` and exit 1, as in a real
+run ([configuration faults](#check-a-plan)).
+
+`outcomes.not_checked` in the receipt, and a `not checked:` line on stderr, name
+what only the run can check:
+
+| Check | Not checked |
+| --- | --- |
+| iOS development build | The simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro |
+| Android development build | The Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro |
+| Installed app | The device, the installed app, its version, the Git worktree (with its `package.json` and lockfile), the Xcode or Android tools and, on a physical iPhone, signing |
+
+A development build list also names the APK file when `--app` is given, and the
+saved sign-in when a `loginBlock` is configured.
+
+**Lines that need the model.** A development build plan may hold lines that only
+the model can read: a line the grammar does not know, an unquoted target, or a
+`✓` line that is not one quoted text (a numbered `✓` line is one). With a usable
+`TYPESAFE_API_KEY` set, the result is `planned`, exit 0, and
+`outcomes.needs_model`, also printed as `needs the model:` on stderr, names
+those lines by number. The key is not used, so the run can still refuse one of
+them. Without a usable key the result is `JEV_UNREACHABLE`, exit 4, as in the
+run, and its detail names the lines. An installed app plan never uses the model,
+so such a line is refused with `PLAN_UNPARSEABLE`.
+
+The dry run and the run can differ for a development build:
+
+| Case | Run | Dry run |
+| --- | --- | --- |
+| A line for the model, no usable key, and another line that is wrong | `JEV_UNREACHABLE` | Refuses the wrong line |
+| A line for the model that the model would refuse or misread | Can refuse | `planned`, with the line in `needs_model` |
+| An iOS plan on Linux | `PLATFORM_UNSUPPORTED` | `planned` |
+| An unusable native build cache folder (iOS) | Refuses before it reads the device | `planned` |
+| An unsuitable `--app` file (Android) | `APP_FILE_UNSUITABLE` | `planned` |
+
+With `--hold`, `--continue-from`, `--mock-scenario`, or a simulator or emulator
+target and `--boot-device`, `--restart-device` or `--shutdown-device-on-exit`,
+`check --dry-run` is a usage error (exit 2). `--no-hold` is accepted.
+
 ### Package managers
 
 QaReN installs and starts an app with the package manager that app uses: pnpm or
@@ -935,7 +993,7 @@ an install. When `npm config get` cannot read them, or `dry-run` or
 QaReN also asks npm for `dry-run` and `package-lock-only` earlier, while it
 validates the app in `qaren prepare` (its dry run included), `qaren check`, `qaren pr`
 and `qaren doctor`, and in `qaren prewarm` before it refuses an npm app as
-pnpm-only; `qaren check --dry-run` and `qaren pr --dry-run` stop before that read.
+pnpm-only; `qaren check --dry-run` stops before that read.
 Either one on refuses there, before anything is recorded, and leaves
 `node_modules` as it was. When npm cannot answer that early read, QaReN does not
 refuse on it, and doctor reports npm by its version alone. The install's own read
@@ -2180,31 +2238,8 @@ The line names the installed release, not its JavaScript: an app that loaded an
 over-the-air JavaScript update keeps its version and build, so QaReN cannot see
 the update and the line still matches.
 
-#### Check a plan without a device
-
-```sh
-qaren check --installed-app --dry-run --plan-file <plan.md> [--device <iPhone UDID> --team <TEAMID>]
-```
-
-`--dry-run` makes every check the run makes before it reads a device, then
-stops: the flags, `.qaren/config.yaml`, the signing team's format and the plan,
-including the rules for a physical iPhone when `--device` names one. The phone
-does not need to be connected. The dry run starts no device command, takes no
-lease, calls no model, creates no run folder and lists a leftover device helper
-without stopping it.
-
-A plan that passes gives result `planned` and exit 0. A refusal is the one the
-run itself gives, with the same code and plan line numbers, and exit 4. A
-missing, unreadable or invalid config file gives result `failed` and exit 1, as
-in a real run ([configuration faults](#check-a-plan)).
-`outcomes.not_checked` in the receipt, and a `not checked:` line on stderr, name
-what only the run can check: the device, the installed app, its version, the Git
-worktree (with its `package.json` and lockfile), the Xcode or Android
-tools and, on a physical iPhone, signing.
-
-`--dry-run` on `check` needs `--installed-app`. With `--hold`, `--no-hold`, or a
-simulator or emulator target and `--boot-device`, `--restart-device` or
-`--shutdown-device-on-exit`, it is a usage error (exit 2).
+To check the plan of an installed app without the device, see
+[Check a plan without a device](#check-a-plan-without-a-device).
 
 #### Installed-app refusals
 
@@ -2684,7 +2719,7 @@ one line saying whether it kept the app.
 
 | Case | Result |
 | --- | --- |
-| `--continue-from` on a verb other than `check`, or with `--fresh-install`, `--restart-device`, `--installed-app` or `--app` | Usage error (exit 2) |
+| `--continue-from` on a verb other than `check`, or with `--fresh-install`, `--restart-device`, `--installed-app`, `--app` or `--dry-run` | Usage error (exit 2) |
 | `--relaunch-if-unproven` without `--continue-from` | Usage error (exit 2) |
 | `--device` names another device than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
 | No `--device` | The source run's device |
