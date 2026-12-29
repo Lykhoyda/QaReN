@@ -16,6 +16,7 @@ const TESTS = [
   'a_killed_qaren_leaves_no_install_and_no_metro_it_did_not_record',
   'a_command_that_uses_the_private_terminal_neither_hangs_nor_leaves_what_it_prints',
   'what_a_finished_command_leaves_running_is_ended_or_named',
+  'what_a_command_leaves_is_named_when_no_other_program_can_start',
   'a_worker_outside_the_group_of_a_stopped_command_is_named',
   'a_command_whose_terminal_reader_dies_ends',
 ];

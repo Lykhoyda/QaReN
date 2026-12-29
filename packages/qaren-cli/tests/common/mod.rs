@@ -355,12 +355,17 @@ pub fn live(leader: i32) -> Vec<i32> {
         .args(["-A", "-o", "pid=,pgid=,stat="])
         .output()
         .unwrap();
-    String::from_utf8(listed.stdout)
-        .unwrap()
+    live_in(&String::from_utf8(listed.stdout).unwrap(), leader)
+}
+
+pub fn live_in(listed: &str, leader: i32) -> Vec<i32> {
+    listed
         .lines()
         .filter_map(|line| {
             let row: Vec<&str> = line.split_whitespace().collect();
-            let (pid, group): (i32, i32) = (row[0].parse().unwrap(), row[1].parse().unwrap());
+            let pid: i32 = row[0].parse().unwrap();
+            // Linux takes the group from a process it is removing: -1, which ps prints as 4294967295.
+            let group: i32 = row[1].parse().ok()?;
             // SAFETY: getsid only reads.
             let member = group == leader || unsafe { libc::getsid(pid) } == leader;
             (member && !row[2].starts_with('Z')).then_some(pid)
@@ -372,15 +377,19 @@ pub fn none_live(leader: i32) -> bool {
     within_3s(|| live(leader).is_empty())
 }
 
+// Only a look that starts after the 3 seconds can say no: a slow ps hands over a list that is already old.
 pub fn within_3s(mut done: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !done() {
-        if std::time::Instant::now() > until {
+    loop {
+        let last = std::time::Instant::now() > until;
+        if done() {
+            return true;
+        }
+        if last {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    true
 }
 
 // What run.json named when the held command `pid` was let run.

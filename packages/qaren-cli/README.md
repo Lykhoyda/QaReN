@@ -146,7 +146,7 @@ leaves in it. It does not signal a process outside that group. pnpm 12 gives the
 workers of `pnpm -r` groups of their own, and before 12.7.0 they go on when an
 install is stopped half-way. If such a process is still running at the end,
 `outcomes.left_running` in the receipt names its pid and the command it came from,
-or says `unknown` when the process list could not be read. The verdict and the
+or says `unknown` and why when the process list could not be read. The verdict and the
 cleanup do not change. A daemon with a session of its own, such as Gradle's or
 Watchman's, is not listed.
 
