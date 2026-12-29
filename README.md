@@ -193,11 +193,11 @@ It runs on Apple silicon Macs and on x86_64 Linux with glibc 2.35 or newer, each
 - **Remove** with these two lines, which act on the QaReN home in `QAREN_HOME`, else `~/.qaren`. The first removes only links into that home, so another program's or another home's `qaren` stays. The second deletes every version installed there, source builds included, and keeps run records:
 
 ```sh
-rt=$(cd -P "${QAREN_HOME:-$HOME/.qaren}/runtime" && pwd -P) && for l in "$(command -v qaren)" "$HOME/.local/bin/qaren"; do case "$(readlink "$l")" in "$rt"/*) rm "$l" ;; esac; done
-rm -r "${QAREN_HOME:-$HOME/.qaren}/runtime"
+h=${QAREN_HOME:-$HOME/.qaren} rt=; [[ $h == /?* ]] && rt=$(cd -P "$h/runtime" && pwd -P); [ -n "$rt" ] && for l in "$HOME/.local/bin/qaren" ''; do hash -r; l=${l:-$(command -v qaren)}; case "$(readlink "$l")" in "$rt"/*) rm "$l" ;; esac; done
+[ -n "$rt" ] && rm -r "$h/runtime"
 ```
 
-If `runtime` is itself a link to other storage, the second line removes only that link.
+Neither line removes anything when `QAREN_HOME` is not an absolute path or its `runtime` is not a folder. If `runtime` is itself a link to other storage, the second line removes only that link.
 
 The files land under `~/.qaren/runtime/<version>/` and `qaren` is linked onto `PATH`. See the [installation contract](packages/qaren-cli/README.md#plugin-runtime-installation) for PATH linking and existing-command protection.
 

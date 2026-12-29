@@ -15,12 +15,14 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, delimiter, dirname, join, sep } from 'node:path';
 
 const stateDir = process.env.GH_STUB_STATE;
 if (!stateDir) die('gh stub: GH_STUB_STATE is not set');
@@ -62,6 +64,16 @@ if (injected.some((f) => command.startsWith(f))) {
   // gh prints an API error's body on stdout as well as failing.
   if (process.env.GH_STUB_FAIL_BODY) process.stdout.write(process.env.GH_STUB_FAIL_BODY);
   die(`gh stub: injected failure for \`gh ${command}\``);
+}
+
+// Follows links before a write; a dangling one has no real path and throws.
+function confine(target) {
+  const real = lstatSync(target, { throwIfNoEntry: false })
+    ? realpathSync(target)
+    : join(realpathSync(dirname(target)), basename(target));
+  const roots = (process.env.GH_STUB_WRITE_ROOTS ?? '').split(delimiter).filter(Boolean);
+  if (!roots.some((root) => real.startsWith(root + sep)))
+    die(`gh stub: refusing to write ${target} outside its fixture folder`);
 }
 
 function die(message) {
@@ -222,6 +234,7 @@ if (group === 'release' && sub === 'view') {
   for (const name of wanted) {
     const target = out ?? (dir ? join(dir, name) : name);
     if (existsSync(target) && !has('--clobber') && !out) die(`${target} already exists`);
+    confine(target);
     copyFileSync(assetPath(tag, name), target);
   }
 } else if (group === 'release' && sub === 'upload') {

@@ -12,7 +12,7 @@
 import '../helpers/private-tmp.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -23,6 +23,9 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -2552,25 +2555,56 @@ test('the public install.sh must be what its tag makes, and is never repaired', 
 });
 
 test("the tag's generator runs without the GitHub token", () => {
-  // Writes whatever token it can see, so an expected empty one passes only without it.
+  // Reports the tokens it can see and writes nothing, so the check then fails on the comparison.
   const fixture = publishedFixture({
     installer: true,
     candidateExtraFiles: {
-      [GENERATOR]: `import { writeFileSync } from 'node:fs';
-const out = process.argv[process.argv.indexOf('--out') + 1];
-writeFileSync(out, 'token=' + (process.env.GH_TOKEN ?? '') + (process.env.GITHUB_TOKEN ?? ''));
-`,
+      [GENERATOR]:
+        "console.error(`generator token: [${process.env.GH_TOKEN ?? ''}${process.env.GITHUB_TOKEN ?? ''}]`);\n",
     },
   });
   try {
-    writeFileSync(fixture.gh.assetPath(TAG, 'install.sh'), 'token=');
+    writeFileSync(fixture.gh.assetPath(TAG, 'install.sh'), 'published');
     seed(fixture, (state) => {
       state.releases[TAG].assets['install.sh'] = { uploads: 1 };
     });
     const run = runSweep(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
+    assert.match(run.failed!.stderr, /generator token: \[\]/);
   } finally {
     fixture.cleanup();
+  }
+});
+
+test('the gh stand-in downloads only inside its fixture folder, through links too', () => {
+  const fixture = publishedFixture();
+  const elsewhere = mkdtempSync(join(tmpdir(), 'gh-stub-elsewhere-'));
+  try {
+    const download = (...to: string[]) =>
+      spawnSync(
+        join(fixture.gh.bin, 'gh'),
+        ['release', 'download', TAG, '--pattern', IOS_ZIP, ...to],
+        {
+          env: {
+            ...process.env,
+            ...fixture.gh.env,
+            GH_STUB_WRITE_ROOTS: realpathSync(fixture.root),
+          },
+          encoding: 'utf8',
+        },
+      );
+    symlinkSync(join(elsewhere, 'leak'), join(fixture.root, 'link'));
+    for (const to of [
+      ['--dir', elsewhere],
+      ['--output', join(fixture.root, 'link')],
+    ]) {
+      const refused = download(...to);
+      assert.equal(refused.status, 1, to.join(' '));
+      assert.deepEqual(readdirSync(elsewhere), []);
+    }
+    assert.equal(download('--dir', fixture.root).status, 0);
+  } finally {
+    fixture.cleanup();
+    rmSync(elsewhere, { recursive: true, force: true });
   }
 });
 

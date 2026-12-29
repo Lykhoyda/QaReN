@@ -8,10 +8,17 @@
 // step whose correctness depends on a pipeline failing must say `set -o pipefail`
 // itself — and one that forgot to is caught here instead of masked. `shell: bash`
 // gets `bash --noprofile --norc -eo pipefail`, as GitHub documents.
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
@@ -336,6 +343,15 @@ export type GhSeed = {
   artifacts?: Record<string, GhArtifact[]>;
 };
 
+// Where the gh stand-in may put a download, whatever path the code under test names: the test's
+// temp folder, and the one macOS `mktemp -d` uses whatever TMPDIR says.
+function writeRoots(): string[] {
+  const roots = [tmpdir()];
+  if (process.platform === 'darwin')
+    roots.push(execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim());
+  return roots.map((root) => realpathSync(root));
+}
+
 export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
   const bin = join(root, 'bin');
   const stateDir = join(root, 'gh-state');
@@ -372,6 +388,7 @@ export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       GH_STUB_STATE: stateDir,
+      GH_STUB_WRITE_ROOTS: writeRoots().join(delimiter),
       ...(seed.gitDir ? { GH_STUB_GIT_DIR: seed.gitDir } : {}),
     },
     calls: () =>
