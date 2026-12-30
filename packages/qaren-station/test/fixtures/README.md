@@ -12,5 +12,6 @@
 
 `../fakes/tool.ts` starts from these and changes only the fields a test is about. While a run holds
 its simulator, it adds `resources.lease` and the `holder.json` that this names, as the CLI's
-`src/lease.rs` writes them. Its GraphQL answers have the shape
-`gh api graphql` returned for the station's two queries.
+`src/lease.rs` writes them. A shutdown that fails answers as `xcrun simctl shutdown` of Xcode 27.3
+did for a simulator it does not know. Its GraphQL answers have the shape `gh api graphql` returned
+for the station's two queries.

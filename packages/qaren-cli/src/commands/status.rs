@@ -88,6 +88,22 @@ pub fn status(runner: &mut dyn Runner, runs_root: &Path, run_id: &str) -> Receip
         };
         receipt.outcomes.insert(name, value.to_string());
     }
+    // A ready run's probes answer this already. It decides no result here: a run that is still being
+    // prepared, or that failed, can have a borrowed simulator or have given it back.
+    if record.phase != Phase::Cleaned
+        && record.resources.device_borrowed
+        && record.resources.ios_simulator.is_some()
+    {
+        let held = if record.holds_device_lease() {
+            "pass"
+        } else {
+            "fail"
+        };
+        receipt
+            .outcomes
+            .entry("device_lease_held".to_string())
+            .or_insert_with(|| held.to_string());
+    }
     receipt.build_lock = record.build_lock.clone();
     receipt.build_lock_waits = record.build_lock_waits.clone();
     receipt.metro_bind = record.metro_bind;

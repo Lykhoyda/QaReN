@@ -11215,6 +11215,11 @@ under [iOS admission and cleanup](#ios-admission-and-cleanup). `--dry-run` on `p
 validates the scenario + candidate and emits the planned command sequence
 (listener/readiness poll probes elided) without allocating anything.
 
+For a run that borrowed an iOS simulator and is not cleaned up, `status` always has the outcome
+`device_lease_held`: `pass` while the run holds the lease of the simulator in
+`device.ios_udid`, otherwise `fail`. While the run is still being prepared, or after it failed, a
+`fail` does not change the `result`.
+
 ```
 prepare ──► validate (scenario schema, candidate git sha, lockfile sha256)
         ──► prereqs  (tools present, metro port free)

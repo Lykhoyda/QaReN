@@ -25,7 +25,9 @@ import {
   runIsSpoiled,
   reconcile,
   refresh,
+  owesShutdown,
   told,
+  SHUTDOWN_TRIES,
   wasCutOff,
   type Attempt,
   type Job,
@@ -391,7 +393,9 @@ export class Station {
       outcome: 'running',
       refusal: null,
       cleanup: 'unknown',
-      simulatorShutDown: false,
+      // As the CLI records it, however the config writes it.
+      device: this.#config.device.toUpperCase(),
+      shutdown: null,
       appStarted: false,
       publishes: 0,
       publishTimeouts: 0,
@@ -532,23 +536,38 @@ export class Station {
 
   // Null once `qaren cleanup` calls an ended run cleaned, otherwise what the pause says.
   async #cleanUp(runId: string): Promise<string | null> {
-    let kept = '';
-    for (const job of this.#store.state.jobs) {
-      const attempt = job.attempts.find((one) => one.runId === runId);
-      if (!attempt || !wasCutOff(attempt) || attempt.simulatorShutDown) continue;
-      // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
-      // device as busy until the simulator is down. Without the run's lease, the simulator may be in
-      // somebody else's use.
-      const held = await this.#qaren.heldSimulator(runId, this.#attemptFolder(job, attempt));
-      if ('udid' in held) {
-        const env = await this.#environment();
-        const { code } = await run('xcrun', ['simctl', 'shutdown', held.udid], { env });
-        attempt.simulatorShutDown = code === 0;
-        this.#store.save();
-      } else kept = `; its simulator was not shut down: ${held.problem}`;
+    const attempts = this.#store.state.jobs.flatMap((job) => job.attempts);
+    const attempt = attempts.find((one) => one.runId === runId);
+    let problem = attempt?.shutdown?.problem;
+    // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
+    // device as busy until the simulator is down.
+    if (attempt && owesShutdown(attempt)) {
+      // Without the run's lease, the simulator may be in somebody else's use.
+      problem = await this.#qaren.leaseProblem(runId, attempt.device);
+      if (!problem) {
+        problem = await this.#shutDown(attempt);
+        // Cleanup gives the lease back, and with it the right to try again.
+        if (owesShutdown(attempt)) return `run ${runId} is not cleaned up yet: ${problem}`;
+      }
     }
     if (await this.#qaren.cleanup(runId)) return null;
+    const kept = problem ? `; its simulator was not shut down: ${problem}` : '';
     return `qaren cleanup could not finish run ${runId}${kept}`;
+  }
+
+  async #shutDown(attempt: Attempt): Promise<string | null> {
+    const { code, stderr } = await run('xcrun', ['simctl', 'shutdown', attempt.device], {
+      env: await this.#environment(),
+    });
+    const tries = (attempt.shutdown?.tries ?? 0) + 1;
+    const problem =
+      code === 0
+        ? null
+        : `simctl shutdown failed ${tries} of ${SHUTDOWN_TRIES} times: ${stderr.trim()}`;
+    attempt.shutdown = { tries, problem };
+    this.#store.save();
+    if (problem) this.#log(`run ${attempt.runId}: ${problem}`);
+    return problem;
   }
 
   async #report(job: Job): Promise<Step> {

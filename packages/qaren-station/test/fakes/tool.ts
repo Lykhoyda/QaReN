@@ -2,15 +2,7 @@
 // GitHub, the Mac and its simulator. Each behavior copies what the real tool does at the point the
 // station depends on; `world.ts` sets it up and reads it back.
 import { spawn } from 'node:child_process';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { change, inside, note, push, read, type Behavior, type FakePullRequest } from './world.ts';
 
@@ -21,8 +13,7 @@ const fixture = (name: string) =>
   JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
 const option = (name: string) => args[args.indexOf(name) + 1]!;
 const runs = () => join(process.env.QAREN_HOME!, 'runs');
-const save = (path: string, text: string, mode?: number) =>
-  writeFileSync(inside(root, path), text, { mode });
+const save = (path: string, text: string) => writeFileSync(inside(root, path), text);
 // Answers only once the test raises `release`, and ends with its test: the folder goes when the
 // test does.
 const hold = () =>
@@ -41,8 +32,9 @@ function receipt(
   result: string,
   failure?: Behavior['refuse'],
   outcomes?: Record<string, string>,
+  device?: { ios_udid: string },
 ): void {
-  const answer = { ...fixture('receipt.json'), verb, run_id: runId, result, outcomes };
+  const answer = { ...fixture('receipt.json'), verb, run_id: runId, result, outcomes, device };
   if (failure) answer.failure = { ...answer.failure, ...failure };
   else delete answer.failure;
   console.log(JSON.stringify(answer, null, 2));
@@ -205,21 +197,17 @@ const leaseFolder = (udid: string) => at(`locks/device-ios-${udid}-0123abcd`);
 
 function claim(runId: string, udid: string) {
   const lease = { run_id: runId, lock_dir: leaseFolder(udid), holder: `qaren-${runId}` };
-  mkdirSync(inside(root, lease.lock_dir), { recursive: true, mode: 0o700 });
-  save(
-    join(lease.lock_dir, 'holder.json'),
-    JSON.stringify({ holder: lease.holder, run_id: runId }),
-    0o600,
-  );
+  const holder = { holder: lease.holder, run_id: runId, at: '2026-12-19T17:28:00Z' };
+  mkdirSync(inside(root, lease.lock_dir), { recursive: true });
+  save(join(lease.lock_dir, 'holder.json'), JSON.stringify(holder));
   return lease;
 }
 
-// The CLI reads no holder through a link, or one that others can write.
 function holdsLease(record: any): boolean {
   const path = join(record.resources.lease?.lock_dir ?? '', 'holder.json');
-  if (existsSync(at('lease-refused')) || !existsSync(path)) return false;
-  if (!lstatSync(path).isFile() || statSync(path).mode & 0o022) return false;
-  return JSON.parse(readFileSync(path, 'utf8')).run_id === record.run_id;
+  const holder = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  // Like the CLI, which takes a holder without its time for none.
+  return holder.run_id === record.run_id && Boolean(holder.at);
 }
 
 function giveBack(runId: string, record: any): void {
@@ -481,7 +469,6 @@ async function qaren(): Promise<number> {
       try {
         record = JSON.parse(readFileSync(path, 'utf8'));
         if (record.run_id !== runId) throw new Error('the record of another run');
-        if (record.schema !== fixture('run.json').schema) throw new Error('another schema');
       } catch {
         const result = args[0] === 'cleanup' ? 'refused' : 'unknown';
         receipt(args[0], runId, result, { code: 'RUN_RECORD_INVALID', phase: 'load' });
@@ -497,16 +484,10 @@ async function qaren(): Promise<number> {
         }
       }
       const failure = { code: cleaned ? 'NONE' : 'CLEANUP_INCOMPLETE', phase: 'cleanup' };
-      // The CLI looks at the lease only once a run has reached its walk, and at a `status` only.
-      const looks = args[0] === 'status' && record.phase === 'walking';
-      const outcomes = { device_lease_held: holdsLease(record) ? 'pass' : 'fail' };
-      receipt(
-        args[0],
-        runId,
-        cleaned ? 'cleaned' : 'failed',
-        failure,
-        looks ? outcomes : undefined,
-      );
+      const result = cleaned ? 'cleaned' : 'failed';
+      const held = { device_lease_held: holdsLease(record) ? 'pass' : 'fail' };
+      const device = { ios_udid: record.resources.ios_simulator.udid };
+      receipt(args[0], runId, result, failure, cleaned ? undefined : held, device);
       return cleaned ? 0 : 1;
     }
     default:

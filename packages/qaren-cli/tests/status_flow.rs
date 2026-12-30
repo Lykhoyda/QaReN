@@ -953,3 +953,48 @@ fn borrowed_ready_run_reports_ready_only_while_it_holds_the_lease_and_exact_targ
     assert_eq!(mock.remaining(), 0);
     assert!(!mock.calls.iter().any(|c| c.rendered().contains("simctl")));
 }
+
+// Intent: a caller that finds a run cut off while it was prepared, or failed, learns whether the
+// run still holds the simulator it borrowed. The answer changes no result.
+#[test]
+fn a_borrowed_run_that_is_not_ready_says_whether_it_still_holds_the_simulator() {
+    let spoil_time = |holder: &str| {
+        let mut holder: serde_json::Value = serde_json::from_str(holder).unwrap();
+        assert!(holder.as_object_mut().unwrap().remove("at").is_some());
+        holder.to_string()
+    };
+    let rename_run = |holder: &str| holder.replace("borrowed2", "check-later");
+    for (phase, expected) in [
+        (Phase::Building, ReceiptResult::Working),
+        (Phase::Failed, ReceiptResult::Failed),
+    ] {
+        let repo = common::temp_repo();
+        let mut record = borrowed_ready_record(&repo, "borrowed2");
+        record.phase = phase;
+        record.save(&repo).unwrap();
+        let lock_dir = &record.resources.lease.as_ref().unwrap().lock_dir;
+        let path = lock_dir.join("holder.json");
+        let own = std::fs::read_to_string(&path).unwrap();
+        let cases = [
+            ("its own lease", own.clone(), "pass"),
+            ("a holder without its time", spoil_time(&own), "fail"),
+            ("the lease of another run", rename_run(&own), "fail"),
+        ];
+        for (what, holder, held) in cases {
+            std::fs::write(&path, holder).unwrap();
+            let mut mock = MockRunner::new();
+            if phase == Phase::Building {
+                mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:00:00 2026\n"));
+                mock.expect_run("ps", CmdOutput::success("S\n")); // not a zombie
+            }
+            let receipt = status(&mut mock, &repo, "borrowed2");
+            assert_eq!(receipt.result, expected, "{phase:?}, {what}");
+            assert_eq!(
+                receipt.outcomes["device_lease_held"], held,
+                "{phase:?}, {what}"
+            );
+            assert_eq!(receipt.device.unwrap().ios_udid.as_deref(), Some(BORROWED));
+            assert_eq!(mock.remaining(), 0);
+        }
+    }
+}

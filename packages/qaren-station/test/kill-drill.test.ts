@@ -1,21 +1,18 @@
 // Intent: a station and its run killed at any moment end in exactly one report or note after a
 // restart, with nobody touching the Mac.
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { head, Mac } from './harness.ts';
 
+const DEVICE = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
+const RUN = 'check-20261219T000001Z';
+const NOBODY = 'check-20261219T000099Z';
+
+const paused = (mac: Mac) =>
+  mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
 
 async function oneReportAfterRestart(mac: Mac): Promise<void> {
   mac.start();
@@ -62,8 +59,8 @@ for (const phase of ['build', 'walk'] as const) {
     const recovery = mac.events().filter((line) => /^(xcrun|cleanup|start)/.test(line));
     assert.deepEqual(recovery, [
       `start 12 ${head('a')}`,
-      'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
-      'cleanup check-20261219T000001Z',
+      `xcrun simctl shutdown ${DEVICE}`,
+      `cleanup ${RUN}`,
       `start 12 ${head('a')}`,
     ]);
   });
@@ -85,26 +82,20 @@ test('killed, then started with another simulator: the one its run used is shut 
 });
 
 // What can stand in the place of the cut-off run's own record.
-const WRONG_RECORDS: [string, (record: any) => unknown][] = [
-  ['is cut short', () => undefined],
-  ['is of another run', (record) => ({ ...record, run_id: 'check-20261219T000099Z' })],
-  ['has a schema that qaren refuses', (record) => ({ ...record, schema: 'qaren-run/2' })],
-  [
-    'is of another attempt',
-    ({ prepare, ...record }) => ({
-      ...record,
-      prepare: { ...prepare, command: prepare.command.replace('attempt-1', 'attempt-2') },
-    }),
-  ],
+const PUT_BACK = 'its run.json is missing, damaged or of another run; put it back';
+const WRONG_RECORDS: [string, string, (record: any) => unknown][] = [
+  ['is cut short', PUT_BACK, () => undefined],
+  ['is of another run', PUT_BACK, (record) => ({ ...record, run_id: NOBODY })],
   [
     'names a simulator that the run was not started for',
+    'qaren status does not say that the run still holds it',
     ({ resources, ...record }) => ({
       ...record,
       resources: { ...resources, ios_simulator: { ...resources.ios_simulator, udid: 'all' } },
     }),
   ],
 ];
-for (const [what, wrong] of WRONG_RECORDS) {
+for (const [what, problem, wrong] of WRONG_RECORDS) {
   test(`killed, and the record of its run ${what}: nothing is shut down until it is put back`, async (t) => {
     const mac = new Mac(t);
     mac.behave(12, { hold: 'walk' });
@@ -117,51 +108,50 @@ for (const [what, wrong] of WRONG_RECORDS) {
     writeFileSync(mac.record(1), JSON.stringify(wrong(JSON.parse(own))) ?? own.slice(0, 40));
     mac.configure({ device: OTHER });
     mac.start();
-    await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+    await paused(mac);
     await mac.settled();
     assert.deepEqual(mac.events('xcrun'), []);
-    assert.match(
+    assert.equal(
       mac.state()!.pause!.detail,
-      /run check-20261219T000001Z; its simulator was not shut down: its run\.json is .*; put it back$/,
+      `qaren cleanup could not finish run ${RUN}; its simulator was not shut down: ${problem}`,
     );
 
     writeFileSync(mac.record(1), own);
     await mac.untilStage(12, 'done');
-    assert.deepEqual(mac.events('xcrun'), [
-      'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
-    ]);
+    assert.deepEqual(mac.events('xcrun'), [`xcrun simctl shutdown ${DEVICE}`]);
     assert.equal(mac.state()!.pause, null);
     assert.equal(mac.events('start 12').length, 2);
   });
 }
 
-test('killed before the run id was saved, and the record names another run: its cleanup stays owed', async (t) => {
+test('killed before the run id was saved, and the record is wrong: the run is found, and settled once it is put back', async (t) => {
   const mac = new Mac(t);
-  mac.behave(12, { hold: 'build' });
+  mac.behave(12, { hold: 'walk' });
   mac.label(12, head('a'));
   mac.start();
-  await mac.untilEvent('build 12');
+  await mac.untilEvent('walk 12');
   await mac.killBoth();
+  // The station may have saved the id before it was killed.
+  const path = join(mac.root, 'state/station.json');
+  const state = mac.state()!;
+  state.jobs[0]!.attempts[0]!.runId = null;
+  writeFileSync(path, JSON.stringify(state));
   const own = readFileSync(mac.record(1), 'utf8');
   const record = JSON.parse(own);
-  record.run_id = 'check-20261219T000099Z';
+  record.run_id = NOBODY;
+  record.prepare.command = record.prepare.command.replace(`--device ${DEVICE}`, '--device all');
+  record.resources.ios_simulator.udid = 'all';
   writeFileSync(mac.record(1), JSON.stringify(record));
-  record.resources.ios_simulator.udid = OTHER;
-  record.prepare.command = record.prepare.command.replace('/jobs/12-', '/jobs/13-');
-  mkdirSync(dirname(mac.record(99)));
-  writeFileSync(mac.record(99), JSON.stringify(record));
   mac.start();
-  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  await paused(mac);
   await mac.settled();
-  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, 'check-20261219T000001Z');
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, RUN);
   assert.deepEqual(mac.events('xcrun'), []);
 
   writeFileSync(mac.record(1), own);
   await mac.untilStage(12, 'done');
-  assert.deepEqual(mac.events('xcrun'), [
-    'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
-  ]);
-  assert.deepEqual(mac.events('cleanup check-20261219T000099Z'), []);
+  assert.deepEqual(mac.events('xcrun'), [`xcrun simctl shutdown ${DEVICE}`]);
+  assert.deepEqual(mac.events(`cleanup ${NOBODY}`), []);
 });
 
 test('killed before its run had a record, and the plan of another run has a longer name: that run is left alone', async (t) => {
@@ -171,88 +161,95 @@ test('killed before its run had a record, and the plan of another run has a long
   mac.start();
   await mac.untilEvent('preflight 12');
   await mac.killBoth();
-  const other = 'check-20261219T000099Z';
   const plan = join(mac.root, 'state/jobs', mac.jobs(12)[0]!.id, 'attempt-1/plan.md');
-  const lease = {
-    run_id: other,
-    lock_dir: join(mac.root, `locks/device-ios-${OTHER}-0123abcd`),
-    holder: `qaren-${other}`,
-  };
-  mkdirSync(lease.lock_dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(lease.lock_dir, 'holder.json'), JSON.stringify(lease), { mode: 0o600 });
   const record = JSON.parse(readFileSync(new URL('./fixtures/run.json', import.meta.url), 'utf8'));
-  record.run_id = other;
+  record.run_id = NOBODY;
   record.phase = 'building';
-  record.prepare.command = `qaren check --plan-file ${plan}-copy.md --config app.yaml --device ${OTHER} --json`;
-  record.resources = { ios_simulator: { ...record.resources.ios_simulator, udid: OTHER }, lease };
+  record.prepare.command = `qaren check --plan-file ${plan}-copy.md --config app.yaml --json`;
   mkdirSync(dirname(mac.record(99)), { recursive: true });
   writeFileSync(mac.record(99), JSON.stringify(record));
   await oneReportAfterRestart(mac);
   assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, null);
-  assert.deepEqual(mac.events('xcrun'), []);
-  assert.deepEqual(mac.events(`cleanup ${other}`), []);
+  assert.deepEqual(mac.events(`cleanup ${NOBODY}`), []);
 });
 
-// Each still names the cut-off run, and the CLI does not take it for a lease.
-const REFUSED_LEASES: [string, 'build' | 'walk', (mac: Mac, holder: string) => void][] = [
-  [
-    'is a link',
-    'build',
-    (mac, holder) => {
-      renameSync(holder, join(mac.root, 'holder.json'));
-      symlinkSync(join(mac.root, 'holder.json'), holder);
-    },
-  ],
-  ['can be written by others', 'build', (_, holder) => chmodSync(holder, 0o666)],
-  ['is refused by qaren status', 'walk', (mac) => mac.flag('lease-refused')],
-];
-for (const [what, phase, spoil] of REFUSED_LEASES) {
-  test(`killed during the ${phase}, and its lease ${what}: nothing is shut down`, async (t) => {
-    const mac = new Mac(t);
-    mac.behave(12, { hold: phase });
-    mac.label(12, head('a'));
-    mac.start();
-    await mac.untilEvent(`${phase} 12`);
-    await mac.killBoth();
-    const { lock_dir } = JSON.parse(readFileSync(mac.record(1), 'utf8')).resources.lease;
-    spoil(mac, join(lock_dir, 'holder.json'));
-    mac.flag('stuck-check-20261219T000001Z');
-    mac.start();
-    await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
-    await mac.settled();
-    assert.deepEqual(mac.events('xcrun'), []);
-    assert.match(
-      mac.state()!.pause!.detail,
-      /was not shut down: the run has no valid lease of it$/,
-    );
-  });
-}
-
-test('killed, and its cleanup keeps failing: only a shutdown that failed is repeated', async (t) => {
+test('killed during the build, and qaren refuses what its lease says: nothing is shut down', async (t) => {
   const mac = new Mac(t);
-  mac.behave(12, { hold: 'walk' });
+  mac.behave(12, { hold: 'build' });
   mac.label(12, head('a'));
   mac.start();
-  await mac.untilEvent('walk 12');
+  await mac.untilEvent('build 12');
   await mac.killBoth();
-  mac.flag('stuck-check-20261219T000001Z');
+  const { lock_dir, holder } = JSON.parse(readFileSync(mac.record(1), 'utf8')).resources.lease;
+  writeFileSync(join(lock_dir, 'holder.json'), JSON.stringify({ holder, run_id: RUN }));
+  mac.flag(`stuck-${RUN}`);
+  mac.start();
+  await paused(mac);
+  await mac.settled();
+  assert.deepEqual(mac.events('xcrun'), []);
+  assert.match(mac.state()!.pause!.detail, /was not shut down: qaren status does not say/);
+});
+
+test('killed during the build, and its simulator refuses to shut down: three tries, then the job goes on', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  await mac.killBoth();
   mac.flag('shutdown-fails');
   mac.start();
-  await mac.untilEvent('xcrun', 2);
-  mac.flag('shutdown-fails', false);
-  await mac.until('the shutdown', () => !existsSync(join(mac.root, 'driver')));
-  const [shutdowns, cleanups] = [mac.events('xcrun').length, mac.events('cleanup').length];
-  await mac.settled();
-  await mac.kill();
-  mac.start();
-  await mac.settled();
-  assert.equal(mac.events('xcrun').length, shutdowns);
-  assert.ok(mac.events('cleanup').length > cleanups + 5);
-
-  mac.flag('stuck-check-20261219T000001Z', false);
   await mac.untilStage(12, 'done');
-  assert.equal(mac.events('xcrun').length, shutdowns);
+  const shutdown = `xcrun simctl shutdown ${DEVICE}`;
+  assert.deepEqual(
+    mac.events().filter((line) => /^(xcrun|cleanup|start)/.test(line)),
+    [
+      `start 12 ${head('a')}`,
+      shutdown,
+      shutdown,
+      shutdown,
+      `cleanup ${RUN}`,
+      `start 12 ${head('a')}`,
+    ],
+  );
+  const failed = `simctl shutdown failed 3 of 3 times: Invalid device: ${DEVICE}`;
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.shutdown!.problem, failed);
+  assert.ok(mac.output.includes(`run ${RUN}: ${failed}`));
+  assert.equal(mac.state()!.pause, null);
 });
+
+for (const [what, shutdowns] of [
+  ['works', 1],
+  ['fails', 3],
+] as const) {
+  test(`killed, and its cleanup keeps failing: a shutdown that ${what} is called ${shutdowns} time(s)`, async (t) => {
+    const mac = new Mac(t);
+    mac.behave(12, { hold: 'walk' });
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent('walk 12');
+    await mac.killBoth();
+    mac.flag(`stuck-${RUN}`);
+    mac.flag('shutdown-fails', what === 'fails');
+    mac.start();
+    await mac.untilEvent('xcrun');
+    // Not killed, which can lose the count of a call that it has just made.
+    await mac.kill('SIGTERM');
+    mac.start();
+    await mac.untilEvent('cleanup', 5);
+    assert.equal(mac.events('xcrun').length, shutdowns);
+    assert.equal(
+      /simctl shutdown failed 3 of 3/.test(mac.state()!.pause!.detail),
+      what === 'fails',
+    );
+
+    // By hand, as the pause asks.
+    rmSync(join(mac.root, 'driver'), { force: true });
+    mac.flag(`stuck-${RUN}`, false);
+    await mac.untilStage(12, 'done');
+    assert.equal(mac.events('xcrun').length, shutdowns);
+  });
+}
 
 test('killed alone, and its run gave the simulator back before its cleanup failed: that is left alone', async (t) => {
   const mac = new Mac(t);
@@ -262,13 +259,10 @@ test('killed alone, and its run gave the simulator back before its cleanup faile
   await mac.untilEvent('walk 12');
   await mac.kill();
   mac.start();
-  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  await paused(mac);
   assert.equal(mac.jobs(12)[0]!.attempts[0]!.refusal!.code, 'RUN_CANCELLED');
-  assert.match(
-    mac.state()!.pause!.detail,
-    /its simulator was not shut down: the run has no valid lease/,
-  );
-  mac.flag('stuck-check-20261219T000001Z', false);
+  assert.match(mac.state()!.pause!.detail, /was not shut down: qaren status does not say/);
+  mac.flag(`stuck-${RUN}`, false);
   await mac.untilStage(12, 'done');
   assert.deepEqual(mac.events('xcrun'), []);
 });
@@ -281,7 +275,7 @@ test('killed during the build, and another run has the simulator since: it is le
   await mac.untilEvent('build 12');
   await mac.killBoth();
   const { lock_dir } = JSON.parse(readFileSync(mac.record(1), 'utf8')).resources.lease;
-  const other = { holder: 'qaren-check-20261219T000099Z', run_id: 'check-20261219T000099Z' };
+  const other = { holder: `qaren-${NOBODY}`, run_id: NOBODY, at: '2026-12-19T17:28:00Z' };
   writeFileSync(join(lock_dir, 'holder.json'), JSON.stringify(other));
   mac.start();
   await mac.untilEvent('busy 12');
@@ -314,7 +308,7 @@ test('killed before the run id was saved', async (t) => {
   await mac.untilEvent('build 12');
   await mac.killBoth();
   await oneReportAfterRestart(mac);
-  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, 'check-20261219T000001Z');
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, RUN);
 });
 
 test('killed alone, while its run ends itself', async (t) => {

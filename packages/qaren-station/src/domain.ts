@@ -46,8 +46,10 @@ export interface Attempt {
   outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'signed-out' | 'refused';
   refusal: Refusal | null;
   cleanup: 'unknown' | 'cleaned' | 'unproven';
-  // Done once for a run that was cut off, however often its cleanup is tried after that.
-  simulatorShutDown: boolean;
+  // The simulator it was started for. The config can name another one by the time it is settled.
+  device: string;
+  // For a run that was cut off: the calls of `simctl shutdown`, and why the last one failed.
+  shutdown: { tries: number; problem: string | null } | null;
   // The app was up and the walk began. Kept here too, because the CLI's record can get lost.
   appStarted: boolean;
   // `qaren publish` calls for this run, and those that the station's time limit ended.
@@ -221,6 +223,12 @@ export function afterAttempt(job: Job, attempt: Attempt): Next {
 // Something other than the run ended it, so it may not have given its simulator back.
 export const wasCutOff = (attempt: Attempt): boolean =>
   ['STATION_TIME_LIMIT', 'RUN_INTERRUPTED', 'RUN_CANCELLED'].includes(attempt.refusal?.code ?? '');
+
+export const SHUTDOWN_TRIES = 3;
+export function owesShutdown(attempt: Attempt): boolean {
+  const { tries, problem } = attempt.shutdown ?? { tries: 0, problem: 'not tried yet' };
+  return wasCutOff(attempt) && problem !== null && tries < SHUTDOWN_TRIES;
+}
 
 // What is wrong is in the finished run itself: publishing it again never helps, a new run can.
 const SPOILED_RUN_CODES = [
