@@ -2,7 +2,7 @@
 // confirms NAME, and refuses request-fault lines because the app owns its network mocks.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -956,6 +957,30 @@ test("an Android runner that cannot be prepared ends the walk before the app is 
     assert.deepEqual(order, ['row', 'result']);
     assert.equal(output.includes('app-only-text'), false);
   });
+});
+
+// Intent: a tool that stands in for another program writes only in the folder its test gives it.
+test('the stand-in for the runner tools writes to no link out of its folder', () => {
+  const [own, other] = [0, 1].map(() => mkdtempSync(join(tmpdir(), 'mock-tools-')));
+  const env = { ...process.env, ...runnerTools(own, []) };
+  const opened = () =>
+    spawnSync(
+      join(own, 'runners/bin/xcrun'),
+      ['simctl', 'openurl', SIMULATOR, 'myapp://orders/7'],
+      {
+        env,
+        encoding: 'utf8',
+      },
+    );
+  const links = join(own, 'runners/links');
+  assert.equal(opened().status, 0);
+  assert.equal(readFileSync(links, 'utf8'), 'opened\n');
+  rmSync(links);
+  symlinkSync(join(other, 'links'), links);
+  const refused = opened();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /writes to no link: links/);
+  assert.equal(existsSync(join(other, 'links')), false);
 });
 
 test('a walk starts its stopped runner twice in all, each once, and never after a step that may have reached the app', async () => {

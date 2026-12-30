@@ -16,21 +16,23 @@ import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 type Kind = 'W2' | 'W1a' | 'W1b' | 'W1c' | 'W1d' | 'W1e' | 'W3' | 'W4' | 'T2' | 'W5' | 'T3' | 'P2';
-// Each kind's walk budget and the watchdog that kills its child. W1b, W1d and W2 end on what they
-// wait for, so theirs only stop a hang.
+// W1a, W1c and W1e measure the start gate's own waits, on a clock in their child.
+const clocked = (kind: Kind) => kind === 'W1a' || kind === 'W1c' || kind === 'W1e';
+// Each kind's walk budget and the watchdog that kills its child. W1b, W1d, W2 and P2 end on what they
+// wait for, so theirs only stop a hang, as does the watchdog of a kind on its own clock.
 const budgets: Record<Kind, { walkMs: number; killMs: number }> = {
-  W1a: { walkMs: 8000, killMs: 16_000 },
+  W1a: { walkMs: 8000, killMs: 70_000 },
   W1b: { walkMs: 60_000, killMs: 70_000 },
-  W1c: { walkMs: 20_000, killMs: 45_000 },
+  W1c: { walkMs: 20_000, killMs: 70_000 },
   W1d: { walkMs: 60_000, killMs: 70_000 },
-  W1e: { walkMs: 36_000, killMs: 45_000 },
+  W1e: { walkMs: 36_000, killMs: 70_000 },
   W2: { walkMs: 60_000, killMs: 70_000 },
   W3: { walkMs: 70_000, killMs: 80_000 },
   W4: { walkMs: 90_000, killMs: 100_000 },
   T2: { walkMs: 70_000, killMs: 80_000 },
   W5: { walkMs: 260_000, killMs: 200_000 },
   T3: { walkMs: 240_000, killMs: 80_000 },
-  P2: { walkMs: 8000, killMs: 16_000 },
+  P2: { walkMs: 60_000, killMs: 70_000 },
 };
 async function run(t: TestContext, kind: Kind) {
   const scratch = await mkdtemp(join(tmpdir(), 'qaren-android-start-'));
@@ -44,7 +46,7 @@ async function run(t: TestContext, kind: Kind) {
     if (request.url !== '/json/list' || listEnded)
       return response.end(request.url === '/status' ? 'packager-status:running' : '{}');
     lists.push(Date.now());
-    listEnded = kind === 'W1d';
+    listEnded = kind === 'W1c' || kind === 'W1d' || kind === 'P2';
     response.setHeader('Content-Type', 'application/json');
     response.end(
       JSON.stringify(
@@ -115,7 +117,7 @@ async function run(t: TestContext, kind: Kind) {
     runId: 'synthetic-start',
     t0: Date.now(),
     walkBudgetMs: budgets[kind].walkMs,
-    attachBudgetMs: kind === 'W1b' || kind === 'W2' ? budgets[kind].walkMs : 8000,
+    attachBudgetMs: ['W1b', 'W2', 'P2'].includes(kind) ? budgets[kind].walkMs : 8000,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks),
     platform: kind === 'W1d' ? 'ios' : 'android',
@@ -160,7 +162,7 @@ async function run(t: TestContext, kind: Kind) {
     );
     await chmod(shim, 0o700);
   };
-  if (kind === 'W2') {
+  if (kind === 'W2' || kind === 'P2') {
     const fixtures = new URL('../../fixtures/android-first-views/', import.meta.url);
     // In launch order: no process yet, a busy process whose dump timed out, loading, first views.
     const served = ['not-running', 'timeout', 'loading', 'loaded'];
@@ -177,7 +179,7 @@ async function run(t: TestContext, kind: Kind) {
       const counter = ${JSON.stringify(join(scratch, 'reads'))};
       const count = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
       fs.writeFileSync(counter, String(count + 1));
-      const index = Math.min(count, 3);
+      const index = ${kind === 'P2' ? 3 : 'Math.min(count, 3)'};
       fs.appendFileSync(${JSON.stringify(join(scratch, 'reader-events'))}, JSON.stringify({at: Date.now(), answer: ${JSON.stringify(served)}[index]}) + '\\n');
       process.stdout.write(${JSON.stringify(outputs)}[index]);
     `,
@@ -244,9 +246,26 @@ async function run(t: TestContext, kind: Kind) {
     `,
     );
   }
+  const ownClock = new URL('../../helpers/own-clock.ts', import.meta.url);
+  // The walk's budget must not pay for a slow start of its child, nor for a command or a request that a busy
+  // computer answers late. So this clock starts in the child and moves only while the walk waits for nothing but time.
+  const clock = `
+    const move = ownClock({mock, after() {}});
+    const waitsForMore = () => process.getActiveResourcesInfo().some((name) => /^(Process|TCP|Connect|FSReq)/.test(name));
+    setInterval(() => waitsForMore() || move(100), 1);
+    const ask = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+      if (String(url).endsWith('/json/list')) process.stderr.write('LIST_ASKED=' + Date.now() + '\\n');
+      return ask(url, init);
+    };
+  `;
   const script = `
+    import {mock} from 'node:test';
+    import {ownClock} from ${JSON.stringify(ownClock.href)};
     import {mainRequest, openSession} from ${JSON.stringify(walk.href)};
     import {ObservedPrivacy} from ${JSON.stringify(privacy.href)};
+    const request = ${JSON.stringify(request)};
+    ${clocked(kind) ? `${clock}request.t0 = Date.now();` : ''}
     let reads = 0;
     const read = async (appId, serial) => {
       if (appId !== 'com.example.synthetic' || serial !== 'synthetic-android') throw new Error('unexpected reader target');
@@ -254,7 +273,7 @@ async function run(t: TestContext, kind: Kind) {
       process.stderr.write('START_READ=' + JSON.stringify({at: Date.now(), answer}) + '\\n');
       return answer;
     };
-    await mainRequest(${JSON.stringify(request)}, new ObservedPrivacy(), process.ppid, undefined, (...args) => openSession(...args, read));
+    await mainRequest(request, new ObservedPrivacy(), process.ppid, undefined, (...args) => openSession(...args, read));
   `;
   const runnerRoot = join(scratch, 'native-runners');
   await mkdir(join(runnerRoot, 'qaren-android-runner'), { recursive: true });
@@ -326,6 +345,8 @@ async function run(t: TestContext, kind: Kind) {
   assert.equal(exit, 4, stderr + stdout);
   for (const line of stderr.split('\n'))
     if (line.startsWith('START_READ=')) reads.push(JSON.parse(line.slice('START_READ='.length)));
+  // When the walk asked for its first target list, by the clock of its child.
+  const askedAt = Number(/^LIST_ASKED=(\d+)$/m.exec(stderr)?.[1]);
   if (kind === 'W2') {
     const events = await readFile(join(scratch, 'reader-events'), 'utf8').catch(() => '');
     for (const line of events.trim().split('\n').filter(Boolean)) reads.push(JSON.parse(line));
@@ -348,7 +369,19 @@ async function run(t: TestContext, kind: Kind) {
     .filter(Boolean)
     .map((line) => JSON.parse(line) as string[]);
   const refusedAt = Date.now();
-  return { started, refusedAt, lists, upgrades, reads, result, stderr, stdout, adbCalls, port };
+  return {
+    started,
+    refusedAt,
+    lists,
+    askedAt,
+    upgrades,
+    reads,
+    result,
+    stderr,
+    stdout,
+    adbCalls,
+    port,
+  };
 }
 function spaced(reads: { at: number }[]) {
   assert.ok(reads.length >= 2, 'at least two reads witness polling');
@@ -386,7 +419,7 @@ test(
 );
 test(
   'W1a: loading keeps the real entry away from target discovery and websockets',
-  { timeout: 20_000 },
+  { timeout: 80_000 },
   async (t) => {
     const r = await run(t, 'W1a');
     assert.equal(r.result.code, 'CDP_NOT_CONNECTED');
@@ -423,15 +456,15 @@ test(
 );
 test(
   'W1c: no answer releases the real target wait once, after 15 s',
-  { timeout: 50_000 },
+  { timeout: 80_000 },
   async (t) => {
     const r = await run(t, 'W1c');
     assert.ok(r.lists.length > 0);
-    assert.ok(r.lists[0] - r.reads[0].at >= 15_000, 'no target list before 15 s');
-    assert.ok(r.lists[0] - r.started < 22_000, 'the first target list before 22 s');
+    assert.ok(r.askedAt - r.reads[0].at >= 15_000, 'no target list before 15 s');
+    assert.ok(r.askedAt < 22_000, 'the first target list before 22 s');
     spaced(r.reads);
     assert.ok(
-      r.reads.every(({ at }) => at <= r.lists[0]),
+      r.reads.every(({ at }) => at <= r.askedAt),
       'no read after the let-through',
     );
     assert.equal(
@@ -460,7 +493,7 @@ test(
     assert.doesNotMatch(r.result.message, /first[ -](?:screen|views)/);
   },
 );
-test('W1e: real retries retain one gate and its polling clock', { timeout: 50_000 }, async (t) => {
+test('W1e: real retries retain one gate and its polling clock', { timeout: 80_000 }, async (t) => {
   const r = await run(t, 'W1e');
   assert.deepEqual(r.lists, []);
   assert.deepEqual(r.upgrades, []);
@@ -569,7 +602,7 @@ test(
 
 test(
   'P2: the real walk child builds the runner before its first start marker',
-  { timeout: 20_000 },
+  { timeout: 80_000 },
   async (t) => {
     const r = await run(t, 'P2');
     const build = r.stderr.search(

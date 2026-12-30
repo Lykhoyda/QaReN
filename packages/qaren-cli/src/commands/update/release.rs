@@ -404,11 +404,12 @@ mod tests {
         }
     }
 
+    // Intent: the update check skips a request it has no time left for. A request that ran and was cut off gives another
+    // error, so no clock is needed, which a busy computer would fail.
     #[test]
     fn a_spent_budget_skips_the_request() {
         let root = crate::test_tmp::TestDir::new("qaren-update-release-budget");
         let port = stand_in(&root);
-        let began = Instant::now();
         let error = curl(
             &port.curl,
             &[],
@@ -417,7 +418,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error, "the 5 s release check ran out of time");
-        assert!(began.elapsed() < Duration::from_millis(100));
         assert!(
             !root.join("calls").exists(),
             "curl ran with the budget spent"

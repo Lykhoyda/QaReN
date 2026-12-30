@@ -1,10 +1,12 @@
 mod common;
 
-use qaren::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
+use qaren::core::{self, Announced, Budgets, CoreRequest, CoreTarget, Verdict};
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, MockRunner, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 const RUN: &str = "check-20260921T100000Z";
@@ -2928,6 +2930,10 @@ struct ScheduleRunner {
     intervals: VecDeque<u64>,
     started_ms: u64,
     after_schedule_ms: u64,
+    // The child's lines cross a reader thread in real time, and the core looks for one for 50 ms. The scripted clock
+    // stands until the admission is in: on a busy computer it came later, and the first scripted wait ended the walk.
+    admitted: Rc<Cell<bool>>,
+    early_looks: u32,
 }
 
 impl Runner for ScheduleRunner {
@@ -2945,6 +2951,14 @@ impl Runner for ScheduleRunner {
             self.inner.sleep(duration);
             return;
         }
+        if !self.admitted.get() {
+            self.early_looks += 1;
+            assert!(
+                self.early_looks < 1200,
+                "the core did not take the admission within a minute"
+            );
+            return;
+        }
         let ms = self.intervals.pop_front().unwrap_or_else(|| {
             self.after_schedule_ms
                 .saturating_sub(self.inner.now_epoch_ms() - self.started_ms)
@@ -2960,7 +2974,11 @@ impl Runner for ScheduleRunner {
     }
 }
 
-fn drive_schedule(intervals: Vec<u64>, budgets: Budgets) -> (core::CoreOutcome, ScheduleRunner) {
+fn drive_schedule(
+    intervals: Vec<u64>,
+    budgets: Budgets,
+    pace_ms: Option<u64>,
+) -> (core::CoreOutcome, ScheduleRunner) {
     let repo = common::temp_repo();
     let mut inner = MockRunner::new();
     inner.expect_spawn_piped(
@@ -2978,9 +2996,20 @@ fn drive_schedule(intervals: Vec<u64>, budgets: Budgets) -> (core::CoreOutcome, 
         inner,
         intervals: intervals.into(),
         after_schedule_ms: budgets.walk_seconds * 1000 + 1,
+        admitted: Rc::default(),
+        early_looks: 0,
     };
-    let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request()).unwrap();
-    let outcome = core::wait(&mut runner, child, budgets, &mut |_, _| {});
+    let request = CoreRequest {
+        pace_ms,
+        ..request()
+    };
+    let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request).unwrap();
+    let admitted = runner.admitted.clone();
+    let outcome = core::wait_recording(&mut runner, child, budgets, &mut |_, told| {
+        if matches!(told, Announced::Admitted) {
+            admitted.set(true);
+        }
+    });
     (outcome, runner)
 }
 
@@ -3017,6 +3046,7 @@ fn wait_allows_the_full_retry_reask_and_scroll_schedules_before_the_absolute_cap
                 walk_seconds: DEFAULT_WALK_SECONDS,
                 step_seconds: DEFAULT_STEP_SECONDS,
             },
+            None,
         );
         assert!(
             runner.intervals.is_empty(),
@@ -3043,36 +3073,12 @@ fn a_paced_walk_that_runs_out_names_the_walk_limit() {
         (None, 5, 1200, false),
         (Some(4_000), 1200, 5, false),
     ] {
-        let repo = common::temp_repo();
-        let mut inner = MockRunner::new();
-        inner.expect_spawn_piped(
-            "walk.js",
-            9000,
-            &format!(
-                "{}\n{}\n",
-                envelope(2, "admitted", "{}"),
-                envelope(3, "row", &row(1, 1, "pass"))
-            ),
-            None,
-        );
-        let mut runner = ScheduleRunner {
-            started_ms: inner.now_epoch_ms(),
-            inner,
-            intervals: scroll_schedule().into(),
-            after_schedule_ms: 5_001,
-        };
-        let request = CoreRequest {
-            pace_ms,
-            ..request()
-        };
-        let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request).unwrap();
         let budgets = Budgets {
             walk_seconds,
             step_seconds,
         };
-        let failure = core::wait(&mut runner, child, budgets, &mut |_, _| {})
-            .failure
-            .unwrap();
+        let (outcome, _) = drive_schedule(scroll_schedule(), budgets, pace_ms);
+        let failure = outcome.failure.unwrap();
         assert_eq!(failure.code, FailureCode::WalkDeadlineExceeded);
         assert_eq!(
             failure.next_action.contains("QAREN_WALK_SECONDS"),
@@ -3101,7 +3107,7 @@ fn wait_honors_small_step_and_absolute_walk_caps_during_retries() {
             "walk exceeded its 5s budget",
         ),
     ] {
-        let (outcome, runner) = drive_schedule(scroll_schedule(), budgets);
+        let (outcome, runner) = drive_schedule(scroll_schedule(), budgets, None);
         assert!(
             !runner.intervals.is_empty(),
             "a small override must interrupt the schedule"

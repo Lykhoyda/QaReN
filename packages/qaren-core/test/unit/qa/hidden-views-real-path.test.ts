@@ -2,9 +2,10 @@
 // read, and never passes over words in plain sight that the phone's own list leaves out. Each case runs the injected program, the capture and the walk; nothing here sets which words the app
 // compared.
 import '../../helpers/private-tmp.ts';
+import { ownClock } from '../../helpers/own-clock.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { beforeEach, test, type TestContext } from 'node:test';
 import vm from 'node:vm';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
@@ -108,6 +109,24 @@ const pushed = (...more: Fiber[]) =>
 const checkOf = (words: string, anchor = 'note-screen') =>
   `1. Wait for "${anchor}"\n✓ "${words}" is not on screen\n`;
 type Tree = () => Fiber[];
+
+let move: (ms: number) => Promise<void>;
+beforeEach((t) => {
+  move = ownClock(t as TestContext);
+});
+// The app gives its read 1 s and the core gives the app 1.5 s. A busy computer used up both while many cases ran at
+// once, so every case shares the test's clock, and one loop moves it: a loop per case would add their steps up.
+async function settled<T>(work: Promise<T>): Promise<T> {
+  let open = true;
+  const close = () => {
+    open = false;
+  };
+  work.then(close, close);
+  // 25 ms is the core's wait between two looks at the app's read.
+  for (let moves = 0; open && moves < 400; moves++) await move(25);
+  assert.ok(!open, 'the cases were still open after 10 s of the test clock');
+  return work;
+}
 
 // What the phone lists: its texts and views in one window, in pixels. A window of the app may stand alone there. A Key
 // hangs from the Keyboard listed with it.
@@ -341,8 +360,10 @@ type Case = [
   listed?: Listed,
 ];
 async function assertVerdicts(list: Case[]) {
-  const seen = await Promise.all(
-    list.map(([, words, tree, , platform, listed]) => run(words, tree, platform, listed)),
+  const seen = await settled(
+    Promise.all(
+      list.map(([, words, tree, , platform, listed]) => run(words, tree, platform, listed)),
+    ),
   );
   const named = (value: (i: number) => string | undefined) =>
     Object.fromEntries(
@@ -2172,7 +2193,7 @@ test('on iOS words behind an open native sheet never pass as gone beside a view 
 test('on iOS an unsure check beside a view with a testID and no height names that view', async () => {
   const listed = listedSheet();
   const reason = (tree: Tree, platform: 'ios' | 'android' = 'ios', privacy?: ObservedPrivacy) =>
-    reasonOf(HARBOR, tree, platform, listed, privacy);
+    settled(reasonOf(HARBOR, tree, platform, listed, privacy));
   const behind = () => [sheetPage(labelledCard(HARBOR, icon())), trueSheet()];
   const named = 'the screen also holds a view with a testID and no width or height ("hint")';
   assert.ok((await reason(behind)).includes(named));
@@ -2191,7 +2212,7 @@ test('on iOS an unsure check beside a view with a testID and no height names tha
   // The app withholds its answer for all four texts in the scroll view, which is not an incomplete read.
   const split = () => [hidden(sheetPage(text(HARBOR), text('Ledger'))), formSheet()];
   const joined = (privacy?: ObservedPrivacy) =>
-    reasonOf('invoice Ledger', split, 'ios', listed, privacy);
+    settled(reasonOf('invoice Ledger', split, 'ios', listed, privacy));
   const unread = await joined();
   assert.ok(unread.includes('cannot read all words of 4 views'), unread);
   assert.ok(unread.includes(named), unread);
@@ -2239,11 +2260,13 @@ test('on iOS an animated page settles no text that animates itself or shows the 
 // Intent: a screen or platform outside the sheet repair must keep the answer it had.
 test('screens outside the native sheet repair keep their answers', () => {
   const lower = () => hidden(pushed(host('TrueSheetView', {})));
-  const sized = (name: string, words: string, expected: string, behind: Fiber): Case[] =>
+  // Each read builds its own view: a view put into another row's tree while the app reads this one makes the app
+  // refuse the read as changed.
+  const sized = (name: string, words: string, expected: string, behind: () => Fiber): Case[] =>
     PLATFORMS.map((platform) => [
       `${name}, every view with a size`,
       words,
-      () => [lower(), pushed(behind, trueSheet())],
+      () => [lower(), pushed(behind(), trueSheet())],
       // Android has never read the sheet's kind.
       platform === 'ios' ? expected : 'TrueSheetView',
       platform,
@@ -2272,22 +2295,13 @@ test('screens outside the native sheet repair keep their answers', () => {
     'ios',
   ];
   return assertVerdicts([
-    ...sized(
-      'an icon label behind the sheet',
-      HARBOR,
-      'TrueSheetView',
+    ...sized('an icon label behind the sheet', HARBOR, 'TrueSheetView', () =>
       labelledCard(HARBOR, icon()),
     ),
-    ...sized(
-      'capitals behind the sheet',
-      'HARBOR INVOICE',
-      'TrueSheetView',
+    ...sized('capitals behind the sheet', 'HARBOR INVOICE', 'TrueSheetView', () =>
       text(HARBOR, { style: { textTransform: 'uppercase' } }),
     ),
-    ...sized(
-      'a header title behind the sheet',
-      HARBOR,
-      'TrueSheetView',
+    ...sized('a header title behind the sheet', HARBOR, 'TrueSheetView', () =>
       host('RNSScreenStackHeaderConfig', { title: HARBOR }),
     ),
     // A share sheet's row of another size is not the page's text.
