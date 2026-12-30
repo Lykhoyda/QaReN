@@ -14,7 +14,7 @@ import { join, type ReactHostEvidence, type Screen } from '../../../dist/qa/scre
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { scrollArgs } from '../../../dist/qa/walk.js';
 import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
-import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import { element, screen as screenWith, scriptedJudge, walker } from './judgment-fixtures.ts';
 import {
   elementOf,
   layout,
@@ -46,10 +46,11 @@ function phone(shown: Shows) {
   const { scroll } = deps;
   let asked: unknown[] | undefined;
   deps.scroll = async (direction, context, distance, within) => {
+    const expected = asked;
+    asked = undefined;
     // The iOS runner's client does this before each send: from then on the line is not walked again.
     context.authorize();
-    if (asked) assert.deepEqual([direction, distance, within], asked, 'the drag asked about');
-    asked = undefined;
+    if (expected) assert.deepEqual([direction, distance, within], expected, 'the drag asked about');
     return scroll(direction, context);
   };
   deps.captureScreen = async () => {
@@ -846,6 +847,60 @@ for (const [name, later, expires] of [
     assert.match(reason, STILL_NAMED);
   });
 
+// The bug: a system prompt that opened just before the drag on the web page started the step again. The step had then
+// forgotten the clear view, so a drag for a web page that began lower landed on that view.
+const PROMPT: Screen = {
+  ...screenWith([
+    element('@title', 'Notifications', { kind: 'text' }),
+    element('@allow', 'Allow'),
+    element('@deny', 'Don’t Allow'),
+  ]),
+  front: 'dialog',
+};
+for (const [name, frame, sent, words] of [
+  ['gets no drag once the web page begins lower', LOWER, [], said('the view "loading"')],
+  ['lets the drag go while the web page stays', LOADED, ['scroll down'], ''],
+] as [string, Frame, string[], string][])
+  test(`a clear view that the step has named ${name} after a late system prompt`, async () => {
+    const [covered, loaded, later, scrolled] = [
+      await uncovered(namedView),
+      await pageOver(LOADED),
+      await pageOver(frame),
+      await pageOver(LOADED, 600),
+    ];
+    let prompt: 'to come' | 'open' | 'declined' = 'to come';
+    const { outcome, drags, reason } = await walk(
+      DOWN,
+      (actions, ms) => {
+        if (prompt === 'open') return { screen: PROMPT };
+        if (prompt === 'declined') return actions > 1 ? scrolled : later;
+        return ms < 2_000 ? covered : loaded;
+      },
+      (deps) => {
+        const { scroll, dialog } = deps;
+        deps.hideDevMenu = async () => ({ ok: true, proven: true, executed: false });
+        deps.scroll = async (...drag) => {
+          if (prompt !== 'to come') return scroll(...drag);
+          drag[1].authorize();
+          prompt = 'open';
+          return {
+            ok: false,
+            proven: false,
+            mutation: 'none',
+            error: 'SYSTEM_ALERT_INTERRUPTION: a system prompt opened over the app',
+          };
+        };
+        deps.dialog = async (action, context) => {
+          context.authorize();
+          prompt = 'declined';
+          return dialog(action, context);
+        };
+      },
+    );
+    assert.deepEqual([drags, reason], [['dialog dismiss', ...sent], words]);
+    assert.equal(outcome, sent.length ? 'pass' : 'fail');
+  });
+
 test('a clear view that the step has named gets 15 s of its own to leave after a drag on a web page', async () => {
   const [covered, loaded] = [await uncovered(namedView), await pageOver(LOADED)];
   const [lower, scrolled] = [await pageOver(LOWER), await pageOver(LOADED, 600)];
@@ -1569,10 +1624,10 @@ for (const [name, shown] of Object.entries(STILL_DRAGGED))
 
 // The bug: a saved step whose stored testID was not on the screen ended the run with that miss. The cover was not
 // named, and the line was not walked again from the plan's words.
-const SAVED = 'Scroll down until "Last profile"';
+const SAVED = '1. Scroll down until "Last profile"';
 const APP = { appId: 'com.example.app', platform: 'ios' as const };
-function savedStep(): { block: Block; yaml: string } {
-  const [block] = parsePlan(`1. ${SAVED}`).blocks!;
+function savedStep(line = SAVED): { block: Block; yaml: string } {
+  const [block] = parsePlan(line).blocks!;
   const saved = serializeBlock(
     block,
     [
@@ -1593,13 +1648,14 @@ function savedStep(): { block: Block; yaml: string } {
   assert.ok('yaml' in saved, JSON.stringify(saved));
   return { block, yaml: saved.yaml };
 }
-async function replay(shown: Shows) {
+async function replay(shown: Shows, line?: string, change?: (deps: WalkerDeps) => void) {
   const appRoot = mkdtempSync(joinPath(tmpdir(), 'scroll-until-cover-'));
   try {
     mkdirSync(joinPath(appRoot, '.qaren'));
-    const { block, yaml } = savedStep();
+    const { block, yaml } = savedStep(line);
     writeBlock(appRoot, block.slug, yaml);
     const { deps, actions } = phone(shown);
+    change?.(deps);
     const { verdict, path, steps, failure } = await runPlan([block], deps, [], { ...APP, appRoot });
     return {
       drags: actions,
@@ -1635,6 +1691,30 @@ for (const [name, after] of [
     assert.deepEqual([rows, path], [['retry', 'fail'], 'replay→walk@1']);
     assert.ok(ms <= 16_500, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
   });
+
+test('a saved step that is walked again still knows the clear view that it named before its drag expired', async () => {
+  const [covered, open, lower] = [
+    await uncovered(namedView),
+    await uncovered(),
+    await pageOver(LOWER),
+  ];
+  let expired = false;
+  const { drags, reason, path } = await replay(
+    (_, ms) => (expired ? lower : ms < 2_000 ? covered : open),
+    DOWN,
+    (deps) => {
+      const { scroll } = deps;
+      deps.scroll = async (...drag) => {
+        // Past the whole time of the step, so that nothing is left but to walk its line again.
+        if (!expired) await deps.sleep(66_000);
+        expired = true;
+        return scroll(...drag);
+      };
+    },
+  );
+  assert.deepEqual([drags, reason], [[], said('the view "loading"')]);
+  assert.equal(path, 'replay→walk@1');
+});
 
 test("a saved step with a changed testID passes on the plan's words on the cover, without a drag", async () => {
   const shown = await dimmed([1, 'StaticText', 'qa-dim-text', [75, 341, 252, 20]]);

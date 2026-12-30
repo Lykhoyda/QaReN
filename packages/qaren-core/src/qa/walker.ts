@@ -1267,6 +1267,9 @@ export interface WalkSequence {
   // What still covered the list when a saved scroll step had missed its stored selector, with the operation of its
   // line. This cover has had its time to leave, so the walk of the line from the plan's words sends no drag.
   coverWaited?: { operation: number; by: ListCover };
+  // The last cover that a Scroll until named over a list that iOS lists, by operation, also once a read let a drag go:
+  // the next drag may start elsewhere. A step that starts again, as after a late system prompt, still knows it.
+  namedCovers?: Map<number, ListCover>;
   publicationInterrupted?: boolean;
   continuity?: ContinuityEvent[];
   continuityEventsDropped?: number;
@@ -1926,6 +1929,7 @@ async function walkBlockScoped(
       ? `; ${LOGIN_NEVER_BEGAN}`
       : '';
   const stepBudgets = (sequence.stepBudgets ??= new Map());
+  const namedCovers = (sequence.namedCovers ??= new Map());
   const metric = (
     stage: TimingEvent['stage'],
     observation?: Observation,
@@ -8765,8 +8769,6 @@ async function walkBlockScoped(
             by: waited,
             since: -Infinity,
           };
-          // The last cover named over a list that iOS lists, also once a read let a drag go: the next may start elsewhere.
-          let known: ListCover | undefined;
           // The drag this step sends next, or the reason why it has none.
           const nextDrag = async (): Promise<UntilDrag | string> => {
             const target = item.until!;
@@ -8824,6 +8826,7 @@ async function walkBlockScoped(
             // A drag that expires before dispatch was never sent: the retry starts from this state.
             const unsent = { owner, beforeScroll, lastDrag };
             const listed = observation.screen.elements.some(isScrollContainer);
+            const known = namedCovers.get(operationFor(item.line));
             let next = (listed || known) && !waited ? await nextDrag() : undefined;
             const over = waited
               ? undefined
@@ -8836,7 +8839,7 @@ async function walkBlockScoped(
                 );
             if (over === 'clear') covered = undefined;
             else if (over) covered = { by: over, since: covered?.since ?? deps.now() };
-            if (covered && (listed || known)) known = covered.by;
+            if (covered && (listed || known)) namedCovers.set(operationFor(item.line), covered.by);
             if (covered) {
               const until = Math.min(covered.since + WAIT_BUDGET_MS, deadline);
               if (deps.now() + WAIT_POLL_MS >= until) {
