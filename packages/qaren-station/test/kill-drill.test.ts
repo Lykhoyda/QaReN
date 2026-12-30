@@ -136,11 +136,14 @@ test('killed before the run id was saved, and the record names another run: that
   record.run_id = 'check-20261219T000099Z';
   writeFileSync(mac.record(1), JSON.stringify(record));
   record.resources.ios_simulator.udid = OTHER;
-  record.prepare.command = record.prepare.command.replace('attempt-1', 'attempt-2');
+  record.prepare.command = record.prepare.command.replace('/jobs/12-', '/jobs/13-');
   mkdirSync(dirname(mac.record(99)));
   writeFileSync(mac.record(99), JSON.stringify(record));
   mac.start();
+  const cutOff = () => mac.jobs(12)[0]!.attempts[0]!;
+  await mac.until('the cut-off attempt is settled', () => cutOff().outcome === 'interrupted');
   await mac.settled();
+  assert.equal(cutOff().runId, null);
   assert.deepEqual(mac.events('xcrun'), []);
   assert.deepEqual(mac.events('cleanup check-20261219T000099Z'), []);
 });
