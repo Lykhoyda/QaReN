@@ -160,6 +160,38 @@ test('R6: both blocks replayed from the store count the message without a new wa
   assert.equal(w.ledger.path, 'replay');
 });
 
+// The first run saves the message's testID for a Wait that quotes its words.
+async function replayById(story: Story): Promise<Walked> {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'wait-after-tap-'));
+  mkdirSync(joinPath(appRoot, '.qaren'));
+  const store = { appRoot, platform: 'ios', appId: 'com.example.app' } as const;
+  const seed = await walkAfterTap({ after: screens.open }, store);
+  assert.equal(seed.ledger.verdict, 'PASS', JSON.stringify(seed.ledger.failure));
+  assert.deepEqual(seed.row(2)!.selector, { id: TOAST_ID });
+  return walkAfterTap(story, store);
+}
+const otherWords = (label: string) => toast({ label });
+
+// From a review of this change: on replay the early Wait judged the stored testID, not the plan's words.
+test('G10: a brief message with other words in the saved element does not pass the replayed Wait', async () => {
+  const failed = () => phone([list, otherWords('Reminder not saved')]);
+  failedAt(await replayById({ after: then(screens.gone, failed) }), 2);
+});
+
+test('R8: the words count on replay when the saved element held other words before the Tap', async () => {
+  const w = await replayById({
+    before: () => phone([save, otherWords('No reminder yet')]),
+    after: then(screens.gone),
+  });
+  assert.deepEqual(passedEarly(w).selector, { id: TOAST_ID });
+  assert.equal(w.ledger.path, 'replay');
+});
+
+test('G10: words still listed under the keyboard in another element do not count as gone on replay', async () => {
+  const moved = () => phone([list, toast({ identifier: 'reminder-banner' }), keyboard]);
+  failedAt(await replayById({ after: then(moved) }), 2);
+});
+
 for (const [name, late, plan, exact] of [
   ['the words went off screen but are still listed', screens.slidOff],
   [

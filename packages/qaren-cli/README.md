@@ -6201,6 +6201,8 @@ plain text the phone draws and leaves out of its list before the Tap, such as on
 labelled view that is no control, can still count as new. A message the app keeps
 mounted while it is not shown does not pass this way when the Wait names its testID or
 when a control holds its words: React's part already has it before the Tap.
+A replayed [saved block](#saved-blocks) looks for the plan's quoted words here too, also
+when the block stored the element's testID for that Wait.
 Any step between the Tap and the Wait turns it off. The Wait's picture is taken
 after the words have gone and does not show them. QaReN cannot tell whether a plain view
 hid the words during the early reading: on an iOS development build the row is marked as

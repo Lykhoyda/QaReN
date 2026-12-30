@@ -2688,8 +2688,12 @@ async function walkBlockScoped(
     const next =
       block.items[block.items.indexOf(item) + 1] ??
       (opts.login ? undefined : opts.nextBlockItem?.());
-    if (next?.kind !== 'wait' || next.target.quoted === undefined) return undefined;
-    const { quoted } = next.target;
+    if (next?.kind !== 'wait') return undefined;
+    // A replayed Wait may look for a stored testID, and that element can show other words than the plan quotes.
+    const target = next.declared ?? next.target;
+    const { quoted } = target;
+    if (quoted === undefined) return undefined;
+    const asPlanned = { ...next, target };
     const old = [before];
     // Android marks an alert's window; an iOS reading has to say that no alert was open.
     const alertOpen = (s: Screen): boolean =>
@@ -2706,13 +2710,15 @@ async function walkBlockScoped(
         else if (
           !sequence.seenAfterTap &&
           ![...old, screen].some(alertOpen) &&
-          old.every((o) => wordsAppeared(next, o, screen))
+          old.every((o) => wordsAppeared(asPlanned, o, screen))
         ) {
-          const found = visibleSelector(next.target, screen);
+          const found = visibleSelector(target, screen);
           sequence.seenAfterTap = {
             item: next,
-            // Only the plan's own words: this reading's private values were never collected.
-            selector: found && (found.id === quoted ? found : { text: quoted }),
+            // Only the plan's own words: this reading's private values were never collected. A replay keeps what it stored.
+            selector: next.declared
+              ? exactSelector(next.target)
+              : found && (found.id === quoted ? found : { text: quoted }),
             afterMs: deps.now() - sentAt,
           };
         }
@@ -8282,7 +8288,7 @@ async function walkBlockScoped(
           // The passing observation no longer shows the words; a reading after the Tap did.
           let counted = false;
           const seenEarlier = ({ screen }: Observation): boolean =>
-            seen !== undefined && wordsLeft(item.target.quoted!, screen);
+            seen !== undefined && wordsLeft((item.declared ?? item.target).quoted!, screen);
           let absent = 0;
           let observations = 0;
           let reactOnlyObservations = 0;
