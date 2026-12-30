@@ -1,4 +1,5 @@
 import {
+  type AndroidToast,
   type Element,
   join,
   type NativeNode,
@@ -278,15 +279,16 @@ export class ListedTexts {
   private run: Findings = {};
   private window: Findings = {};
   private latest: Findings = {};
+  // The newest two answers about the app's toast. Android draws a toast for about 250 ms after it stops reporting it, so
+  // the screen of the newest answer can still show the toast of the one before.
+  private toasts: Findings[] = [];
 
   constructor(readonly texts: readonly string[]) {}
 
   read(screen: Screen, line: number): void {
     const complete = (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete';
     this.latest = {
-      ...(textsOnScreen(screen).some((text) => listedSpans(text, this.texts).length)
-        ? { seen: line }
-        : {}),
+      ...(this.lists(textsOnScreen(screen)) ? { seen: line } : {}),
       ...(complete ? {} : { unread: line }),
     };
     this.keep();
@@ -298,24 +300,38 @@ export class ListedTexts {
   }
 
   // The read around a snapshot may throw it away and take another, so it adds a sighting and nothing else: a broken
-  // one is no failed read.
-  snapshot(nodes: readonly unknown[], line: number): void {
-    if (!snapshotTexts(nodes).some((text) => listedSpans(text, this.texts).length)) return;
-    this.latest = { ...this.latest, seen: line };
-    this.run = { seen: line, ...this.run };
-    this.window = { seen: line, ...this.window };
+  // one is no failed read. Only its toast can be: no read of the screen shows that one.
+  snapshot(nodes: readonly unknown[], line: number, toast?: AndroidToast): void {
+    if (this.lists(snapshotTexts(nodes))) this.latest = { ...this.latest, seen: line };
+    if (toast) this.toasts = [this.inToast(toast, line), this.toasts[0] ?? {}];
+    this.keep();
+  }
+
+  private lists(texts: readonly string[]): boolean {
+    return texts.some((text) => listedSpans(text, this.texts).length);
+  }
+
+  // A toast that waits behind another one shows next, and maybe between two reads.
+  private inToast(toast: AndroidToast, line: number): Findings {
+    if (toast.state === 'absent') return {};
+    if (toast.state === 'unreadable') return { unread: line };
+    return {
+      ...(this.lists([toast.text, ...(toast.queuedTexts ?? [])]) ? { seen: line } : {}),
+      ...(toast.queuedUnreadable ? { unread: line } : {}),
+    };
   }
 
   private keep(): void {
-    this.run = { ...this.latest, ...this.run };
-    this.window = { ...this.latest, ...this.window };
+    this.run = { ...this.toasts[0], ...this.latest, ...this.run };
+    this.window = { ...this.toasts[0], ...this.latest, ...this.window };
   }
 
   // The clip starts on the newest read, or on a newer snapshot, which still shows.
   startWindow(line: number): void {
+    const shows = [this.latest, ...this.toasts];
     this.window = {
-      ...(this.latest.seen === undefined ? {} : { seen: line }),
-      ...(this.latest.unread === undefined ? {} : { unread: line }),
+      ...(shows.some(({ seen }) => seen !== undefined) ? { seen: line } : {}),
+      ...(shows.some(({ unread }) => unread !== undefined) ? { unread: line } : {}),
     };
   }
 

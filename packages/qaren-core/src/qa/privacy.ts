@@ -1,5 +1,5 @@
 import { foldCase } from './letter-case.js';
-import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
+import type { AndroidToast, Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
 import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
@@ -1186,9 +1186,9 @@ export class ObservedPrivacy {
     this.listed?.failedRead(line);
   }
 
-  // Every snapshot the runner answered, also one that no read keeps.
-  watchSnapshot(nodes: readonly unknown[], line: number): void {
-    this.listed?.snapshot(nodes, line);
+  // Every snapshot the runner answered, also one that no read keeps, with the app's toast where Android was asked for it.
+  watchSnapshot(nodes: readonly unknown[], line: number, toast?: AndroidToast): void {
+    this.listed?.snapshot(nodes, line, toast);
   }
 
   listedCause(scope: 'run' | 'window'): ListedCause | undefined {

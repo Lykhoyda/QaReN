@@ -22,7 +22,7 @@ import {
   planHasKeyboardHide,
 } from './keyboard-hide-session.js';
 import { admitPlannedLinks, createLinkSession, planHasLinkStep } from './link-session.js';
-import { validateReactHostEvidence, type Screen } from './screen.js';
+import { type AndroidToast, validateReactHostEvidence, type Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
 import { androidStartSteps } from './android-start-steps.js';
@@ -1080,7 +1080,7 @@ export async function openSession(
   let planLine: number | undefined;
   // The clip can start on the screen of the newest snapshot before the first line, and that line's read may be too
   // late to see it. Older ones show what was gone by then.
-  let beforeFirstLine: readonly unknown[] | undefined;
+  let beforeFirstLine: { nodes: readonly unknown[]; toast?: AndroidToast } | undefined;
   const timing = createTimingObserver((event) => {
     if (
       currentLine !== undefined &&
@@ -1131,9 +1131,11 @@ export async function openSession(
     }));
   onClose(close);
   if (privacy.hasListed)
-    observeSnapshots((nodes) => {
-      if (planLine === undefined) beforeFirstLine = nodes;
-      else privacy.watchSnapshot(nodes, planLine);
+    observeSnapshots((nodes, toast) => {
+      // Only a read-only snapshot carries a toast, and hiding the dev menu can end on another kind.
+      if (planLine === undefined)
+        beforeFirstLine = { nodes, toast: toast ?? beforeFirstLine?.toast };
+      else privacy.watchSnapshot(nodes, planLine, toast);
     });
   const devicePin = metroDevicePin(platform, target.deviceName);
   const walkDeadlineMs = request.walkBudgetMs - 1000;
@@ -1801,7 +1803,7 @@ export async function openSession(
     continuityLine: (line) => {
       planLine = line;
       if (line !== undefined && beforeFirstLine) {
-        privacy.watchSnapshot(beforeFirstLine, line);
+        privacy.watchSnapshot(beforeFirstLine.nodes, line, beforeFirstLine.toast);
         beforeFirstLine = undefined;
       }
       admittedSnapshots.line(line);

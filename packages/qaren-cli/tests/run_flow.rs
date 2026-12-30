@@ -20281,7 +20281,7 @@ fn a_recorded_check_with_a_private_list_names_what_kept_the_clip_back() {
         ),
         (
             r#"{"line":1,"reason":"listed-unread"}"#,
-            "a screen read did not finish at line 1, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead",
+            "a screen or toast read did not finish at line 1, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time, or an Android toast QaReN cannot read, mostly ends the same way, so look at what the run folder holds instead",
         ),
         (r#"{"line":1,"reason":"secure-field"}"#, general),
     ] {

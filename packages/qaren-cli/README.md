@@ -826,7 +826,7 @@ refuses a file that carries one with the general refusal of that release:
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
 | `installedApp` (`screenContent`, `interaction`, `navigationTargets`) | 2.7.0 |
 | `keepBlocksLocal` | 2.7.0 |
-| `privateOnScreen` (`texts`) | 2.7.0 |
+| `privateOnScreen` (`texts`) | 2.8.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -5320,12 +5320,13 @@ response adds after the check passed is outside what one check can prove.
 On Android, a native toast (`Toast` / `ToastAndroid`, unlike a banner or snackbar
 drawn inside the app's own window) uses a non-touchable window that Android omits
 from the accessibility window list, so a literal `✓ "…"` check and a `Wait for "…"`
-do not read it. For `✓ "…" is not on screen` (and only on those absence-check
-reads; taps, waits, scrolls and other steps do not read toasts), the Android
+do not read it. For `✓ "…" is not on screen` (and only for those absence checks;
+taps, waits, scrolls and other steps take no notice of a toast), the Android
 runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads
-Android's notification toast queue for the app under test. On Android 11 and
-newer, when the app targets Android 11 (API 30) or higher and its front text
-toast carries the
+Android's notification toast queue for the app under test. With a
+[private list](#private-texts-on-screen) set, it reads that queue on the other
+steps too, which decides only what is published. On Android 11 and newer, when the
+app targets Android 11 (API 30) or higher and its front text toast carries the
 quoted words in its first two lines (with unseen characters dropped as above), the
 target counts as present (`in a toast`): the check never passes while that toast
 remains active, and fails with
@@ -6737,8 +6738,8 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 | `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
-| `listed-private` | A text from the project's `privateOnScreen` list was on a screen of the clip. Pictures of steps are still taken. | Publish without a clip, or show test data on that screen; see [Private texts on screen](#private-texts-on-screen). |
-| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish, so a listed text may have been missed. | Run the check again. When a Wait or a block's start ran out its time there, that mostly ends the same way: look at what the run folder holds instead. See [Private texts on screen](#private-texts-on-screen). |
+| `listed-private` | A text from the project's `privateOnScreen` list was on a screen of the clip, or in an Android toast of the app. Pictures of steps are still taken. | Publish without a clip, or show test data on that screen; see [Private texts on screen](#private-texts-on-screen). |
+| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish or an Android toast could not be read, so a listed text may have been missed. | Run the check again. When a Wait or a block's start ran out its time there, or the app showed a toast QaReN cannot read, that mostly ends the same way: look at what the run folder holds instead. See [Private texts on screen](#private-texts-on-screen). |
 | `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
@@ -11381,6 +11382,12 @@ What a listed text does in a run:
   dev menu or closes a keyboard, counts when it shows a listed text. Of the snapshots
   from before the plan's first line only the newest counts, at that line: the clip can start
   on that screen.
+- On Android, a text in a toast of the app counts like a text on the screen. With a list set,
+  QaReN reads the app's toasts with every screen it reads for a step or a check. A toast that
+  waits behind another one counts too, and so do words that Android cuts off at the end of a
+  long toast. A toast QaReN cannot read counts as a read that did not finish: a toast with a
+  custom view, any toast on Android 10 or older or in an app that targets API 29 or lower, and
+  a read where Android's toast queue could not be read.
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
@@ -11435,7 +11442,8 @@ What stays unprotected:
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
   than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s. With
   `check --pace`, a listed text that shows and goes only while QaReN holds a screen can be
-  in the clip unseen.
+  in the clip unseen. That includes a toast: a short one stays for about 2 s. Android stops
+  reporting a toast about a quarter of a second before it has faded out.
 - On iOS, a name that is drawn but missing from the phone's accessibility information: a Text
   with a different accessibility label, inside a parent with its own label, or hidden from
   accessibility. In check runs on Android 16, QaReN saw the name in each of these cases and
@@ -11445,10 +11453,10 @@ What stays unprotected:
 - A name in the missing part of a snapshot that came back unfinished and was taken again.
 - A name inside a picture.
 - A name split over several views, such as one view per letter.
-- System banners, other apps, keyboard suggestions, and web pages whose text the phone does
-  not report. On Android also a text that shows dimmed behind the app's own open modal. On
-  iOS and Android, a text that shows dimmed behind a system dialog, such as a permission
-  prompt.
+- System banners, other apps and their toasts, keyboard suggestions, and web pages whose text
+  the phone does not report. On Android also a text that shows dimmed behind the app's own
+  open modal. On iOS and Android, a text that shows dimmed behind a system dialog, such as a
+  permission prompt.
 - Recordings and pictures in the run folder on your computer: the list stops publishing,
   not recording.
 - The config file, the plan file and the app's own logs.
@@ -11465,7 +11473,10 @@ What the list costs:
 - A listed word that only a screen reader speaks, such as the name of a tab bar, also keeps
   the clip back.
 - One screen read that does not finish keeps the clip back, even when no listed text was
-  on screen.
+  on screen. On Android, so does one toast that QaReN cannot read, whatever it says.
+- On Android, reading the toasts makes each screen read a little longer: about 7 ms in check
+  runs on Android 16, and at most 1.5 s on a busy device, where the toast then counts as
+  unread.
 - A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
   cuts off. With a list set, the clip, the saved blocks and the picture of the failing step
   of such a run mostly stay out of the pull request, even when no listed text was shown. The

@@ -239,7 +239,7 @@ impl WithholdCause {
             Self::RequestFixture => "the run answers app requests from fixture files",
             Self::ListedPrivate => "a text from this project's private list was on screen",
             Self::ListedUnread => {
-                "a screen read did not finish, so QaReN cannot rule out a listed text"
+                "a screen or toast read did not finish, so QaReN cannot rule out a listed text"
             }
         }
     }

@@ -772,10 +772,10 @@ fn listed_withholding(cause: &crate::core::MediaLatch) -> Option<String> {
         ),
         crate::core::WithholdCause::ListedUnread => (
             format!(
-                "a screen read did not finish at line {}, so QaReN cannot rule out a listed text",
+                "a screen or toast read did not finish at line {}, so QaReN cannot rule out a listed text",
                 cause.line
             ),
-            "Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead.",
+            "Run the check again; a Wait or a block's start that runs out its time, or an Android toast QaReN cannot read, mostly ends the same way, so look at what the run folder holds instead.",
         ),
         _ => return None,
     };
