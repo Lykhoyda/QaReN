@@ -1417,8 +1417,13 @@ impl Failure {
         }
     }
 
-    // A Sign or Draw on refusal whose value-free subreason names a more exact next step.
-    pub fn draw_refusal_next_action(code: &str, subreason: Option<&str>) -> Option<&'static str> {
+    // A Sign or Draw on refusal whose value-free subreason names a more exact next step. `hide_runs`: Hide the keyboard
+    // runs only on Android with the debugger connection, so nowhere else may a step be told to hide it.
+    pub fn draw_refusal_next_action(
+        code: &str,
+        subreason: Option<&str>,
+        hide_runs: bool,
+    ) -> Option<&'static str> {
         match (code, subreason?) {
             ("DRAW_SURFACE_CHANGED", "front-changed") => Some(
                 "Another view came in front of the drawing area while QaReN drew, so it sent no more strokes. Add a step that opens the drawing area and waits for it before the line, then re-run.",
@@ -1441,14 +1446,17 @@ impl Failure {
             ("DRAW_PROOF_UNAVAILABLE", "contents-moved") => Some(
                 "A prompt or other contents of the drawing area moved or came into view over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the area to settle before the line, then re-run.",
             ),
-            ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
+            ("DRAW_AREA_TOO_SMALL", "keyboard") if hide_runs => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
+            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
+                "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard-and-others") => Some(
                 "Nothing was sent: the keyboard covers the drawing area. Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run. If the area is still too small, remove what else the refusal names or name a larger area.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced") => Some(
-                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Add a step that hides the keyboard before the line, then re-run.",
+                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run.",
             ),
             _ => None,
         }
@@ -1605,6 +1613,7 @@ impl Failure {
                 Self::draw_refusal_next_action(
                     code,
                     seen.and_then(|seen| seen.subreason.as_deref()),
+                    android,
                 )
             })
             .unwrap_or_else(|| Self::core_refusal_next_action(code))
@@ -1874,12 +1883,13 @@ mod keyboard_hide_next_action_tests {
                 next
             );
             assert_eq!(
-                Failure::draw_refusal_next_action(code, None),
+                Failure::draw_refusal_next_action(code, None, false),
                 None,
                 "{code}"
             );
             assert_eq!(Failure::core_refusal_subreason(code), None);
         }
+        const CLOSE: &str = "closes the keyboard before the line, such as a Tap on plain text";
         let mut seen = std::collections::BTreeSet::new();
         for (code, subreason, words) in [
             (
@@ -1893,17 +1903,9 @@ mod keyboard_hide_next_action_tests {
                 "blocker-on-path",
                 "without controls",
             ),
-            ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
-            (
-                "DRAW_AREA_TOO_SMALL",
-                "keyboard-unplaced",
-                "hides the keyboard",
-            ),
-            (
-                "DRAW_AREA_TOO_SMALL",
-                "keyboard-and-others",
-                "Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run.",
-            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard", CLOSE),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced", CLOSE),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-and-others", CLOSE),
             (
                 "DRAW_PROOF_UNAVAILABLE",
                 "contents-moved",
@@ -1925,16 +1927,16 @@ mod keyboard_hide_next_action_tests {
                 "report the code with the run id",
             ),
         ] {
-            let next = Failure::draw_refusal_next_action(code, Some(subreason)).unwrap();
+            let next = Failure::draw_refusal_next_action(code, Some(subreason), false).unwrap();
             assert!(next.contains(words), "{code} {subreason}: {next}");
             assert!(seen.insert(next), "{code} {subreason}");
         }
         assert_eq!(
-            Failure::draw_refusal_next_action("DRAW_NOT_REGISTERED", Some("keyboard")),
+            Failure::draw_refusal_next_action("DRAW_NOT_REGISTERED", Some("keyboard"), false),
             None
         );
         assert_eq!(
-            Failure::draw_refusal_next_action("PRESS_NOT_REGISTERED", Some("keyboard")),
+            Failure::draw_refusal_next_action("PRESS_NOT_REGISTERED", Some("keyboard"), false),
             None
         );
         assert!(Failure::core_refusal_next_action("DRAW_PROOF_UNAVAILABLE")

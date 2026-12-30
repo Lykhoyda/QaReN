@@ -2708,7 +2708,13 @@ fn run_inner(
                                 None
                             };
                             manual
-                                .or_else(|| Failure::draw_refusal_next_action(code, subreason))
+                                .or_else(|| {
+                                    Failure::draw_refusal_next_action(
+                                        code,
+                                        subreason,
+                                        req.platform == Platform::Android && !req.installed_app,
+                                    )
+                                })
                                 .or_else(|| {
                                     Failure::android_installed_open_next_action(
                                         code,

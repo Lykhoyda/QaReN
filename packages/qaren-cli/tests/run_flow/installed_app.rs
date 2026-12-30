@@ -1034,6 +1034,61 @@ fn android_installed_app_open_timeout_gets_android_advice_with_private_output_wi
     assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
 
+// Intent: a stopped check names a step that works where it ran. Hide the keyboard runs only on Android with the debugger
+// connection, and is refused on iOS and in an installed app.
+#[test]
+fn a_drawing_under_the_keyboard_names_a_step_that_runs_there() {
+    const COVERS: &str = "Nothing was sent: the keyboard covers too much of the drawing area.";
+    const UNPLACED: &str = "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers.";
+    const CLOSE: &str = "Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run.";
+    const HIDE: &str = "Add a step that hides the keyboard before the line, then re-run.";
+    for (place, subreason, cause, step) in [
+        ("ios", "keyboard", COVERS, CLOSE),
+        ("ios", "keyboard-unplaced", UNPLACED, CLOSE),
+        ("android", "keyboard", COVERS, HIDE),
+        ("android-installed", "keyboard", COVERS, CLOSE),
+    ] {
+        let stdout = refused_drawing_stdout(subreason, &serde_json::Value::Null);
+        let (req, mut mock, _repo) = if place == "android" {
+            let (req, mut mock, repo) = android_reuse_check();
+            script_android_reuse_launch(&mut mock, 0);
+            script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+            script_android_walk_result(&mut mock, &stdout, 4);
+            script_borrowed_release(&mut mock, false);
+            (req, mock, repo)
+        } else {
+            let (repo, app) = app_repo();
+            if place == "ios" {
+                let mut mock = MockRunner::new();
+                script_preflight(&mut mock, &repo);
+                script_provision(&mut mock);
+                script_drift_status(&mut mock);
+                script_host_probe(&mut mock, UDID, hosts_absent());
+                mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+                script_core_identity(&mut mock);
+                script_teardown(&mut mock);
+                (request(&repo, &app, 30), mock, repo)
+            } else {
+                let mut mock = android_mock();
+                script_android_installed_preflight(&mut mock, &repo);
+                script_android_installed_launch(&mut mock);
+                script_android_installed_walk_result(&mut mock, &stdout, 4, ANDROID_APK_SHA);
+                (android_installed_request(&repo, &app), mock, repo)
+            }
+        };
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{place}: {:?}", receipt.failure);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.subreason.as_deref(), Some(subreason), "{place}");
+        let next = format!("{cause} {step}");
+        assert_eq!(failure.next_action, next, "{place}");
+        assert_eq!(receipt.next_action, next, "{place}");
+        assert_eq!(mock.remaining(), 0, "{place}");
+    }
+}
+
 #[test]
 fn android_installed_app_refuses_a_missing_split_or_development_apk_before_any_launch() {
     for (case, script, code, next) in [

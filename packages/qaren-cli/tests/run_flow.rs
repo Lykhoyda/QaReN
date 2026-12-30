@@ -6641,6 +6641,25 @@ fn keyboard_refusal_carries_submit_control_advice_even_with_private_prose_withhe
     }
 }
 
+// A walk whose first plan step ended at a drawing with no room.
+fn refused_drawing_stdout(subreason: &str, cause: &serde_json::Value) -> String {
+    let refused = serde_json::json!({
+        "origin": "plan", "block": "review", "line": 1, "attempt": 1, "kind": "step", "resolvedBy": "exact", "t": 10,
+        "outcome": "fail", "text": "Tap \"Continue\"", "reason": "no room",
+    });
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED", "code": "DRAW_AREA_TOO_SMALL", "message": "no room",
+        "steps": [refused], "blocks": [{"key": "review", "outcome": "fail", "source": "discovered"}], "refusedPlanLine": 1,
+        "failure": {"step": 1, "seen": "no room", "subreason": subreason, "cause": cause},
+    });
+    format!(
+        "{}\n{}\n{}\n",
+        envelope(2, "row", &row(0, "step")),
+        envelope(3, "row", &refused.to_string()),
+        envelope(4, "result", &refusal.to_string())
+    )
+}
+
 // Intent: the next action of a drawing names the block to edit. The failed step is the plan's line, and the drawing's own
 // line is in the saved login block that ran for it.
 #[test]
@@ -6656,21 +6675,7 @@ fn a_refused_drawing_of_the_saved_login_block_names_that_block() {
         script_provision(&mut mock);
         script_drift_status(&mut mock);
         script_host_probe(&mut mock, UDID, hosts_absent());
-        let refused = serde_json::json!({
-            "origin": "plan", "block": "review", "line": 1, "attempt": 1, "kind": "step", "resolvedBy": "exact", "t": 10,
-            "outcome": "fail", "text": "Tap \"Continue\"", "reason": "no room",
-        });
-        let refusal = serde_json::json!({
-            "verdict": "REFUSED", "code": "DRAW_AREA_TOO_SMALL", "message": "no room",
-            "steps": [refused], "blocks": [{"key": "review", "outcome": "fail", "source": "discovered"}], "refusedPlanLine": 1,
-            "failure": {"step": 1, "seen": "no room", "subreason": "keyboard-and-others", "cause": cause},
-        });
-        let stdout = format!(
-            "{}\n{}\n{}\n",
-            envelope(2, "row", &row(0, "step")),
-            envelope(3, "row", &refused.to_string()),
-            envelope(4, "result", &refusal.to_string())
-        );
+        let stdout = refused_drawing_stdout("keyboard-and-others", &cause);
         mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
         script_core_identity(&mut mock);
         script_teardown(&mut mock);
