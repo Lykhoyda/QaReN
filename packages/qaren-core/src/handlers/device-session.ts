@@ -741,10 +741,11 @@ export function createDeviceSnapshotHandler(
             readyDeadline === undefined ||
             readyDeadline - performance.now() >= 2 * READY_TIMEOUT_MS;
           const findFullStartReason = async (): Promise<
-            'short-deadline' | 'app-not-running' | undefined
+            'short-deadline' | 'app-not-running' | 'app-processes-unread' | undefined
           > => {
             if (!roomForTwoStarts()) return 'short-deadline';
             const running = await readRunning();
+            if (running === undefined) return 'app-processes-unread';
             if (!running) return 'app-not-running';
             // The read itself takes time from the start's deadline.
             return roomForTwoStarts() ? undefined : 'short-deadline';

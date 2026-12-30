@@ -8280,10 +8280,12 @@ plan line. This adds no start. The one retry above is then an ordinary start fol
 `simctl launch`, and the runner rebuild rule is unchanged. When the app is not running,
 its state cannot be read, or less time remains, the open uses the ordinary start from the
 beginning. `core.log` says which one ran: `ios-open start=attach-only`,
-`ios-open start=full reason=…` (`app-not-running`, which also covers a failed or timed-out
-read of the app's state, `short-deadline`, `attach-only-not-ready` or `other`), or
-`ios-open start=failed after=attach-first`. An attach-only start that hangs, or ends too
-late for the retry, is refused by the rule above. Regressions in
+`ios-open start=full reason=…`, or `ios-open start=failed after=attach-first`.
+A full start reports `app-not-running` when the simulator's process list shows no running
+app and `app-processes-unread` when reading that list fails or times out. The other
+full-start reasons are `short-deadline`, `attach-only-not-ready` and `other`.
+An attach-only start that hangs, or ends too late for the retry, is refused by the rule
+above. Regressions in
 [ios-open-attach-first](../qaren-core/test/unit/runners/ios-open-attach-first.test.ts).
 
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and

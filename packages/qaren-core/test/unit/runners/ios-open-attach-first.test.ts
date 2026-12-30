@@ -363,20 +363,23 @@ test('R6 the ladder fell back: the app is launched as after any full start, and 
   assert.deepEqual(seen.notes, ['qaren-core: ios-open start=full reason=attach-only-not-ready']);
 });
 
-test('R7 the app is not running or its process read fails: a full start, not a refusal', async (t) => {
-  for (const running of [
-    async () => false,
-    async () => {
-      throw new Error(
-        'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=22)',
-      );
-    },
-  ]) {
+test('R7 a full start distinguishes an absent app from a failed process read', async (t) => {
+  for (const [reason, running] of [
+    ['app-not-running', async () => false],
+    [
+      'app-processes-unread',
+      async () => {
+        throw new Error(
+          'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=22)',
+        );
+      },
+    ],
+  ] as const) {
     const seen = await openIos(t, { ready: { ok: true }, running });
     assert.deepEqual(seen.reads, [['ios', APP, seen.deviceId]]);
     assert.equal(seen.start.attachFirst, undefined);
     assert.deepEqual(seen.launches, [[seen.deviceId, APP]]);
-    assert.deepEqual(seen.notes, ['qaren-core: ios-open start=full reason=app-not-running']);
+    assert.deepEqual(seen.notes, [`qaren-core: ios-open start=full reason=${reason}`]);
     assert.equal(seen.envelope.ok, true);
   }
 });
