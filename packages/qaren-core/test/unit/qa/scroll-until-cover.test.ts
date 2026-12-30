@@ -607,6 +607,31 @@ test('a clear view that the step has named holds the drag while a view of unknow
   await holds(covered, doubtful, await uncovered(), `${NAMELESS} 0,0,402,874`);
 });
 
+// Such a view gets the drag, which may scroll it. Under a view in doubt it does not say that the named view left.
+for (const [name, lower] of [
+  [
+    'a view with a web page',
+    (state) => {
+      add(state, at(state, 'app-root'), 'RCTView', 'web-card', FULL, CLEAR);
+      add(state, at(state, 'web-card'), 'RNCWebView', null, [0, 600, 402, 100]);
+    },
+  ],
+  [
+    'a view of a page that scrolls',
+    SCROLLED_TODAY['in a page that scrolls, under a clear view of that page'],
+  ],
+] as [string, Cover][])
+  test(`a named view that a read no longer tells to be opaque holds the drag over ${name}`, async () => {
+    const loading = (facts: HostFact[4]): Promise<Shown> =>
+      uncovered((state) => {
+        lower(state);
+        overScreen('loading', { ...CLEAR, ...facts })(state);
+      });
+    const [covered, doubtful] = [await loading({}), await loading({ fade: 'unknown' })];
+    await holds(covered, doubtful, await uncovered(), 'the view "loading"');
+    assert.equal((await walk(DOWN, await loading({ pointerEvents: 'none' }))).drags.length, 6);
+  });
+
 test('a React Native Modal that the list renders holds the drag while a read loses its frames', async () => {
   const state = recorded('list');
   modalIn('RCTScrollContentView')(state);
@@ -711,6 +736,15 @@ for (const [listed, name] of [
     const { drags, reason } = await walk(DOWN, await onPage(listed, clearOnPage), refuseSmallBand);
     assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
   });
+test('a clear view on the page of a pager is named also when a read has no frame of another view on the screen', async () => {
+  const shown = await onPage(true, (state) => {
+    clearOnPage(state);
+    add(state, at(state, 'app-root'), 'RCTView', 'toast', [16, 800, 370, 48]);
+  });
+  delete shown.layout!.typography!.nodes.at(-1)!.rect;
+  const { drags, reason } = await walk(DOWN, shown, refuseSmallBand);
+  assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
+});
 for (const name of ['the list', 'what the list holds', 'what the pager holds'])
   test(`a clear view on the page of a pager still holds the drag when a read loses the frame of ${name}`, async () => {
     const covered = await onPage(false, clearOnPage);
@@ -726,6 +760,101 @@ for (const name of ['the list', 'what the list holds', 'what the pager holds'])
     const { drags, reason } = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : less));
     assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
   });
+// iOS lists a native pager alone. The list on its page starts under a header, so at another frame than the pager's.
+const INSET: Frame = [0, 156, 402, 635];
+const inNativePager =
+  (rows: number, cover: (state: Recorded, page: number) => void): Cover =>
+  (state) => {
+    const list = at(state, 'RCTScrollView');
+    const pager = add(state, state.hosts[list][0]!, 'RNCViewPager', null, PAGE);
+    const page = add(state, pager, 'RCTView', null, PAGE, CLEAR);
+    state.hosts[list][0] = page;
+    state.hosts[list][3] = INSET;
+    state.hosts[at(state, 'RCTScrollContentView')][3] = [0, 156, 402, rows];
+    cover(state, page);
+  };
+for (const [name, rows, cover, view, drags] of [
+  ['a clear view over the list', 2_000, INSET, '0,156,402,635', 0],
+  ['a clear view over the screen', 2_000, FULL, '0,0,402,874', 0],
+  ['a clear view over the screen, whose list is short', 600, FULL, '0,0,402,874', 0],
+  ['nothing over the list', 2_000, undefined, '', 6],
+  ['a clear view over the header alone', 2_000, [0, 116, 402, 40], '', 6],
+] as const)
+  test(`a native pager with ${name}, lower on its page than the pager: ${drags} drags`, async () => {
+    const shown = await uncovered(
+      inNativePager(rows, (state, page) => {
+        if (cover)
+          add(
+            state,
+            cover === FULL ? at(state, 'app-root') : page,
+            'RCTView',
+            null,
+            [...cover],
+            CLEAR,
+          );
+      }),
+    );
+    const walked = await walk(DOWN, shown);
+    assert.equal(walked.drags.length, drags);
+    if (!drags) assert.equal(walked.reason, said(`${NAMELESS} ${view}`));
+  });
+
+// A long list that the listed one holds, where the drag starts: in what [holder] adds to the page.
+const longListIn =
+  (holder: (state: Recorded) => number, frame = INSET): Cover =>
+  (state) => {
+    const inner = add(state, holder(state), 'RCTScrollView', null, frame);
+    add(state, inner, 'RCTScrollContentView', null, [0, frame[1], 402, 2_000]);
+  };
+// The view "group" is one element to iOS, which lists nothing of what it holds.
+const inGroup = (shown: Shown): Shown => {
+  const { hosts, typography } = shown.layout!;
+  const node = typography!.nodes[hosts.findIndex(({ testID }) => testID === 'group')];
+  node.accessibility = { ...node.accessibility!, accessible: 'true' };
+  return shown;
+};
+test('a React Native Modal that the list renders is named also when it holds a long list of its own', async () => {
+  const shown = await uncovered((state) => {
+    modalIn('RCTScrollContentView')(state);
+    longListIn(() => at(state, 'offer-card'))(state);
+  });
+  const { drags, reason } = await walk(DOWN, shown);
+  assert.deepEqual([drags, reason], [[], said(MODAL)]);
+});
+for (const [place, frame] of [
+  ['at its place', PAGE],
+  ['lower down', INSET],
+] as const)
+  test(`a clear view over a list is named also when an accessible group of that list holds a long one ${place}`, async () => {
+    const shown = async (cover: Cover) => {
+      const read = await uncovered((state) => {
+        const group = add(
+          state,
+          at(state, 'RCTScrollContentView'),
+          'RCTView',
+          'group',
+          PAGE,
+          CLEAR,
+        );
+        longListIn(() => group, frame)(state);
+        cover(state);
+      });
+      return inGroup(read);
+    };
+    const { drags, reason } = await walk(DOWN, await shown(overScreen(null, CLEAR)));
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+    assert.equal((await walk(DOWN, await shown(() => {}))).drags.length, 6);
+  });
+test('a pager whose page holds an accessible group with a long list, too, names what covers the other list', async () => {
+  const shown = await onPage(false, (state) => {
+    const page = state.hosts.findIndex(([parent]) => parent === at(state, 'pager'));
+    const group = add(state, page, 'RCTView', 'group', PAGE, CLEAR);
+    longListIn(() => group)(state);
+    add(state, page, 'RCTView', null, PAGE, CLEAR);
+  });
+  const { drags, reason } = await walk(DOWN, inGroup(shown), refuseSmallBand);
+  assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,116,402,675`)]);
+});
 test('a short list on the page of a pager is not taken for a cover of the list on the next page', async () => {
   const shown = await onPage(false, (state) => {
     const [first, pager] = [at(state, 'RCTScrollView'), at(state, 'pager')];
@@ -771,6 +900,23 @@ test('a clear view that the step has named holds the drag when the list of anoth
     `${NAMELESS} 0,116,402,675`,
   );
 });
+// The bug: a web page over the list of one tab said that the named view had left, whatever lay over the list of the other.
+for (const [web, view] of [
+  [0, 'the view "card-1"'],
+  [1, 'the view "loading"'],
+] as const)
+  test(`a view that the step has named holds the drag when a web page lies over the list of tab ${web} alone`, async () => {
+    const cards: Cover = (state) => {
+      inNativeTabs(state);
+      const pages = state.hosts.flatMap(([, type], i) => (type === 'RNSTabsScreenIOS' ? [i] : []));
+      for (const [tab, page] of pages.entries()) {
+        const card = add(state, page, 'RCTView', `card-${tab}`, PAGE, CLEAR);
+        if (tab === web) add(state, card, 'RNCWebView', null, [0, 600, 402, 100]);
+      }
+    };
+    const covered = await uncovered(overScreen('loading', CLEAR));
+    await holds(covered, await uncovered(cards), await uncovered(), view);
+  });
 for (const [name, ids] of [
   ['without a testID', []],
   ['with one testID for both lists', ['notes', 'notes']],
@@ -836,6 +982,33 @@ for (const [name, type, facts] of [
     assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
     assert.equal((await walk(RIGHT, await uncovered(chips(menu(() => {}))))).drags.length, 6);
   });
+
+// The bug: each look under a text went through the whole screen again, and 300 texts at one point took half a second.
+test('a clear view under many texts at one point is named, with no more work on the rest of the screen', async () => {
+  const work = async (count: number): Promise<number> => {
+    const shown = await uncovered(
+      chips((state) => {
+        menu(state);
+        for (let i = 0; i < count; i++)
+          add(state, at(state, 'app-root'), 'RCTText', null, [222, 300, 148, 48]);
+      }),
+    );
+    let reads = 0;
+    // A row far from the drag and not around it.
+    const row = shown.layout!.hosts.findIndex(({ testID }) => testID === 'profile-note-3');
+    const { pointerEvents } = shown.layout!.hosts[row];
+    Object.defineProperty(shown.layout!.hosts[row], 'pointerEvents', {
+      enumerable: true,
+      get: () => (reads++, pointerEvents),
+    });
+    const { drags, reason } = await walk(RIGHT, shown);
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} 0,0,402,874`)]);
+    return reads;
+  };
+  const once = await work(1);
+  assert.ok(once > 0, 'the row is read');
+  assert.equal(await work(300), once);
+});
 
 test('a row of chips with nothing over it, or once a clear view has left, scrolls sideways to its chip', async () => {
   const [rest, moved] = [await uncovered(chips()), await uncovered(chips(undefined, 400))];

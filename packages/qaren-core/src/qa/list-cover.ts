@@ -116,17 +116,17 @@ export function listCover(
         parentHostIndex === list && !!rect && rect.height > (nodes[list].rect?.height ?? Infinity),
     );
 
-  // The outermost view that takes a touch on this point of the list, or the outermost one with a testID. Each of
-  // [doubted] may pass the touch on, with all it holds: a view under it that takes it covers the list either way.
-  const viewOver = (
-    list: number,
-    x: number,
-    y: number,
-    doubted: readonly number[] = [],
-  ): number | 'unresolved' | undefined => {
-    // iOS lists no list inside an accessible group, covered or not, so a missing list says nothing of a cover there.
-    if (lineage[list].some((at) => nodes[at].accessibility?.accessible === 'true'))
-      return undefined;
+  // iOS lists no list inside an accessible group, covered or not.
+  const grouped = (list: number) =>
+    lineage[list].some((at) => nodes[at].accessibility?.accessible === 'true');
+  // iOS does not list the scroll view of a web page.
+  const holdsWebPage = (cover: number) =>
+    all.some((host) => holds(cover, host) && typeOf(host).includes('WebView'));
+
+  // The outermost view that takes a touch on this point of the list, or the outermost one with a testID.
+  const viewOver = (list: number, x: number, y: number): number | 'unresolved' | undefined => {
+    // A list that is missing for its group says nothing of a cover.
+    if (grouped(list)) return undefined;
     // A stack, a tab bar and a pager keep pages mounted that do not show, and React does not say which one does.
     const pagesBeside = lineage[list].flatMap((page) => {
       const holder = nodes[page].parentHostIndex;
@@ -151,7 +151,7 @@ export function listCover(
       host: number,
       unmeasured: boolean,
     ): ReactHostEvidence['hosts'][number]['pointerEvents'] => {
-      if (apart(host) || doubted.includes(host)) return 'none';
+      if (apart(host)) return 'none';
       if (unmeasured && host !== list && drawnIn(host).includes(list)) return 'none';
       if (clips(host) && !at(host) && !(unmeasured && !nodes[host].rect)) return 'none';
       const { fade, testID, pointerEvents } = hosts[host];
@@ -166,38 +166,48 @@ export function listCover(
       const passes = (host !== list && holds(host, list)) || typeOf(host).startsWith('RNS');
       return passes && pointerEvents !== 'none' ? 'box-none' : pointerEvents;
     };
-    const hitBy = (unmeasured: boolean) => {
-      const reached = hosts.map((host, i) => ({ ...host, pointerEvents: passing(i, unmeasured) }));
-      return reactHitTest({ ...layout, hosts: reached }, (rect) => rect, true, unmeasured)(x, y);
-    };
+    const reachedBy = (unmeasured: boolean) =>
+      hosts.map((host, i) => ({ ...host, pointerEvents: passing(i, unmeasured) }));
+    const reached = reachedBy(false);
+    const hitTest = reactHitTest({ ...layout, hosts: reached }, (rect) => rect, true);
     const onList = (hit: ReactHit) =>
       hit === 'none' || (hit !== 'unresolved' && drawnIn(hit).includes(list));
-    const uncovered = doubted.length ? 'unresolved' : undefined;
-    const hit = hitBy(false);
-    if (hit === 'unresolved') return hit;
     // A view whose frame this read lost may still lie over the list.
-    if (hit === 'none' || onList(hit)) return onList(hitBy(true)) ? uncovered : 'unresolved';
-    const over = drawnIn(hit);
-    // The drag scrolls a page that holds both the list and what lies over it, and that may bring the target.
-    if (drag && !drag.sideways && over.some((at) => holds(at, list) && scrollsUp(at)))
-      return uncovered;
-    const takers = over.filter((host) => at(host) && passing(host, false) !== 'box-none');
+    const allMeasured = () =>
+      onList(reactHitTest({ ...layout, hosts: reachedBy(true) }, (rect) => rect, true, true)(x, y));
     // iOS lists the list, so only a view that is sure to take the drag covers it. A native view of a type that is not
     // known here may pass touches on by rules of its own.
     const known = (host: number) => typeOf(host) === 'RCTView' || presentedKind(typeOf(host));
     const uncertain = (host: number) => hosts[host].fade === 'unknown' && !holds(host, list);
-    const doubt = over.find(uncertain) ?? (takers.some(known) ? undefined : hit);
-    if (drag && doubt !== undefined) return viewOver(list, x, y, [...doubted, doubt]);
-    return takers.filter((host) => hosts[host].testID !== undefined).at(-1) ?? takers.at(-1);
+    // A view in doubt may pass the touch on, with all it holds. A view under it that takes the touch covers the list
+    // either way; anything else under it tells nothing.
+    for (let doubted = false; ; doubted = true) {
+      const hit = hitTest(x, y);
+      if (hit === 'unresolved') return hit;
+      if (hit === 'none' || onList(hit))
+        return !doubted && allMeasured() ? undefined : 'unresolved';
+      const over = drawnIn(hit);
+      // The drag scrolls a page that holds both the list and what lies over it, and that may bring the target.
+      if (drag && !drag.sideways && over.some((at) => holds(at, list) && scrollsUp(at)))
+        return doubted ? 'unresolved' : undefined;
+      const takers = over.filter((host) => at(host) && reached[host].pointerEvents !== 'box-none');
+      const doubt = over.find(uncertain) ?? (takers.some(known) ? undefined : hit);
+      if (!drag || doubt === undefined) {
+        const cover =
+          takers.filter((host) => hosts[host].testID !== undefined).at(-1) ?? takers.at(-1);
+        return doubted && cover !== undefined && holdsWebPage(cover) ? 'unresolved' : cover;
+      }
+      // The hit test keeps the order of the views and reads anew which of them take touches.
+      for (const host of all) if (holds(doubt, host)) reached[host].pointerEvents = 'none';
+    }
   };
 
   const named = (cover: number): ListCover | 'clear' => {
-    const held = all.filter((host) => holds(cover, host));
-    // iOS does not list the scroll view of a web page, so a drag may scroll the cover.
-    if (held.some((host) => typeOf(host).includes('WebView'))) return 'clear';
+    // A drag may scroll the web page.
+    if (holdsWebPage(cover)) return 'clear';
     const kind = presentedKind(typeOf(cover));
     if (!kind) return { kind: 'view', testID: hosts[cover].testID, frame: nodes[cover].rect! };
-    const inner = held.find((host) => hosts[host].testID !== undefined);
+    const inner = all.find((host) => holds(cover, host) && hosts[host].testID !== undefined);
     return { kind, holds: inner === undefined ? undefined : hosts[inner].testID };
   };
 
@@ -208,34 +218,42 @@ export function listCover(
     const same = all.filter((host) => testID !== undefined && hosts[host].testID === testID);
     const own = same.length === 1 && isList(same[0]) ? same : undefined;
     // iOS lists a pager as a scroll view too, often at the frame of the list on its page.
-    const pagers = drag.sideways ? all.filter((host) => isPager(typeOf(host))) : [];
-    const candidates = own ?? [...lists, ...paint.unknown.filter(isList), ...pagers];
+    const pagers = all.filter((host) => isPager(typeOf(host)));
+    const candidates = own ?? [
+      ...lists,
+      ...paint.unknown.filter(isList),
+      ...(drag.sideways ? pagers : []),
+    ];
     if (candidates.some((host) => !nodes[host].rect || paint.unknown.includes(host)))
       return undefined;
-    // An upright drag does not move a pager. It moves the long list that the pager holds where the drag starts. A list
-    // that this read lost a frame of may be that list.
-    const moved = (list: number): number[] => {
+    const placed = (host: number) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE);
+    const listed = candidates.filter(placed);
+    const ungrouped = listed.filter((host) => !grouped(host));
+    const over = (host: number) => viewOver(host, drag.x, drag.y);
+    // An upright drag does not move a pager. It moves the long lists that the pager holds where the drag starts. A list
+    // that this read lost a frame of may be one of them.
+    const movedIn = (holder: number) => {
       const long = (host: number) =>
         scrollsUp(host) || nodes.some((node) => node.parentHostIndex === host && !node.rect);
-      const held = all.filter((host) => {
+      return all.filter((host) => {
         const { rect } = nodes[host];
-        return (
-          host !== list &&
-          isList(host) &&
-          holds(list, host) &&
-          (!rect || (inside(rect, drag.x, drag.y) && long(host)))
-        );
+        const held = host !== holder && isList(host) && drawnIn(host).includes(holder);
+        return held && !grouped(host) && (!rect || (inside(rect, drag.x, drag.y) && long(host)));
       });
-      return drag.sideways || !held.length ? [list] : held;
     };
     // React may keep a list at the same place on a page that does not show, and does not say which one shows.
-    const covers = candidates
-      .filter((host) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE))
-      .flatMap(moved)
-      .map((host) => viewOver(host, drag.x, drag.y));
+    const scrolled = [ungrouped, listed, pagers.filter(placed)].find(({ length }) => length) ?? [];
+    const covers = scrolled.flatMap((host) => {
+      const cover = over(host);
+      if (drag.sideways || typeof cover === 'number') return [cover];
+      const moved = movedIn(host).map(over);
+      return moved.length || !isList(host) ? moved : [cover];
+    });
     // The two reads may also place one list apart.
     if (covers.every((cover) => cover === undefined)) return covers.length ? 'clear' : undefined;
-    return covers.every((cover) => typeof cover === 'number') ? named(covers[0]) : undefined;
+    if (!covers.every((cover) => typeof cover === 'number')) return undefined;
+    const [front, ...others] = covers.map(named);
+    return front === 'clear' && others.some((cover) => cover !== 'clear') ? undefined : front;
   }
   let told = !paint.unknown.some(isList);
   for (const list of lists) {
