@@ -3,7 +3,14 @@
 // as the script says; mock-walk-fixture.ts answers QaReN's health checks from that. It also stands in
 // for the commands that ask for the app's name and its links and that open a link, and writes down each
 // link opened. Any other command fails.
-import { appendFileSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join } from 'node:path';
 import * as protocol from '../../../dist/runners/protocol.js';
 
@@ -41,6 +48,13 @@ if (/ (simctl openurl|shell am start) /.test(command)) {
 }
 const forward = / forward tcp:(\d+) tcp:\d+$/.exec(command);
 if (forward) {
+  // Another program can take the port between QaReN's look for a free one and this command, and QaReN then asks once
+  // more. So each folder's first forward is refused.
+  const refused = written('refused');
+  if (!existsSync(refused)) {
+    writeFileSync(refused, '');
+    process.exit(1);
+  }
   writeFileSync(forwarded, forward[1]);
   answer(forward[1]);
 }
@@ -50,7 +64,14 @@ if (!ios && !/^adb .*shell am instrument /.test(command)) process.exit(1);
 appendFileSync(starts, 'start\n');
 const end = ends[readFileSync(starts, 'utf8').length / 6 - 1];
 if (end === 'dies') process.exit(1);
-if (end === 'cancelled') process.kill(process.ppid, 'SIGTERM');
+// The walk it belongs to has ended.
+const owner = process.ppid;
+setInterval(() => process.ppid === owner || process.exit(), 50);
+if (end === 'cancelled') {
+  process.kill(owner, 'SIGTERM');
+  // It never gets ready: a walk that a busy computer runs late could see that before the signal and go on.
+  await new Promise(() => {});
+}
 const own = (name: string) => (ios ? process.env[name] : args[args.indexOf(name) + 1]);
 // Nothing listens there: the walk asks no port, only this file.
 const port = ios ? 22_087 : Number(readFileSync(forwarded, 'utf8'));
@@ -74,6 +95,3 @@ const reply = {
 writeFileSync(written('health.new'), JSON.stringify({ pid: process.pid, port, reply }));
 renameSync(written('health.new'), health);
 if (ios) process.stdout.write(`RN_FAST_RUNNER_LISTENER_READY\nRN_FAST_RUNNER_PORT=${port}\n`);
-// The walk it belongs to has ended.
-const owner = process.ppid;
-setInterval(() => process.ppid === owner || process.exit(), 50);

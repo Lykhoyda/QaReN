@@ -335,7 +335,9 @@ for (const { platform, installed, expected } of [
   });
 
 test('B3d a short walk keeps half its remaining time for attaching the app', async (t) => {
-  ownClock(t);
+  const move = ownClock(t);
+  // The build's limit is a time on the clock. At 0 it would equal the time left, so the walks start at 1 s.
+  await move(1000);
   const seen: PrepareArgs[] = [];
   const record =
     (status: 'built' | 'embedded'): Prepare =>
@@ -356,9 +358,9 @@ test('B3d a short walk keeps half its remaining time for attaching the app', asy
   );
   await short.session;
   const [first] = seen;
-  // The walk deadline is 1 s before the budget's end, so 9 s are left when the build starts: half
+  // The walk deadline is 1 s before the budget's end, so 9 s are left when the build starts at 1 s: half
   // of them (4.5 s, under the 9.5 s attach budget) for the build and half kept for attaching.
-  assert.equal(first.limitAt, 4500);
+  assert.equal(first.limitAt, 5500);
   // The suggestion: the 600 s ceiling + the 9.5 s attach budget, rounded up, + 1 s.
   assert.deepEqual(first.bound, {
     kind: 'walk-reserve',
@@ -378,7 +380,7 @@ test('B3d a short walk keeps half its remaining time for attaching the app', asy
     [],
   );
   await spent.session.catch(() => undefined);
-  assert.equal(seen[1].limitAt, 0, 'a spent walk leaves the build no time');
+  assert.equal(seen[1].limitAt, 1000, 'a spent walk leaves the build no time');
   assert.ok(seen[1].bound.kind === 'walk-reserve' && seen[1].bound.reserveMs === 0);
 
   const events: string[] = [];

@@ -2931,8 +2931,9 @@ struct ScheduleRunner {
     started_ms: u64,
     after_schedule_ms: u64,
     // The child's lines cross a reader thread in real time, and the core looks for one for 50 ms. The scripted clock
-    // stands until the admission is in: on a busy computer it came later, and the first scripted wait ended the walk.
-    admitted: Rc<Cell<bool>>,
+    // stands until the core has the last of them: on a busy computer the scripted waits were over before the row that
+    // the step limit counts from, and the walk limit ended the walk instead.
+    lines_in: Rc<Cell<bool>>,
     early_looks: u32,
 }
 
@@ -2951,11 +2952,11 @@ impl Runner for ScheduleRunner {
             self.inner.sleep(duration);
             return;
         }
-        if !self.admitted.get() {
+        if !self.lines_in.get() {
             self.early_looks += 1;
             assert!(
                 self.early_looks < 1200,
-                "the core did not take the admission within a minute"
+                "the core did not take the child's lines within a minute"
             );
             return;
         }
@@ -2985,9 +2986,10 @@ fn drive_schedule(
         "walk.js",
         9000,
         &format!(
-            "{}\n{}\n",
+            "{}\n{}\n{}\n",
             envelope(2, "admitted", "{}"),
-            envelope(3, "row", &row(1, 1, "pass"))
+            envelope(3, "row", &row(1, 1, "pass")),
+            envelope(4, "resource", r#"{"kind":"runner_driver","pid":812}"#)
         ),
         None,
     );
@@ -2996,7 +2998,7 @@ fn drive_schedule(
         inner,
         intervals: intervals.into(),
         after_schedule_ms: budgets.walk_seconds * 1000 + 1,
-        admitted: Rc::default(),
+        lines_in: Rc::default(),
         early_looks: 0,
     };
     let request = CoreRequest {
@@ -3004,10 +3006,11 @@ fn drive_schedule(
         ..request()
     };
     let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request).unwrap();
-    let admitted = runner.admitted.clone();
+    let lines_in = runner.lines_in.clone();
     let outcome = core::wait_recording(&mut runner, child, budgets, &mut |_, told| {
-        if matches!(told, Announced::Admitted) {
-            admitted.set(true);
+        // A row is not announced to this callback, so the driver's line comes after it.
+        if matches!(told, Announced::Driver(_)) {
+            lines_in.set(true);
         }
     });
     (outcome, runner)
