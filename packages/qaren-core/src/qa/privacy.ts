@@ -461,6 +461,7 @@ const TOKEN_NAME = 'QAREN_VALUE';
 // that shows the code then shows a part of that value. A closed list: a code-shaped pattern would also let an
 // app's own ANNA_SCHMIDT through.
 const READ_BACK_CODES = [
+  'ANDROID_APP_NOT_READY',
   'ANDROID_DEVICE_LOW_MEMORY',
   'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
   'APP_LAUNCH_FAILED',
