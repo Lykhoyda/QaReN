@@ -897,7 +897,8 @@ const CONSTANT_RATE: &str = "fps=30";
 const RAW_RATE: &str = "fps=30:round=down:eof_action=pass";
 const SLOTS_PER_SECOND: u64 = 30;
 const FRAME_MS: u64 = 34;
-/// A clip after a login replay is held to this length: a window shorter than one output slot holds no frame.
+/// A clip after a login replay, or after a listed text from before the plan, is held to this length: a window
+/// shorter than one output slot holds no frame.
 pub const SHORTEST_LOGIN_CLIP_MS: u64 = 1_000;
 
 fn ffmpeg_encode(
@@ -1160,7 +1161,8 @@ pub fn recording_ended_before(
 }
 
 // Shows the last recorded frame for the whole window. That frame can predate admission, so call it only
-// after recording_ended_before, and after a login replay only when first_frame_between found a later frame.
+// after recording_ended_before, and after a login replay, or a listed text from before the plan, only when
+// first_frame_between found a later frame.
 pub fn hold_last_frame(
     runner: &mut dyn Runner,
     run_dir: &Path,
@@ -1185,7 +1187,7 @@ pub fn hold_last_frame(
 // Cuts a window shorter than SHORTEST_LOGIN_CLIP_MS and holds its last frame until the clip is that long. RAW_RATE
 // puts a frame in the output slot that holds its own time, and a slot shows the last frame recorded before the slot
 // ends. The cut therefore starts at the start's own slot, taken from the end of its millisecond so that it is never
-// the slot before, which can still show the login screen. It ends with the last slot that is over by the last line,
+// the slot before, which can still show what must not be seen. It ends with the last slot that is over by the last line,
 // and always keeps its first slot.
 pub fn shortest_login_clip(
     runner: &mut dyn Runner,

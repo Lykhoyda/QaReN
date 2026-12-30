@@ -24,11 +24,16 @@ const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.m
 
 type Place = 'reread' | 'dev-menu' | 'keyboard';
 // Where the walk stands when the snapshot comes back.
-type When = 'plan line 7' | 'last before line 1' | 'older before line 1' | 'login replay in line 7';
+type When =
+  | 'plan line 7'
+  | 'last before line 1'
+  | 'older before line 1'
+  | 'before the app was admitted'
+  | 'login replay in line 7';
 interface Outcome {
   asked: string[];
   outcome: unknown;
-  listed: { texts: number; seen?: unknown; unread?: unknown } | null;
+  listed: { texts: number; before?: true; seen?: unknown; unread?: unknown } | null;
   cause: unknown;
 }
 
@@ -51,7 +56,11 @@ function session(
     await edge(${JSON.stringify(moduleUrl('cdp/discovery'))}, {waitForExactPortTargets: async () => {}});
     await edge(${JSON.stringify(moduleUrl('qa/prove'))}, {
       prove: async () => ({ok: true, scriptURL: 'http://127.0.0.1:8081/index.bundle', appModules: 3})});
-    await edge(${JSON.stringify(moduleUrl('handlers/dev-settings'))}, {clearDevOverlays: async () => okResult({})});
+    const when = ${JSON.stringify(when)};
+    await edge(${JSON.stringify(moduleUrl('handlers/dev-settings'))}, {clearDevOverlays: async (overlays) => {
+      if (when === 'before the app was admitted') await overlays.observeDevOverlay();
+      return okResult({});
+    }});
     const {CDPClient} = await import(${JSON.stringify(moduleUrl('cdp-client'))});
     CDPClient.prototype.connectExact = async () => {};
     CDPClient.prototype.autoConnect = async () => {};
@@ -76,7 +85,7 @@ function session(
       {index: 1, parentIndex: 0, depth: 1, type: 'Button', label, rect: {...rect, height: 48}},
       ...more,
     ];
-    const trees = [];
+    const trees = when === 'before the app was admitted' ? [tree(${JSON.stringify(label)})] : [];
     const asked = [];
     ios._setFetchForTest(async (url, init) => {
       if (String(url).endsWith('/health'))
@@ -108,8 +117,7 @@ function session(
         ? ios.runIOS({command: 'snapshot', bundleId: appId, qaReadOnly: true})
         : okResult({}),
       async () => ({active: false, warning: null, fromCache: false, scanMs: 0}), async () => 41);
-    const when = ${JSON.stringify(when)};
-    const early = when.endsWith('before line 1');
+    const early = when.includes('before');
     if (!early) {
       opened.deps.continuityLine(7);
       opened.deps.start({line: 7});
@@ -121,7 +129,7 @@ function session(
     }
     // The next snapshot alone shows the label. In a read it also misses a frame, so the read takes another one.
     const unfinished = place === 'reread' ? [{index: 2, parentIndex: 0, depth: 1, type: 'Other'}] : [];
-    trees.push(tree(${JSON.stringify(label)}, unfinished));
+    if (when !== 'before the app was admitted') trees.push(tree(${JSON.stringify(label)}, unfinished));
     // Hiding the menu takes several snapshots; before line 1 all of the first hiding show the label.
     if (early) trees.push(...Array(8).fill(trees[0]));
     asked.length = 0;
@@ -195,16 +203,20 @@ for (const [place, name] of places)
     if (place === 'reread') assert.deepEqual([seen.asked.length, seen.outcome], [2, ['Saved']]);
   });
 
-// Source: AI-799. The clip can start on the screen of the newest snapshot before line 1, which line 1's read may not show.
-test('of the snapshots before the first plan line only the newest counts, at that line', () => {
+// Source: AI-799. The clip starts when the app was admitted, so it shows what a snapshot after that saw, also when line
+// 1's read no longer does. Of an earlier one only an old frame can tell, so the CLI must know of it.
+test('a listed text before the first plan line holds the clip at that line, and one from before the app was admitted does not', () => {
   const line = { source: 'listed-text', line: 1 };
   const last = session('dev-menu', 'Welcome, Robin', ['Robin'], 'last before line 1');
-  assert.deepEqual(last.listed, { texts: 1, seen: line });
+  assert.deepEqual(last.listed, { texts: 1, before: true, seen: line });
   assert.deepEqual(last.cause, { reason: 'listed-private', ...line });
   const older = session('dev-menu', 'Welcome, Robin', ['Robin'], 'older before line 1');
   assert.ok(older.asked.length > last.asked.length);
-  assert.deepEqual(older.listed, { texts: 1 });
-  assert.equal(older.cause, null);
+  assert.deepEqual(older.listed, { texts: 1, before: true, seen: line });
+  assert.deepEqual(older.cause, { reason: 'listed-private', ...line });
+  const setup = session('dev-menu', 'Welcome, Robin', ['Robin'], 'before the app was admitted');
+  assert.deepEqual(setup.listed, { texts: 1, before: true });
+  assert.equal(setup.cause, null);
 });
 
 test('a snapshot during a login replay names the plan line it interrupted, not the line of the login', () => {

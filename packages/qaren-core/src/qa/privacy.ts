@@ -1187,7 +1187,7 @@ export class ObservedPrivacy {
   }
 
   // Every snapshot the runner answered, also one that no read keeps.
-  watchSnapshot(nodes: readonly unknown[], line: number): void {
+  watchSnapshot(nodes: readonly unknown[], line?: number): void {
     this.listed?.snapshot(nodes, line);
   }
 

@@ -2919,8 +2919,9 @@ has no pull request record. A recorded check can leave these files in the run di
   a login replay before the first plan step passes, no earlier than the first frame
   recorded after that replay) and ending at the last row, or one second later when
   `video_end_picture` applies. After such a replay it lasts at least one second,
-  and it can be a plan line's own screenshot, as `video_frame_not_held` says. This is
-  the only file the receipt names.
+  and it can be a plan line's own screenshot, as `video_frame_not_held` says. A
+  [listed text](#private-texts-on-screen) seen before the plan has the same effect as
+  such a replay, with admission as its end. This is the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
 - `media/raw.mov` (iOS) or `media/raw.mp4` (Android): the raw capture, kept
@@ -2949,8 +2950,9 @@ The receipt's `outcomes` gains these keys:
   window. When the recording ended before the copy's start, the whole copy shows the
   last recorded frame, held still, and this line says where the recording ended and
   where the copy starts, both measured from the recording's start. That frame can be
-  from before admission, but never from before the end of a login replay. After such a
-  replay, a copy whose window is shorter than one second holds its last frame until it
+  from before admission, but never from before the end of a login replay, and never when
+  a listed text showed before the plan. After such a
+  replay or text, a copy whose window is shorter than one second holds its last frame until it
   is one second long, and this line says how short the window was.
 - `video_end_picture` (iOS): only when the trimmed copy's last frame was not
   proven to show the last plan line's screen. The simulator's recorder can drop
@@ -2961,22 +2963,26 @@ The receipt's `outcomes` gains these keys:
   because it was withheld or never taken, is not compared, and no earlier line's
   screenshot is used instead; so a receipt without `video_end_picture` does not
   prove how the copy ends.
-- `video_late_start`: only after such a login replay. The recorder wrote no frame
-  between the end of the replay and the trimmed copy's usual start, so the copy
+- `video_late_start`: only after such a login replay, or a listed text from before the
+  plan; for that text, read admission for the end of the replay here and in the next
+  entry. The recorder wrote no frame between the end of the replay and the trimmed
+  copy's usual start, so the copy
   starts at the first later frame. A frame from before the end can still show the
-  login screen, so it is never shown, and a screen that stayed still after the
-  login is missing from the copy until its first change. This line gives both
+  login screen or the listed text, so it is never shown, and a screen that stayed still
+  after that is missing from the copy until its first change. This line gives both
   moments, measured from the recording's start, and appears only when there is a copy.
-- `video_frame_not_held`: such a login replay came first and QaReN found no frame
+- `video_frame_not_held`: such a login replay or text came first and QaReN found no frame
   recorded between its end and the last row, as when the plan only checks a
   still screen. The same holds when the last row ended sooner after the replay than
   the recorder took to start: a later frame can then come from after that row, and
-  this line says so. The last recorded frame can still show the login screen, so it is
-  not shown. The copy is then one second of the first plan line's own screenshot
+  this line says so. The last recorded frame can still show the login screen or the
+  listed text, so it is not shown. The copy is then one second of the first plan line's
+  own screenshot
   that was taken wholly after the replay, and this line names the plan line. A
   screenshot is used only when the run's [video verdict](#video-publication) is
   eligible and the row's timing proves when it was taken. Without one, the status is
-  `unavailable` with `videoReason` `no-frame-after-login`. When QaReN could not read
+  `unavailable` with `videoReason` `no-frame-after-login`, or `no-admitted-frame` for a
+  listed text. When QaReN could not read
   the recording's frame times, this line says so, no screenshot is used and the reason
   is `trim-failed`, as it is when the screenshot could not be made into a clip.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
@@ -11242,7 +11248,9 @@ is one second of the first plan line's screenshot taken after that boundary, as
 [`video_frame_not_held`](#record-a-check) says, and without such a screenshot there is no
 copy. A copy after a login replay lasts at least one second. Nothing before admission is published either, with one exception:
 when the recording ended before the copy starts, the copy shows the last recorded
-frame, which can be from before admission.
+frame, which can be from before admission. That exception ends when a
+[listed text](#private-texts-on-screen) showed before the plan: the rules for a login
+replay then apply, with admission as the boundary.
 Sensitive observations from admission onwards withhold it. The uploaded copy
 ends at the conservative last-row offset, which can precede that row's recorded
 frame by the recorder-start delay, so device session closing after the walk never
@@ -11379,9 +11387,14 @@ What a listed text does in a run:
 - Seen on a screen QaReN reads during the clip, it keeps the clip out of the pull
   request (`listed-private`). A screen read that does not finish during the clip does
   the same (`listed-unread`). A snapshot that QaReN takes again, or takes while it hides the
-  dev menu or closes a keyboard, counts when it shows a listed text. Of the snapshots
-  from before the plan's first line only the newest counts, at that line: the clip can start
-  on that screen.
+  dev menu or closes a keyboard, counts when it shows a listed text. A snapshot from before
+  the plan's first line counts at that line if QaReN took it after the app was admitted, or
+  if it is the newest one: the clip can show that screen.
+- Seen only earlier than that, on a screen or in a toast, it does not keep the clip back by
+  itself, but the recording can still hold a frame of it. So the clip then shows only frames
+  recorded after the app was admitted. If the recorder wrote none, the clip is one second of
+  a plan line's own picture, or there is no clip. A toast QaReN could not read before the
+  plan does the same.
 - On Android, a text in a toast of the app counts like a text on the screen. With a list set,
   QaReN reads the app's toasts with every snapshot it takes, also while it hides the dev menu.
   A toast that waits behind another one counts too, and so do words that Android cuts off at
@@ -11402,8 +11415,9 @@ What a listed text does in a run:
   "Robin" loses that word.
 - The verdict, the pictures of steps in the run folder, the proof of a Tap and what a
   check finds stay the same. `✓ "Welcome, Robin"` still passes on that screen.
-- `ledger.json` keeps the number of listed texts and the plan lines where one was first
-  seen or a read first failed, never a text. During a saved login that is the plan line the
+- `ledger.json` keeps the number of listed texts, whether one or an unreadable toast came
+  before the plan, and the plan lines where one was first seen or a read first failed,
+  never a text. During a saved login that is the plan line the
   login interrupted.
 
 A text matches in any letter case, and any run of spaces counts as one space. `Weiß`

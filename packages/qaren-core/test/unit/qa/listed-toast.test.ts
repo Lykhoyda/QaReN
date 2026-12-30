@@ -46,7 +46,7 @@ interface Outcome {
   failure: string;
   video: string;
   cause: unknown;
-  listed?: { texts: number; seen?: unknown; unread?: unknown };
+  listed?: { texts: number; before?: true; seen?: unknown; unread?: unknown };
   // Whether each snapshot of the plan asked the reader for the toast.
   asked: boolean[];
 }
@@ -353,11 +353,12 @@ test('a toast from before the first line counts while the clip can still show it
   ]);
   for (const one of [shown, fading, opened]) {
     assert.equal(one.run.verdict, 'PASS', one.failure);
-    assert.deepEqual(one.listed, { texts: 1, seen: seenAt(1) });
+    assert.deepEqual(one.listed, { texts: 1, before: true, seen: seenAt(1) });
   }
-  assert.deepEqual(faded.listed, { texts: 1 });
+  // The recording can still hold its frame, so the CLI must know of it.
+  assert.deepEqual(faded.listed, { texts: 1, before: true });
   assert.equal(faded.video, 'eligible');
-  assert.deepEqual(late.listed, { texts: 1, unread: { line: 1 } });
+  assert.deepEqual(late.listed, { texts: 1, before: true, unread: { line: 1 } });
 });
 
 test('a clip that starts after a saved login is held while a toast from before it can still show', () => {

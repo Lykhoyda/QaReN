@@ -1079,7 +1079,7 @@ export async function openSession(
   // Unlike currentLine, never a saved login's own line; undefined before the plan's first line.
   let planLine: number | undefined;
   // The clip can start on the screen of the newest snapshot before the first line, and that line's read may be too
-  // late to see it. Older ones show what was gone by then.
+  // late to see it. An older one counts by its time: only an old frame shows what was gone before the clip started.
   let beforeFirstLine: readonly unknown[] | undefined;
   const timing = createTimingObserver((event) => {
     if (
@@ -1134,8 +1134,8 @@ export async function openSession(
     observeSnapshots((nodes, toast) => {
       if (toast) privacy.watchToast(toast, planLine);
       if (!nodes) return;
+      privacy.watchSnapshot(nodes, planLine);
       if (planLine === undefined) beforeFirstLine = nodes;
-      else privacy.watchSnapshot(nodes, planLine);
     });
   const devicePin = metroDevicePin(platform, target.deviceName);
   const walkDeadlineMs = request.walkBudgetMs - 1000;

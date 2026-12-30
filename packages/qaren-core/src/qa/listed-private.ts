@@ -265,6 +265,8 @@ export type ListedCause =
 
 export interface ListedSummary {
   texts: number;
+  // A listed text or a toast QaReN could not read showed before the plan's first line.
+  before?: true;
   seen?: { source: 'listed-text'; line: number };
   unread?: { line: number };
 }
@@ -282,8 +284,10 @@ export class ListedTexts {
   private run: Findings = {};
   private window: Findings = {};
   private latest: Findings = {};
-  // Until when the screen can show a toast in which a read found this: no end while the newest answer still has it.
-  private readonly toastUntil = { seen: -Infinity, unread: -Infinity };
+  private before = false;
+  // Until when the screen can show what was found in a toast, which has no end while the newest answer still has it, or on
+  // a view before the plan's first line, of which only that moment is known.
+  private readonly shownUntil = { seen: -Infinity, unread: -Infinity };
 
   constructor(
     readonly texts: readonly string[],
@@ -305,9 +309,14 @@ export class ListedTexts {
   }
 
   // The read around a snapshot may throw it away and take another, so it adds a sighting and nothing else: a broken
-  // one is no failed read.
-  snapshot(nodes: readonly unknown[], line: number): void {
+  // one is no failed read. Without a line the plan has not begun.
+  snapshot(nodes: readonly unknown[], line?: number): void {
     if (!this.lists(snapshotTexts(nodes))) return;
+    if (line === undefined) {
+      this.before = true;
+      this.shownUntil.seen = Math.max(this.shownUntil.seen, this.now());
+      return;
+    }
     this.latest = { ...this.latest, seen: line };
     this.keep({ seen: line });
   }
@@ -320,10 +329,11 @@ export class ListedTexts {
       unread: 'text' in toast ? toast.queuedUnreadable === true : toast.state === 'unreadable',
     };
     for (const kind of ['seen', 'unread'] as const)
-      if (found[kind]) this.toastUntil[kind] = Infinity;
-      else if (this.toastUntil[kind] === Infinity)
-        this.toastUntil[kind] = this.now() + TOAST_FADE_MS;
-    if (line !== undefined)
+      if (found[kind]) this.shownUntil[kind] = Infinity;
+      else if (this.shownUntil[kind] === Infinity)
+        this.shownUntil[kind] = this.now() + TOAST_FADE_MS;
+    if (line === undefined) this.before ||= found.seen || found.unread;
+    else
       this.keep({
         ...(found.seen ? { seen: line } : {}),
         ...(found.unread ? { unread: line } : {}),
@@ -332,13 +342,13 @@ export class ListedTexts {
 
   // The plan's first line. `from`: when the clip started, on the clock of `now`.
   firstLine(line: number, from: number): void {
-    this.keep(this.toastsShown(line, from));
+    this.keep(this.shownAfter(line, from));
   }
 
-  private toastsShown(line: number, from: number): Findings {
+  private shownAfter(line: number, from: number): Findings {
     return {
-      ...(this.toastUntil.seen > from ? { seen: line } : {}),
-      ...(this.toastUntil.unread > from ? { unread: line } : {}),
+      ...(this.shownUntil.seen > from ? { seen: line } : {}),
+      ...(this.shownUntil.unread > from ? { unread: line } : {}),
     };
   }
 
@@ -356,7 +366,7 @@ export class ListedTexts {
     this.window = {
       ...(this.latest.seen === undefined ? {} : { seen: line }),
       ...(this.latest.unread === undefined ? {} : { unread: line }),
-      ...this.toastsShown(line, this.now()),
+      ...this.shownAfter(line, this.now()),
     };
   }
 
@@ -370,6 +380,7 @@ export class ListedTexts {
     const { seen, unread } = this.run;
     return {
       texts: this.texts.length,
+      ...(this.before ? { before: true } : {}),
       ...(seen === undefined ? {} : { seen: { source: 'listed-text', line: seen } }),
       ...(unread === undefined ? {} : { unread: { line: unread } }),
     };

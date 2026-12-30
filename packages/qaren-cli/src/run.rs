@@ -3541,23 +3541,31 @@ fn finish_video(
     let window = offset
         .zip(end)
         .filter(|_| !ledger.publication_interrupted);
-    // A recording from before the login's end stays on screen until the next frame, so the copy starts at a frame
-    // recorded after it. The raw capture is read before it is reclaimed.
-    let after_login = ledger
+    // A frame from before the login's end, or from before admission when a listed text showed there, stays on screen
+    // until the next one, so the copy starts at a frame recorded after it. The raw capture is read before it is
+    // reclaimed.
+    let listed_before = ledger.listed.as_ref().is_some_and(|listed| listed.before);
+    let after_private = ledger
         .publish_from_ms
+        .map(|at| (Private::Login, at))
+        .or(ledger
+            .admitted_at_ms
+            .filter(|_| listed_before)
+            .map(|at| (Private::Listed, at)))
         .zip(window)
         .filter(|_| video == VideoStatus::Available)
-        .map(|(login, (_, end))| {
-            let from = login.saturating_sub(recording_from);
-            // The end counts from t0, so lines that took less time than the recorder's start end before the login
+        .map(|((private, gone_at), (_, end))| {
+            let from = gone_at.saturating_sub(recording_from);
+            // The end counts from t0, so lines that took less time than the recorder's start end before `from`
             // here: a frame between them cannot be told from one after the last line.
             let first = if from < end {
                 record::first_frame_between(ctx.runner, run_dir, from, end)
             } else {
                 record::FirstFrame::NotRecorded
             };
-            AfterLogin {
-                login_ended_at: login,
+            AfterPrivate {
+                private,
+                gone_at,
                 from,
                 end,
                 recorder_start_ms: t0.saturating_sub(recording_from),
@@ -3579,21 +3587,22 @@ fn finish_video(
     let withheld = video
         .reason()
         .is_some_and(record::VideoReason::withheld_recording);
-    let first = match after_login {
-        Some(AfterLogin {
+    let first = match after_private {
+        Some(AfterPrivate {
+            private,
             from,
             first: record::FirstFrame::At(first),
             ..
-        }) => Some((from, first)),
+        }) => Some((private, from, first)),
         _ => None,
     };
-    let video = if let Some(after) = after_login.filter(|_| first.is_none()) {
+    let video = if let Some(after) = after_private.filter(|_| first.is_none()) {
         clip_without_a_recorded_frame(ctx, run_dir, ledger, platform, t0, &after)
     } else if video == VideoStatus::Available
         || (outcome.ledger.publication_interrupted && !withheld)
     {
-        let late_start = first.filter(|(_, first)| offset < Some(*first));
-        let offset = offset.max(first.map(|(_, first)| first));
+        let late_start = first.filter(|(_, _, first)| offset < Some(*first));
+        let offset = offset.max(first.map(|(_, _, first)| first));
         let short = first
             .and(offset.zip(end))
             .filter(|(start, end)| end.saturating_sub(*start) < record::SHORTEST_LOGIN_CLIP_MS);
@@ -3636,10 +3645,11 @@ fn finish_video(
             None => video,
         };
         if video == VideoStatus::Available {
-            if let Some((from, first)) = late_start {
+            if let Some((private, from, first)) = late_start {
+                let (moment, shown) = private.words();
                 ctx.notes.push((
                     "video_late_start".into(),
-                    format!("the recorder wrote no frame between {from} ms, when the login replay ended, and {first} ms; the clip starts there, because an earlier frame can still show the login screen"),
+                    format!("the recorder wrote no frame between {from} ms, when {moment}, and {first} ms; the clip starts there, because an earlier frame can still show {shown}"),
                 ));
             }
             if let Some(offset) = offset.filter(|_| platform == Platform::Ios) {
@@ -3733,24 +3743,45 @@ fn place_unfinalized_video(ctx: &mut Ctx) {
     }
 }
 
-// What the recorder wrote after a login replay; `from` and `end` count from the recording's start.
-struct AfterLogin {
-    login_ended_at: u64,
+// What an old frame can still show although the screen no longer does.
+#[derive(Clone, Copy)]
+enum Private {
+    Login,
+    Listed,
+}
+
+impl Private {
+    // When it was gone, and what it is.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Login => ("the login replay ended", "the login screen"),
+            Self::Listed => (
+                "the app was admitted",
+                "a listed text or a toast QaReN could not read",
+            ),
+        }
+    }
+}
+
+// What the recorder wrote once it was gone; `from` and `end` count from the recording's start.
+struct AfterPrivate {
+    private: Private,
+    gone_at: u64,
     from: u64,
     end: u64,
     recorder_start_ms: u64,
     first: record::FirstFrame,
 }
 
-// The recorder writes a frame only when the screen changes, so a screen that stayed still after the login replay
-// left none, and the frame before it can still show the login. A plan line's own picture stands in for it.
+// The recorder writes a frame only when the screen changes, so a screen that stayed still after the private moment
+// left none, and the frame before it can still show that moment. A plan line's own picture stands in for it.
 fn clip_without_a_recorded_frame(
     ctx: &mut Ctx,
     run_dir: &Path,
     ledger: &core::Ledger,
     platform: Platform,
     t0: u64,
-    after: &AfterLogin,
+    after: &AfterPrivate,
 ) -> VideoStatus {
     let last_line = if after.from < after.end {
         format!("{} ms, the last line", after.end)
@@ -3761,8 +3792,9 @@ fn clip_without_a_recorded_frame(
             after.recorder_start_ms
         )
     };
+    let (moment, still_shown) = after.private.words();
     let span = format!(
-        "between {} ms, when the login replay ended, and {last_line}; it shows no earlier frame, because it can still show the login screen",
+        "between {} ms, when {moment}, and {last_line}; it shows no earlier frame, because it can still show {still_shown}",
         after.from
     );
     let unavailable =
@@ -3774,8 +3806,7 @@ fn clip_without_a_recorded_frame(
         ));
         return unavailable(record::VideoReason::TrimFailed);
     }
-    let shown =
-        record::show_first_picture_after(ctx.runner, run_dir, ledger, t0, after.login_ended_at);
+    let shown = record::show_first_picture_after(ctx.runner, run_dir, ledger, t0, after.gone_at);
     let (video, instead) = match shown {
         Some((line, VideoStatus::Available)) => (
             VideoStatus::Available,
@@ -3786,7 +3817,10 @@ fn clip_without_a_recorded_frame(
             format!("; QaReN could not make a clip of line {line}'s own picture"),
         ),
         None => (
-            unavailable(record::VideoReason::NoFrameAfterLogin),
+            unavailable(match after.private {
+                Private::Login => record::VideoReason::NoFrameAfterLogin,
+                Private::Listed => record::VideoReason::NoAdmittedFrame,
+            }),
             String::new(),
         ),
     };

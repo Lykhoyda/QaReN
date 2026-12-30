@@ -341,6 +341,9 @@ pub struct MediaWithheld {
 #[serde(deny_unknown_fields)]
 pub struct ListedReads {
     pub texts: usize,
+    // A listed text or an unreadable toast showed before the plan began, so a frame from before admission can still show it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<ListedSeen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

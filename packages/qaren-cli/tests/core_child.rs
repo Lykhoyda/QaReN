@@ -6326,6 +6326,7 @@ fn a_private_list_travels_on_stdin_and_an_unconfirmed_list_holds_clip_and_pictur
     // (what the core reports, the clip may be published, the failing picture is held)
     let cases = [
         (r#"{"texts":2}"#, true, false),
+        (r#"{"texts":2,"before":true}"#, true, false),
         (r#"{"texts":2,"seen":{"source":"listed-text","line":3}}"#, true, true),
         (r#"{"texts":2,"unread":{"line":0}}"#, true, true),
         ("null", false, true),
