@@ -39,6 +39,7 @@ import {
   CDPTargetClosedError,
 } from '../../../dist/cdp/connect.js';
 import { CDPRequestTimeoutError, sendWithTimeout } from '../../../dist/cdp/transport.js';
+import { ownClock } from '../../helpers/own-clock.ts';
 
 const PROVEN = {
   ok: true,
@@ -147,7 +148,10 @@ test('cancellation during the retry pause prevents another attach', async () => 
   assert.deepEqual(calls, ['close']);
 });
 
-test('an exhausted attach deadline refuses with the diagnostic host load', async () => {
+// Intent: a start that runs out of time says so and names the host load, so a busy computer is not taken for an app
+// fault. Only the test moves the clock: 20 ms of real time ended before the attach had failed.
+test('an exhausted attach deadline refuses with the diagnostic host load', async (t) => {
+  const move = ownClock(t);
   let attempts = 0;
   const { calls, stop, steps } = harness({
     load: () => 42.25,
@@ -159,13 +163,16 @@ test('an exhausted attach deadline refuses with the diagnostic host load', async
       );
     },
   });
-  await assert.rejects(admit(steps, stop), (error: Error & { code?: string }) => {
-    assert.equal(error.code, 'CDP_NOT_CONNECTED');
-    assert.match(error.message, /Metro 8081/);
-    assert.match(error.message, /1-minute load 42\.3/);
-    assert.match(error.message, /deadline exceeded/);
-    return true;
-  });
+  const refusals: (Error & { code?: string })[] = [];
+  void admit(steps, stop).catch((error) => refusals.push(error));
+  await move(0);
+  await move(20);
+  assert.equal(refusals.length, 1, 'the start ends when its 20 ms are over');
+  const [{ code, message }] = refusals;
+  assert.equal(code, 'CDP_NOT_CONNECTED');
+  assert.match(message, /Metro 8081/);
+  assert.match(message, /1-minute load 42\.3/);
+  assert.match(message, /deadline exceeded/);
   assert.equal(attempts, 1);
   assert.ok(!calls.includes('open'));
 });

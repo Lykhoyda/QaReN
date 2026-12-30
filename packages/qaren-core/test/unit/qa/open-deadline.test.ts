@@ -8,6 +8,7 @@ import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import { okResult } from '../../../dist/utils.js';
 import type { WireRequest } from '../../../dist/qa/wire.js';
+import { ownClock } from '../../helpers/own-clock.ts';
 
 // AI-523: the open carries the deadline it must finish by, so the iOS runner start can be fitted
 // inside it and a slow start refuses with its own facts instead of an attach timeout.
@@ -56,79 +57,84 @@ const nodes = [
   },
 ];
 
-test('W1 the installed-app start opens the session with its start deadline', async (t) => {
-  // Longer than a slow computer needs to start, and half the walk's budget, so the two cannot be mistaken.
-  const attachBudgetMs = 600_000;
-  const opened: Record<string, unknown>[] = [];
-  let openedAt = 0;
-  const handler = async (args: Record<string, unknown>) => {
-    if (args.action === 'open') {
-      openedAt = performance.now();
-      opened.push(args);
-    }
-    return okResult(
-      { appProcessIdentifier: 41, nodes, truncated: false, normalizationDroppedNodes: 0 },
-      {
-        meta: {
-          snapshotVerdict: {
-            state: 'ok',
-            nodeCount: nodes.length,
-            refMapUpdated: true,
-            reasons: [],
+test(
+  'W1 the installed-app start opens the session with its start deadline',
+  { timeout: 60_000 },
+  async (t) => {
+    // Longer than a slow computer needs to start, and half the walk's budget, so the two cannot be mistaken.
+    const attachBudgetMs = 600_000;
+    const opened: Record<string, unknown>[] = [];
+    let openedAt = 0;
+    const handler = async (args: Record<string, unknown>) => {
+      if (args.action === 'open') {
+        openedAt = performance.now();
+        opened.push(args);
+      }
+      return okResult(
+        { appProcessIdentifier: 41, nodes, truncated: false, normalizationDroppedNodes: 0 },
+        {
+          meta: {
+            snapshotVerdict: {
+              state: 'ok',
+              nodeCount: nodes.length,
+              refMapUpdated: true,
+              reasons: [],
+            },
           },
         },
+      );
+    };
+    const plan = '1. Tap "Start"';
+    const request: WireRequest = {
+      runId: 'synthetic-open-deadline',
+      t0: Date.now(),
+      walkBudgetMs: 2 * attachBudgetMs,
+      attachBudgetMs,
+      plan,
+      prepared: preparePlan(plan, parsePlan(plan).blocks!),
+      platform: 'ios',
+      appId: 'com.example.synthetic',
+      appRoot: root,
+      runDir: root,
+      lease: 'synthetic-open-deadline:0123456789abcdef0123456789abcdef',
+      target: {
+        deviceId: '00000000-0000-0000-0000-000000000000',
+        deviceName: 'Synthetic iPhone',
+        metroPort: 65535,
+        metroUrlForDevice: 'http://127.0.0.1:65535',
+        worktree: root,
       },
+      appSource: 'installed',
+    };
+    let close: (() => Promise<void>) | undefined;
+    t.after(() => close?.());
+    const before = performance.now();
+    await openSession(
+      request,
+      () => undefined,
+      () => undefined,
+      (onClose) => {
+        close = onClose;
+      },
+      new ObservedPrivacy(),
+      undefined,
+      () => undefined,
+      undefined,
+      undefined,
+      () => handler as never,
+      async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
+      async () => 41,
     );
-  };
-  const plan = '1. Tap "Start"';
-  const request: WireRequest = {
-    runId: 'synthetic-open-deadline',
-    t0: Date.now(),
-    walkBudgetMs: 2 * attachBudgetMs,
-    attachBudgetMs,
-    plan,
-    prepared: preparePlan(plan, parsePlan(plan).blocks!),
-    platform: 'ios',
-    appId: 'com.example.synthetic',
-    appRoot: root,
-    runDir: root,
-    lease: 'synthetic-open-deadline:0123456789abcdef0123456789abcdef',
-    target: {
-      deviceId: '00000000-0000-0000-0000-000000000000',
-      deviceName: 'Synthetic iPhone',
-      metroPort: 65535,
-      metroUrlForDevice: 'http://127.0.0.1:65535',
-      worktree: root,
-    },
-    appSource: 'installed',
-  };
-  let close: (() => Promise<void>) | undefined;
-  t.after(() => close?.());
-  const before = performance.now();
-  await openSession(
-    request,
-    () => undefined,
-    () => undefined,
-    (onClose) => {
-      close = onClose;
-    },
-    new ObservedPrivacy(),
-    undefined,
-    () => undefined,
-    undefined,
-    undefined,
-    () => handler as never,
-    async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
-    async () => 41,
-  );
-  assert.equal(opened.length, 1);
-  const deadline = opened[0]!.openDeadline;
-  assert.equal(typeof deadline, 'number', String(deadline));
-  assert.ok((deadline as number) >= before + attachBudgetMs, 'the whole attach budget');
-  assert.ok((deadline as number) <= openedAt + attachBudgetMs, 'and no more than it');
-});
+    assert.equal(opened.length, 1);
+    const deadline = opened[0]!.openDeadline;
+    assert.equal(typeof deadline, 'number', String(deadline));
+    assert.ok((deadline as number) >= before + attachBudgetMs, 'the whole attach budget');
+    assert.ok((deadline as number) <= openedAt + attachBudgetMs, 'and no more than it');
+  },
+);
 
 // QaReN's own Android runner build runs before the attach clock, after the cheap refusals.
+// The starts below that must finish within a budget run on the test's clock, so a busy computer cannot use it up.
 type Prepare = NonNullable<Parameters<typeof openSession>[14]>;
 type PrepareArgs = Parameters<Prepare>[0];
 type StartTextReader = NonNullable<Parameters<typeof openSession>[15]>;
@@ -222,8 +228,8 @@ async function startWith(
 }
 
 test('B1a an Android installed open builds the runner first, then opens on a fresh deadline', async (t) => {
+  const move = ownClock(t);
   const events: string[] = [];
-  let preparedAt = 0;
   const { session, opened } = await startWith(
     t,
     sessionRequest({
@@ -234,20 +240,19 @@ test('B1a an Android installed open builds the runner first, then opens on a fre
     }),
     async () => {
       events.push('prepare');
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      preparedAt = performance.now();
+      await move(3000);
       return { status: 'built', ms: 3000 };
     },
     events,
   );
   await session;
   assert.deepEqual(events, ['prepare', 'open']);
-  assert.ok(opened[0]! > preparedAt, 'the open deadline starts after the runner build');
-  assert.ok(opened[0]! >= preparedAt + 2000 - 50, 'the open keeps its whole 2 s attach budget');
-  assert.ok(opened[0]! <= preparedAt + 2000 + 50, 'and no more than its 2 s attach budget');
+  // The build ends at 3 s on the test's clock, and the open gets its whole 2 s attach budget from there.
+  assert.deepEqual(opened, [5000]);
 });
 
 test('B1d an iOS open never builds the Android runner', async (t) => {
+  ownClock(t);
   const events: string[] = [];
   const { session } = await startWith(
     t,
@@ -298,6 +303,8 @@ for (const { platform, installed, expected } of [
   { platform: 'android', installed: false, expected: [] },
 ] as const)
   test(`the text reader on ${platform} (${installed ? 'installed' : 'dev'} path) lives with its session`, async (t) => {
+    // The dev sessions never open: they end on a refusal, or on the budget that real time uses up.
+    if (installed) ownClock(t);
     const reader: string[] = [];
     const { session, close } = await startWith(
       t,
@@ -328,11 +335,14 @@ for (const { platform, installed, expected } of [
   });
 
 test('B3d a short walk keeps half its remaining time for attaching the app', async (t) => {
-  const seen: (PrepareArgs & { start: number })[] = [];
+  const move = ownClock(t);
+  // The build's limit is a time on the clock. At 0 it would equal the time left, so the walks start at 1 s.
+  await move(1000);
+  const seen: PrepareArgs[] = [];
   const record =
     (status: 'built' | 'embedded'): Prepare =>
     async (args) => {
-      seen.push({ ...args, start: performance.now() });
+      seen.push(args);
       return { status, ms: 0 };
     };
   const short = await startWith(
@@ -348,17 +358,15 @@ test('B3d a short walk keeps half its remaining time for attaching the app', asy
   );
   await short.session;
   const [first] = seen;
-  // The walk deadline is 1 s before the budget's end, so 9 s are left when the build starts: half
+  // The walk deadline is 1 s before the budget's end, so 9 s are left when the build starts at 1 s: half
   // of them (4.5 s, under the 9.5 s attach budget) for the build and half kept for attaching.
-  const buildMs = first.limitAt - first.start;
-  assert.ok(buildMs >= 4500 - 50 && buildMs <= 4500 + 50, String(buildMs));
-  assert.equal(first.bound.kind, 'walk-reserve');
-  assert.ok(
-    first.bound.kind === 'walk-reserve' && Math.abs(first.bound.reserveMs - 4500) <= 50,
-    JSON.stringify(first.bound),
-  );
-  // Run-relative start (under 1 s) + the 600 s ceiling + the 9.5 s attach budget, rounded up, + 1 s.
-  assert.ok(first.bound.kind === 'walk-reserve' && first.bound.suggestedWalkSeconds === 611);
+  assert.equal(first.limitAt, 5500);
+  // The suggestion: the 600 s ceiling + the 9.5 s attach budget, rounded up, + 1 s.
+  assert.deepEqual(first.bound, {
+    kind: 'walk-reserve',
+    reserveMs: 4500,
+    suggestedWalkSeconds: 611,
+  });
 
   const spent = await startWith(
     t,
@@ -372,7 +380,7 @@ test('B3d a short walk keeps half its remaining time for attaching the app', asy
     [],
   );
   await spent.session.catch(() => undefined);
-  assert.ok(Math.abs(seen[1].limitAt - seen[1].start) < 5, 'a spent walk leaves the build no time');
+  assert.equal(seen[1].limitAt, 1000, 'a spent walk leaves the build no time');
   assert.ok(seen[1].bound.kind === 'walk-reserve' && seen[1].bound.reserveMs === 0);
 
   const events: string[] = [];

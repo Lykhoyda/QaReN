@@ -4,6 +4,7 @@
 // what a walk does after admission.
 import '../../helpers/no-adb.ts';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { text } from 'node:stream/consumers';
 import { join } from 'node:path';
 import { createContext, runInContext, type Context } from 'node:vm';
@@ -35,8 +36,14 @@ import { mainRequest, openSession, stop } from '../../../dist/qa/walk.js';
 import type { ActResult } from '../../../dist/qa/walker.js';
 import type { NativeRequest } from '../../../dist/qa/keyboard-hide.js';
 import { readPrivateRequest, type WireRequest } from '../../../dist/qa/wire.js';
-import { getAndroidRunnerState } from '../../../dist/runners/qaren-android-runner-client.js';
-import { getFastRunnerState } from '../../../dist/runners/qaren-ios-runner-client.js';
+import {
+  _setFetchForTest as setAndroidFetch,
+  getAndroidRunnerState,
+} from '../../../dist/runners/qaren-android-runner-client.js';
+import {
+  _setFetchForTest as setIosFetch,
+  getFastRunnerState,
+} from '../../../dist/runners/qaren-ios-runner-client.js';
 import { failResult, okResult } from '../../../dist/utils.js';
 import { choice, scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -127,7 +134,20 @@ export interface Forge {
 }
 
 const script: Script = JSON.parse(process.env.QAREN_MOCK_FIXTURE!);
-if (script.starts) process.env.PATH = join(process.env.QAREN_NATIVE_RUNNER_ROOT!, 'bin');
+if (script.starts) {
+  process.env.PATH = join(process.env.QAREN_NATIVE_RUNNER_ROOT!, 'bin');
+  // QaReN gives a health check 1 s. Over HTTP a busy computer used that up, and another program could take the port
+  // before the runner's stand-in listened, so the answer is the one the stand-in wrote down when it started.
+  const runnerHealth = async (url: unknown): Promise<Response> => {
+    const { dir } = JSON.parse(process.env.QAREN_MOCK_RUNNER!);
+    const { pid, port, reply } = JSON.parse(readFileSync(join(dir, 'health'), 'utf8'));
+    process.kill(pid, 0);
+    if (new URL(String(url)).port !== String(port)) throw new Error('nothing listens there');
+    return Response.json(reply);
+  };
+  setAndroidFetch(runnerHealth as typeof fetch);
+  setIosFetch(runnerHealth as typeof fetch);
+}
 const event = (name: string): void => void process.stderr.write(`EVENT ${name}\n`);
 const app = {
   pid: 41,

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
+import { ownClock } from '../../helpers/own-clock.ts';
 import { createStop, watchOwnerPipe, watchParent } from '../../../dist/qa/stop.js';
 
 test('the first typed terminal reason cancels pending and subsequent work', async () => {
@@ -40,7 +41,10 @@ test('a stop begins once and then refuses new device work', async () => {
   assert.equal(ran, 1, 'nothing new starts once stopping');
 });
 
-test('teardown waits for the operation already in flight, but not forever', async () => {
+// Intent: teardown lets the operation in flight end, and a hung one holds it up no longer than its limit. Only the test
+// moves the clock, so a pause of the computer is not taken for a hung teardown.
+test('teardown waits for the operation already in flight, but not forever', async (t) => {
+  const move = ownClock(t);
   const stop = createStop();
   let finish!: () => void;
   const pending = stop.track(() => new Promise<void>((resolve) => (finish = resolve)));
@@ -50,7 +54,7 @@ test('teardown waits for the operation already in flight, but not forever', asyn
   const waiting = stop.drained(1000).then(() => {
     drained = true;
   });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await move(999);
   assert.equal(drained, false, 'the in-flight capture is still running');
   finish();
   await rejected;
@@ -58,22 +62,30 @@ test('teardown waits for the operation already in flight, but not forever', asyn
   assert.equal(drained, true);
 
   const overlapping = createStop();
-  let slowDone = false;
-  const slow = overlapping.track(
-    () => new Promise<void>((resolve) => setTimeout(() => ((slowDone = true), resolve()), 30)),
-  );
+  const slow = overlapping.track(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
   const slowRejected = assert.rejects(slow, /RUN_CANCELLED/);
   await overlapping.track(async () => undefined);
   overlapping.begin();
-  await overlapping.drained(1000);
+  let allDrained = false;
+  void overlapping.drained(1000).then(() => {
+    allDrained = true;
+  });
+  await move(29);
+  assert.equal(allDrained, false, 'every outstanding operation is drained, not just the latest');
+  await move(1);
   await slowRejected;
-  assert.equal(slowDone, true, 'every outstanding operation is drained, not just the latest');
+  assert.equal(allDrained, true);
 
   const stuck = createStop();
   void stuck.track(() => new Promise(() => undefined));
-  const started = Date.now();
-  await stuck.drained(20);
-  assert.ok(Date.now() - started < 500, 'a hung operation cannot block teardown');
+  let gaveUp = false;
+  void stuck.drained(20).then(() => {
+    gaveUp = true;
+  });
+  await move(19);
+  assert.equal(gaveUp, false, 'teardown gives the operation its whole limit');
+  await move(1);
+  assert.equal(gaveUp, true, 'a hung operation cannot block teardown');
 });
 
 test('the core notices once when the CLI that spawned it is gone', async () => {
