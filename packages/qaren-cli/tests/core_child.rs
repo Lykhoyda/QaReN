@@ -3712,7 +3712,9 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String 
         const { main } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
         await main(async () => {
             for (const piece of JSON.parse(process.argv[2])) {
-                const chunk = typeof piece === 'string' ? piece : Buffer.from(piece);
+                const chunk = typeof piece === 'string'
+                    ? piece.replace(/\\u(\w{4})/g, (_, half) => String.fromCharCode(`0x${half}`))
+                    : Buffer.from(piece);
                 const more = await new Promise((done) => {
                     const answer = process.stderr.write(chunk, () => done(answer));
                 });
@@ -3799,6 +3801,11 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[b"Hello Rob", b"in Hood left\n"], "•••\n"),
         (&[b"Hello Zo\xc3", b"\xab Hood left\n"], "•••\n"),
         (&[b"by Zo\xc3", b"\xab\n", b"today\n"], "•••\ntoday\n"),
+        // A string after bytes that end inside a letter: that letter gets no end from later bytes.
+        (
+            &[b"x\xc3", b"\nZo", b"\xc3", b"\xab Hood left\n"],
+            "x\u{fffd}\n•••\n",
+        ),
         (&[b"by Rob", b"in\nHood left\n"], "•••\n•••\n"),
         (&[b"no name", b" here\n"], "no name here\n"),
         (&[b"Hello Robin\n", b"Hood left\n"], "•••\n•••\n"),
@@ -3949,6 +3956,23 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         ),
         (&[b"caf\xc3", b"\xa9 left\n"], "caf\u{fffd}\u{fffd} left\n"),
     ];
+    // The same in strings, cut between the two halves of a letter. A half has no bytes, so it is spelled as in a script.
+    let halves: &[Cut] = &[
+        (&[br"R\ud835", b"\\udc28bin Hood left\n"], "•••\n"),
+        (
+            &[br"by R\ud835", b"\\udc28bin\n", b"Hood left\n"],
+            "•••\n•••\n",
+        ),
+        (
+            &[br"by \ud835", b"\\udc28Al\n", b"Moore left\n"],
+            "by \u{fffd}\u{fffd}•••\n••• left\n",
+        ),
+        (
+            &[br"by \ud835", b"\\udc28 left\n"],
+            "by \u{fffd}\u{fffd} left\n",
+        ),
+    ];
+    let halved: &[&str] = &["Robin", "Robin Hood", "Al Moore"];
     let parted_input: &[Cut] = &[(
         &[b"by caf\xc3", b"\xa9Al\n", b"Moore left\n"],
         "by caf\u{fffd}\u{fffd}•••\n•••\n",
@@ -4018,6 +4042,8 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[], &["Al Moore", "Al Bo"], parted),
         (&["zebra-quartz-7741"], &["Al Moore", "Al Bo"], parted),
         (&["Moore"], &["Al Moore"], parted_input),
+        (&[], halved, halves),
+        (&["zebra-quartz-7741"], halved, halves),
         (&[], announcing, announced),
         (&["zebra-quartz-7741"], announcing, announced),
     ];

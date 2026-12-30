@@ -818,7 +818,7 @@ test('a stored identity over two lines takes no third line of its write from the
   const privacy = new ObservedPrivacy(['Marian']);
   privacy.listTexts(['Robin Hood']);
   privacy.withholdScreens({ cause: 'run-policy', pictures: false });
-  privacy.maskStoredIdentities(['123', '7\n']);
+  privacy.maskStoredIdentities(['123', '7\n', 'code 9\n']);
   const log = privacy.logMask();
   assert.equal(log('begin '), '');
   assert.equal(log('1\n23 left\nprogress\n'), '•••\n•••\nprogress\n');
@@ -832,9 +832,22 @@ test('a stored identity over two lines takes no third line of its write from the
   assert.equal(log('Marian or 1\nMarian23\nprogress\n'), '•••\n•••\nprogress\n');
   assert.equal(log('begin '), '');
   assert.equal(log('Robin\nHood or 1\nMarian23\nprogress\n'), '•••\n•••\n•••\nprogress\n');
+  // A write whose last line end the mask takes is saved at once.
+  assert.equal(log('by code 9\n'), 'by •••');
+  assert.equal(log('left\n'), 'left\n');
+  assert.equal(log('begin '), '');
+  assert.equal(log('by code 9\n'), '•••\n');
+  assert.equal(log('left\n'), 'left\n');
   // An identity too short to be masked everywhere is masked in quotes, with the line's end in it.
-  assert.equal(log('step "7\n" by Mari'), '');
-  assert.equal(log('an left\n'), '•••\n•••\n');
+  for (const quoted of ['"7\n"', '“7\n”']) {
+    assert.equal(
+      log(`step ${quoted} left\nprogress\nby Mari`),
+      `step ${quoted[0]}•••${quoted.at(-1)} left\nprogress\n`,
+    );
+    assert.equal(log('an left\n'), '•••\n');
+    assert.equal(log('begin '), '');
+    assert.equal(log(`Robin\nHood ${quoted} left\nprogress\n`), '•••\n•••\n•••\nprogress\n');
+  }
 });
 
 test('blank lines add nothing to the first words that wait for the rest of a listed text', () => {
@@ -876,7 +889,7 @@ test('every finished line of the log is masked write by write or hidden whole', 
     return (state >>> 16) % most;
   };
   const pick = <T>(list: readonly T[]): T => list[below(list.length)];
-  const names = ['Robin', 'Hood', 'Li', 'Ann', 'Zoë', 'Bo', 'al', 'Moore', 'AB'];
+  const names = ['Robin', 'R𝐨bin', 'Hood', 'Li', 'Ann', 'Zoë', 'Bo', 'al', 'Moore', 'AB'];
   const words = [
     'by',
     'left',
@@ -888,6 +901,9 @@ test('every finished line of the log is masked write by write or hidden whole', 
     'a private key',
     '1',
     '23',
+    '"7\n"',
+    '“7\n”',
+    'code 9\n',
   ];
   const some = (most: number): string[] => [
     ...new Set(
@@ -909,21 +925,25 @@ test('every finished line of the log is masked write by write or hidden whole', 
     privacy.classifyInputs(inputs, []);
     if (run % 3 === 0) {
       privacy.withholdScreens({ cause: 'run-policy', pictures: false });
-      privacy.maskStoredIdentities([...some(2), '123']);
+      // A mask over the last line end of a write joins the next write to its line, which the rule does not read.
+      privacy.maskStoredIdentities([...some(2), '123', '7\n', ...(whole ? ['code 9\n'] : [])]);
     }
     const text = Array.from(
       { length: 2 + below(10) },
       () => pick(below(3) ? names : words) + pick([' ', ' ', ' ', '', '\n', '\n  ', '\r\n']),
     ).join('');
-    const sent = Buffer.from(text);
-    const inLetters = [...sent.keys()].filter((at) => (sent[at] & 0xc0) === 0x80);
+    // A string is cut between the halves of a letter, bytes anywhere in one.
+    const sent = run % 2 ? Buffer.from(text) : text;
+    const inLetters = [...Array(sent.length).keys()].filter((at) =>
+      typeof sent === 'string' ? /[\udc00-\udfff]/.test(sent[at]) : (sent[at] & 0xc0) === 0x80,
+    );
     const cuts = Array.from({ length: below(4) }, () =>
       inLetters.length && below(2) ? pick(inLetters) : below(sent.length),
     ).sort((a, b) => a - b);
     const writes = whole
-      ? linesOf(text).map((line) => Buffer.from(line))
-      : [0, ...cuts].map((from, i) => sent.subarray(from, cuts[i] ?? sent.length));
-    const alone = writes.map((write) => write.toString());
+      ? linesOf(text)
+      : [0, ...cuts].map((from, i) => sent.slice(from, cuts[i] ?? sent.length));
+    const alone = writes.map((write) => Buffer.from(write).toString());
     const letters = new StringDecoder('utf8');
     const log = privacy.logMask();
     const shown = writes

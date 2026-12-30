@@ -1579,24 +1579,25 @@ export class ObservedPrivacy {
   }
 
   redact(text: string, listed = true, policy: Output = 'durable', ends?: Set<number>): string {
-    const masked = matchPrivate(text, { ...this.privateSet('durable', listed), ends }, policy).text;
-    if (!this.withheldFor || !this.storedIdentities.size) return masked;
-    const stored = [...this.storedIdentities].map((text) => ({
-      text,
-      provenance: 'observed' as const,
-    }));
-    const later = new Set<number>();
-    const twice = matchPrivate(masked, { fragments: [], values: stored, ends: later }, 'durable');
-    // These masks stand in the masked text. Its line ends are those that the first masks left, in the same order.
-    if (ends && later.size) {
-      const left = lineEnds(text).filter((at) => !ends.has(at));
-      for (const [i, at] of lineEnds(masked).entries()) if (later.has(at)) ends.add(left[i]);
-    }
+    let now = matchPrivate(text, { ...this.privateSet('durable', listed), ends }, policy).text;
+    if (!this.withheldFor || !this.storedIdentities.size) return now;
+    const ids = [...this.storedIdentities];
+    const stored = ids.map((text) => ({ text, provenance: 'observed' as const }));
     // Too short to mask wherever it occurs, a stored identity is masked where a reason names it: in quotes.
-    return [...this.storedIdentities].reduce(
-      (text, id) => text.split(`"${id}"`).join(`"${MASK}"`).split(`“${id}”`).join(`“${MASK}”`),
-      twice.text,
-    );
+    for (const quoted of ['', ...ids.flatMap((id) => [`"${id}"`, `“${id}”`])]) {
+      const [was, later] = [now, new Set<number>()];
+      now = quoted
+        ? was.replaceAll(quoted, (_, start: number) => {
+            for (const at of lineEnds(quoted)) later.add(start + at);
+            return quoted[0] + MASK + quoted.at(-1);
+          })
+        : matchPrivate(was, { fragments: [], values: stored, ends: later }, 'durable').text;
+      if (!ends || !later.size) continue;
+      // These masks stand in the text as masked before. Its line ends are those that the masks before left, in the same order.
+      const left = lineEnds(text).filter((at) => !ends.has(at));
+      for (const [i, at] of lineEnds(was).entries()) if (later.has(at)) ends.add(left[i]);
+    }
+    return now;
   }
 
   // Masks the log, which comes in pieces, and gives back its finished lines: each as masks over its pieces leave it, or
@@ -1615,14 +1616,11 @@ export class ObservedPrivacy {
       const ends = new Set<number>();
       const texts = linesOf(this.redact(piece, true, 'durable', ends));
       const [lines, whole] = [linesOf(piece), linesOf(joined)];
-      // A mask in quotes can cover a line's end unseen. The lines are then read as one.
-      const together = texts.length < lines.length - ends.size;
       for (const [i, line] of lines.entries()) {
         [raw, full, at] = [raw + line, full + (whole[i] ?? ''), at + line.length];
-        const final = i === lines.length - 1;
-        // A line whose end a mask covers has become one with the next.
-        if (!final && (together || ends.has(at - 1))) continue;
-        const text = final ? texts.slice(next).join('') : texts[next++];
+        // A line whose end a mask covers has become one with the next of its write.
+        if (i < lines.length - 1 && ends.has(at - 1)) continue;
+        const text = texts[next++];
         [own, parts] = [own + text, parts + Number(text !== '')];
         // The log step withholds the whole log at these words. A mask could hide them from it.
         if (/private key/i.test(parts > 1 ? raw : own)) shown += '[private key]';
