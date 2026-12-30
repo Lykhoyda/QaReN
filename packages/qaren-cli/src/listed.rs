@@ -246,10 +246,6 @@ pub fn open_start(text: &str, listed: &[String]) -> Option<usize> {
     listed.iter().filter_map(opens).min()
 }
 
-pub fn mask(text: &str, listed: &[String]) -> String {
-    mask_spans(text, listed_spans(text, listed))
-}
-
 // Spans that overlap share one mask, so no part of either stays readable.
 pub fn mask_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
     spans.sort_unstable();
@@ -270,7 +266,7 @@ pub fn mask_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::mask;
+    use super::{listed_spans, mask_spans};
 
     #[derive(serde::Deserialize)]
     struct Case {
@@ -289,7 +285,7 @@ mod tests {
         assert!(!cases.is_empty());
         for case in cases {
             assert_eq!(
-                mask(&case.text, &case.listed),
+                mask_spans(&case.text, listed_spans(&case.text, &case.listed)),
                 case.masked.replace("•••", "[REDACTED_INPUT]"),
                 "{} / {:?}",
                 case.text,

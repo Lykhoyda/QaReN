@@ -1,3 +1,4 @@
+import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { ancestorsOf, elementFrame } from './screen.js';
 import {
@@ -445,15 +446,49 @@ export interface PrivateSet {
   fragments?: readonly string[];
 }
 
-export type Policy = 'model' | 'durable' | 'identifier' | 'persisted';
+// 'readable' decides whether a text on screen may be read from its pixels; it prints nothing.
+export type Policy = 'model' | 'durable' | 'identifier' | 'persisted' | 'readable';
 
 const WORD = '\\p{L}\\p{M}\\p{N}_';
 export const SHORT = 3;
 const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const chars = (text: string): number => [...text].length;
 const whole = (pattern: string): string => `(?<![${WORD}])${pattern}(?![${WORD}])`;
-const foldCase = (text: string): string =>
-  [...text].map((char) => char.toUpperCase().toLowerCase()).join('');
+
+const TOKEN_NAME = 'QAREN_VALUE';
+// The receipt, the pull request comment and the draw proof read these codes back from masked text, so a
+// value that only shares letters with one must not hide it. A value that contains the whole code does: an app
+// that shows the code then shows a part of that value. A closed list: a code-shaped pattern would also let an
+// app's own ANNA_SCHMIDT through.
+const READ_BACK_CODES = [
+  'ANDROID_APP_NOT_READY',
+  'ANDROID_DEVICE_LOW_MEMORY',
+  'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+  'APP_LAUNCH_FAILED',
+  'CHECK_UNSURE',
+  'DRAW_AREA_TOO_SMALL',
+  'DRAW_NOT_PROVEN',
+  'DRAW_NOT_REGISTERED',
+  'DRAW_PROOF_UNAVAILABLE',
+  'DRAW_SURFACE_CHANGED',
+  'FIELD_ABSENT',
+  'FIELD_PRESENCE_UNSURE',
+  'RN_ANDROID_RUNNER_DOWN',
+  'RN_FAST_RUNNER_DOWN',
+  'RN_FAST_RUNNER_START_TIMEOUT',
+  'RUNNER_COMMANDS_STALE',
+  'TARGET_AMBIGUOUS',
+  'TARGET_NOT_FOUND',
+  'TEXT_CUT',
+  'UNEXPECTED_ERROR',
+  'UNVERIFIED_DRAW',
+  'UNVERIFIED_FILL',
+  'UNVERIFIED_PRESS',
+] as const;
+const OWN_WORDS = new RegExp(
+  whole(`(?:${TOKEN_NAME}(?:_+\\d+)?|${READ_BACK_CODES.join('|')})`),
+  'gu',
+);
 
 function forms(value: string): string[] {
   return [
@@ -509,7 +544,7 @@ export function matchPrivate(
           ? [
               form,
               JSON.stringify(form).slice(1, -1),
-              // Derived forms widen output masking only; persisted decisions match the value itself.
+              // Persisted decisions match the value itself, without its derived forms.
               ...(policy === 'persisted' ? [] : emailForms(form)),
             ]
           : [form],
@@ -520,7 +555,7 @@ export function matchPrivate(
           value.provenance === 'code' || (value.provenance === 'secret' && length === 1)
             ? whole(escape(form))
             : anyCase
-              ? escape(foldCase(form))
+              ? escape(foldCase(form).text)
               : escape(form),
         length: form.length,
         anyCase,
@@ -534,113 +569,109 @@ export function matchPrivate(
       }));
     })
     .sort((a, b) => b.length - a.length);
-  const fragments = (set.fragments ?? []).flatMap(forms);
+  // Saved data and the choice to read a text's pixels compare parts as typed; output hides them in any letter case.
+  const partsAnyCase = policy !== 'persisted' && policy !== 'readable';
+  const fragments = (set.fragments ?? [])
+    .flatMap(forms)
+    .map((part) => (partsAnyCase ? foldCase(part).text : part));
   const listed = listedSpans(
     text,
     set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
   );
   if (!rules.length && !fragments.length && !listed.length) return { text, hit: false };
-  let hit = false;
-  const parts: { text: string; masked: boolean }[] = [];
-  let offset = 0;
-  if (rules.length || listed.length) {
-    const starts: number[] = [];
-    const ends: number[] = [];
-    let folded = '';
-    let at = 0;
-    if (rules.some((rule) => rule.anyCase)) {
-      for (const char of text) {
-        const form = foldCase(char);
-        for (let i = 0; i < form.length; i++) {
-          starts.push(at);
-          ends.push(at + char.length);
-        }
-        folded += form;
-        at += char.length;
-      }
-    }
-    const matches = rules
-      .flatMap((rule) =>
-        [...(rule.anyCase ? folded : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
-          (match) => {
-            const start = rule.anyCase ? starts[match.index] : match.index;
-            const end = rule.anyCase
-              ? ends[match.index + match[0].length - 1]
-              : match.index + match[0].length;
-            return { start, end, rule, exact: forms(rule.value).includes(text.slice(start, end)) };
-          },
-        ),
-      )
-      .map((match) => ({ ...match, listed: false }))
-      .concat(
-        listed.map(({ start, end, value }) => ({
-          start,
-          end,
-          rule: { pattern: value, length: value.length, anyCase: true, value, input: false },
-          exact: false,
-          listed: true,
-        })),
-      )
-      .sort(
-        (a, b) =>
-          a.start - b.start ||
-          b.end - a.end ||
-          Number(b.exact) - Number(a.exact) ||
-          b.rule.length - a.rule.length,
+  const sharesPart = (word: string): boolean => {
+    const shown = partsAnyCase
+      ? foldCase(
+          word.replace(OWN_WORDS, (own) =>
+            fragments.some((value) => value.includes(foldCase(own).text)) ? own : '\0',
+          ),
+        ).text
+      : word;
+    return fragments.some((value) => {
+      const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
+      if (/^\d+$/u.test(value) || /^\d{3,}$/u.test(digits))
+        return (word.match(/\d+/gu) ?? []).some((candidate) => digits.includes(candidate));
+      const letters = [...value];
+      return letters.some(
+        (_, index) =>
+          index + SHORT <= letters.length &&
+          shown.includes(letters.slice(index, index + SHORT).join('')),
       );
-    // Private texts that overlap leave no part of any of them readable once one of them is listed.
-    const stretches: { end: number; listed: boolean }[] = [];
-    for (const match of matches) {
-      const last = stretches.at(-1);
-      stretches.push(
-        last && match.start < last.end
-          ? Object.assign(last, {
-              end: Math.max(last.end, match.end),
-              listed: last.listed || match.listed,
-            })
-          : { end: match.end, listed: match.listed },
-      );
-    }
-    for (const [index, { start, end, rule, exact }] of matches.entries()) {
-      if (start < offset) continue;
-      parts.push({ text: text.slice(offset, start), masked: false });
-      parts.push({
-        text: policy === 'model' && (!rule.input || exact) ? (token?.(rule.value) ?? MASK) : MASK,
-        masked: true,
-      });
-      const stretch = stretches[index];
-      offset = stretch.listed ? stretch.end : end;
-      hit = true;
-    }
-  }
-  parts.push({ text: text.slice(offset), masked: false });
-  const projected = parts
-    .map((part) =>
-      part.masked
-        ? part.text
-        : part.text.replace(/\S+/gu, (match) => {
-            if (
-              !fragments.some((value) => {
-                const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
-                if (/^\d+$/u.test(value) || /^\d{3,}$/u.test(digits))
-                  return (match.match(/\d+/gu) ?? []).some((candidate) =>
-                    digits.includes(candidate),
-                  );
-                const letters = [...value];
-                return letters.some(
-                  (_, index) =>
-                    index + SHORT <= letters.length &&
-                    match.includes(letters.slice(index, index + SHORT).join('')),
-                );
-              })
-            )
-              return match;
-            hit = true;
-            return MASK;
-          }),
+    });
+  };
+  const folded = foldCase(rules.some((rule) => rule.anyCase) ? text : '');
+  const matches = rules
+    .flatMap((rule) =>
+      [...(rule.anyCase ? folded.text : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
+        (match) => {
+          const start = rule.anyCase ? folded.starts[match.index] : match.index;
+          const end = rule.anyCase
+            ? folded.ends[match.index + match[0].length - 1]
+            : match.index + match[0].length;
+          return { start, end, rule, exact: forms(rule.value).includes(text.slice(start, end)) };
+        },
+      ),
     )
-    .join('');
-  return { text: projected, hit };
+    .map((match) => ({ ...match, listed: false }));
+  type Match = (typeof matches)[number];
+  const inOrder = (a: Match, b: Match): number =>
+    a.start - b.start ||
+    b.end - a.end ||
+    Number(b.exact) - Number(a.exact) ||
+    b.rule.length - a.rule.length;
+  matches.sort(inOrder);
+  // The words that hold a part of a typed value are found before a listed text is masked: its mask would cut such a
+  // word, and the rest of it can be too short to be known as a part.
+  const words: Match[] = [];
+  let from = 0;
+  for (const { start, end } of [...matches, { start: text.length, end: text.length }]) {
+    if (start < from) continue;
+    for (const word of fragments.length ? text.slice(from, start).matchAll(/\S+/gu) : [])
+      if (sharesPart(word[0]))
+        words.push({
+          start: from + word.index,
+          end: from + word.index + word[0].length,
+          rule: { pattern: '', length: 0, anyCase: partsAnyCase, value: '', input: true },
+          exact: false,
+          listed: false,
+        });
+    from = end;
+  }
+  const hidden = [
+    ...matches,
+    ...words,
+    ...listed.map(({ start, end, value }) => ({
+      start,
+      end,
+      rule: { pattern: value, length: value.length, anyCase: true, value, input: false },
+      exact: false,
+      listed: true,
+    })),
+  ].sort(inOrder);
+  // Private texts that overlap leave no part of any of them readable once one of them is listed.
+  const stretches: { end: number; listed: boolean }[] = [];
+  for (const match of hidden) {
+    const last = stretches.at(-1);
+    stretches.push(
+      last && match.start < last.end
+        ? Object.assign(last, {
+            end: Math.max(last.end, match.end),
+            listed: last.listed || match.listed,
+          })
+        : { end: match.end, listed: match.listed },
+    );
+  }
+  let projected = '';
+  let offset = 0;
+  for (const [index, { start, end, rule, exact }] of hidden.entries()) {
+    if (start < offset) continue;
+    const upTo = stretches[index].listed ? stretches[index].end : end;
+    // A token stands for one value, so a mask that covers more than that value carries none.
+    const named = policy === 'model' && (!rule.input || exact) && upTo === end;
+    projected += text.slice(offset, start) + ((named ? token?.(rule.value) : undefined) ?? MASK);
+    offset = upTo;
+  }
+  return { text: projected + text.slice(offset), hit: hidden.length > 0 };
 }
 
 export function planLineBody(text: string): string {
@@ -1221,7 +1252,13 @@ export class ObservedPrivacy {
     ];
     // An echo of a typed or read value withholds pictures; a listed text on screen must not.
     const values = this.privateSet('durable', false);
-    const folded = text.map((line) => line.normalize('NFC').toLowerCase());
+    const lines = text.map((line) => foldCase(line.normalize('NFC')).text);
+    const shownWhole = (value: PrivateValue): boolean => {
+      const whole = value.text.trim();
+      if (chars(whole) < SHORT) return false;
+      const folded = foldCase(whole.normalize('NFC')).text;
+      return lines.some((line) => line.includes(folded));
+    };
     const matches = (value: PrivateValue): boolean =>
       text.some(
         (line) =>
@@ -1236,8 +1273,7 @@ export class ObservedPrivacy {
       ) ||
       (chars(value.text.trim()) < SHORT &&
         forms(value.text).some((form) => text.some((line) => line.includes(form)))) ||
-      (chars(value.text.trim()) >= SHORT &&
-        folded.some((line) => line.includes(value.text.trim().normalize('NFC').toLowerCase())));
+      shownWhole(value);
     const match = values.values.find(matches);
     if (
       text.some((line) => matchPrivate(line, values, 'persisted').hit) ||
@@ -1246,11 +1282,7 @@ export class ObservedPrivacy {
           chars(value.text.trim()) < SHORT &&
           forms(value.text).some((form) => text.some((line) => line.includes(form))),
       ) ||
-      values.values.some(
-        (value) =>
-          chars(value.text.trim()) >= SHORT &&
-          folded.some((line) => line.includes(value.text.trim().normalize('NFC').toLowerCase())),
-      )
+      values.values.some(shownWhole)
     )
       this.mark({ reason: 'echo', ...(match ? { source: match.provenance } : {}) });
     const secret = values.values.find(
@@ -1492,10 +1524,10 @@ export class ObservedPrivacy {
     return this.withheldFor ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
-  redactElementLabel(element: Element, listed = true): string {
+  redactElementLabel(element: Element, listed = true, policy?: 'durable' | 'readable'): string {
     return this.codeElements.has(element) || isPossibleInput(element)
       ? MASK
-      : this.redact(element.label ?? '', listed);
+      : this.redact(element.label ?? '', listed, policy);
   }
 
   redactListed(text: string): string {
@@ -1506,8 +1538,8 @@ export class ObservedPrivacy {
     return matchPrivate(text, { values }, 'durable').text;
   }
 
-  redact(text: string, listed = true): string {
-    const masked = matchPrivate(text, this.privateSet('durable', listed), 'durable').text;
+  redact(text: string, listed = true, policy: 'durable' | 'readable' = 'durable'): string {
+    const masked = matchPrivate(text, this.privateSet('durable', listed), policy).text;
     if (!this.withheldFor || !this.storedIdentities.size) return masked;
     const stored = [...this.storedIdentities].map((text) => ({
       text,
@@ -1601,7 +1633,7 @@ export function modelMask(
   const unique = [
     ...new Set([...values, ...set.values.map((value) => value.text)].filter(Boolean)),
   ];
-  let prefix = 'QAREN_VALUE';
+  let prefix = TOKEN_NAME;
   while (source.some((text) => text.includes(`[${prefix}_`))) prefix += '_';
   const owner = (value: string): string => value.trim().normalize('NFC');
   const owners = [...new Set(unique.map(owner))];

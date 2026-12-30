@@ -6978,11 +6978,17 @@ whitespace-delimited token containing it. Numeric runs must occur contiguously
 in the code after removing whitespace, punctuation and symbols, including single
 digits: filling `48-15` protects a standalone `4`. Secure-text fragments match
 any three or more contiguous characters of the value, punctuation included and
-within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Fragment masks do not establish complete-value
-identity in model comparisons.
+within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Reports, the screen
+check's own log lines and model requests hide text fragments in any letter case: `CANARY` for a
+typed `hunter-canary`, and `SCHMIDT` for the runtime input `anna.schmidt@example.com`. Saved
+blocks, the decision to withhold a picture or video and the decision to read a
+[drawn text](#drawn-text-on-ios) compare fragments as typed. The failure codes QaReN reads back,
+such as `UNVERIFIED_FILL`, and its identity tokens stay readable when only a fragment matches
+them, unless the value contains the whole code or token. Fragment masks do not establish
+complete-value identity in model comparisons.
 Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
-or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` this
-way from the start of the run, and a phrase check, wait or scroll that names such a word
+or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` and
+`Company` this way from the start of the run, and a phrase check, wait or scroll that names such a word
 ends unsure. A quoted check still compares the real text. To hide fewer words, see
 [Runtime inputs](#runtime-inputs) for choosing a test address.
 
@@ -7836,7 +7842,7 @@ subject cannot be read safely promotes only an input that is not TEST-PII. Liter
 is PUBLIC.
 
 Choose a short test address whose letters are rare in the app's own words: every word that
-shares three characters in a row with it prints as `•••`. With `qa+r1@example.org`,
+shares three characters in a row with it, in any letter case, prints as `•••`. With `qa+r1@example.org`,
 `Welcome` stays readable; with an address ending in `.com` it does not. Some backends refuse
 such domains; there, shorten the name before the `@`.
 
@@ -7862,8 +7868,9 @@ an e-mail's local part, plus-less local part, domain and
 percent- or HTML-encoded forms; screenshots and video follow the [effective media policy](#video-publication). Derived e-mail forms
 shorter than 3 characters (for example a 2-letter local part) are not redacted on their own,
 while the full address and every longer derived form always are. Core evidence and CLI
-logs also redact Unicode case variants, including length-changing mappings such as
-`ß` to `SS`. Broader masking does not establish model equality: a derived e-mail form
+logs also redact Unicode case variants, including length-changing mappings: `WEISS` and
+`WEIẞ` for `Weiß`, and `ELİF` for `Elif`, also when the dot is a separate mark. Broader
+masking does not establish model equality: a derived e-mail form
 or case variant gets a plain mask, not the full value's identity token. Only the exact
 value and its trimmed NFC/NFD forms retain that identity; if an exact declared value
 and another input's derived form match the same span, the exact value wins. Declared-value
@@ -8656,8 +8663,8 @@ preclassified from the plan or protected by private observations or keyboard
 fallback anywhere in the same run are checked under those rules.
 A matching block title, header field, raw comment, fill
 literal, literal assertion or stored selector withholds the block rather than
-rewriting its bytes, including matches to filled-secret fragments under the
-[shared masking rules](#input-value-masking). Runtime input values match whole for
+rewriting its bytes, including matches to filled-secret fragments, compared as typed, under
+the [shared masking rules](#input-value-masking). Runtime input values match whole for
 these persistence decisions; partial echoes alone do not withhold a block, while
 output masking still covers fragments. Structural plan numbering is
 excluded from matching. The final serialized YAML check matches complete
@@ -11068,7 +11075,8 @@ What a listed text does in a run:
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
-  the questions sent to Jev.
+  the questions sent to Jev. When a word or value around it is also private because of a
+  runtime input or a typed password, that word or value is masked whole.
 - In QaReN's logs, the first words of a listed text at the end of a line are masked too,
   because the rest can follow on the next line. With `Robin Hood` listed, a line that ends in
   "Robin" loses that word.

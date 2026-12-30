@@ -384,6 +384,32 @@ test('such a run names the button when the plan quotes it', async () => {
   assert.deepEqual(row.selector, { text: DENY });
 });
 
+// QARE-1712: reports and logs hide a part of a typed password in any letter case, here "All" for a typed "all".
+test('a run masks a quoted button whose label shows a typed password part in other letter case', async () => {
+  const label = 'Allow Once';
+  const tap = async (typed: string) => {
+    const privacy = new ObservedPrivacy([typed]);
+    privacy.concealFallback(typed, true);
+    privacy.didFill(typed);
+    const f = device(
+      (state) => (state.sent.length ? denied() : prompt([label, DENY])),
+      [proven(label)],
+      { privacy },
+    );
+    const plan = `### Permit\n\n1. Tap "${label}"\n✓ "Permission denied"\n`;
+    const ledger = (await runPlan(blocks(plan), f.deps)) as Ledger;
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(f.state.sent, [`button ${label}`]);
+    return { printed: JSON.stringify([ledger.steps, f.state.notes]), row: ledger.steps[0]! };
+  };
+  const hidden = await tap('allan-9x');
+  assert.doesNotMatch(hidden.printed, /Allow/);
+  assert.equal(hidden.row.dialog?.label, '•••');
+  const shown = await tap('kim-9x');
+  assert.deepEqual(shown.row.selector, { text: label });
+  assert.equal(shown.row.dialog?.label, label);
+});
+
 test('such a run keeps the label out of the failure of an unproven tap', async () => {
   const privacy = keepsNoWords();
   const f = device(

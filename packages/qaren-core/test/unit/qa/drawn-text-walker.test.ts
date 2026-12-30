@@ -487,6 +487,43 @@ for (const [what, typed, literal, cause] of [
     assert.equal(device.crops.length, 0);
   });
 
+const withInput = (value: string): App => {
+  const privacy = new ObservedPrivacy();
+  privacy.classifyInputs([value], []);
+  return app([{ capture: 'narrow' }], { extra: { videoPolicy: 'non-strict', privacy } });
+};
+
+// Intent: output hides a part of a runtime input in any letter case; which texts are read stays as it was.
+// Fails on: a cut text that passes because it shares letters in another case with an input, or a report that prints them
+test('a text sharing letters in another case with a runtime input is read, and its failure hides them', async () => {
+  const device = withInput('POLICY-4471');
+  const ledger = await check(POLICY, device);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.subreason, 'text-cut');
+  assert.equal(
+    ledger.steps.at(-1)?.reason,
+    'TEXT_CUT: "Add your ••• number" is on screen but drawn cut off: 14 of its 19 characters are drawn, ending in an ellipsis',
+  );
+  assert.equal(
+    ledger.failure?.suggestion,
+    'If the app cuts this text on purpose, check a part the screen draws in full.',
+  );
+  assert.doesNotMatch(JSON.stringify([ledger, device.rows, device.notes]), /\bpolicy\b/iu);
+});
+
+// Fails on: a read of a text holding a part as typed, or a whole runtime input in any letter case
+for (const [what, value, literal, cause] of [
+  ['a part as typed', 'policy-4471', POLICY, 'private-literal'],
+  ['a part as typed beside it', 'policy-4471', 'Add your', 'private-element'],
+  ['a whole input in another case', 'POLICY NUMBER', POLICY, 'private-literal'],
+  ['a whole input in another case beside it', 'POLICY NUMBER', 'Add your', 'private-element'],
+] as const)
+  test(`a text with ${what} is not read`, async () => {
+    const device = withInput(value);
+    assertPassed(await check(literal, device), { drawnText: 'not-run', drawnCause: cause });
+    assert.equal(device.crops.length, 0);
+  });
+
 // G2.9 · fails on: a cancel swallowed as one more unread check
 test('a cancel during a read ends the run as cancelled', async () => {
   let cancelled = false;

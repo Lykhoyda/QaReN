@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parsePlan, parseStep } from '../../../dist/qa/plan.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
@@ -16,6 +17,7 @@ import { join as joinScreen } from '../../../dist/qa/screen.js';
 import { applyNativePrivateInputs } from '../../../dist/qa/private-input.js';
 import type { FillPrivacyDiagnostic } from '../../../dist/qa/diagnostics.js';
 import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
+import { createJev, JEV_MODEL } from '../../../dist/qa/jev.js';
 import { decideScreen } from '../../../dist/qa/resolve.js';
 import { describeError } from '../../../dist/qa/adapt.js';
 import { runPlan } from '../../../dist/qa/walker.js';
@@ -480,31 +482,27 @@ test('exact and normalized inputs win over derived forms independent of declarat
   }
 });
 
-test('Unicode input casing redacts original screen and error spans in both directions', () => {
-  for (const [declared, variant] of [
-    ['Hauptstraße 42', 'HAUPTSTRASSE 42'],
-    ['JÖRG', 'jörg'],
-    ['ΟΣΟΣ', 'οσος'],
-    ['İSİM', 'i\u0307si\u0307m'],
-    ['𐐀𐐁𐐂', '𐐨𐐩𐐪'],
-  ]) {
-    for (const [value, echo] of [
-      [declared, variant],
-      [variant, declared],
-    ]) {
-      const { privacy, inputs } = privacyFor({ ADDRESS: value }, ['ADDRESS']);
-      const raw = `🌍 before ${echo}; ${echo} after é`;
-      const redacted = `🌍 before ${MASK}; ${MASK} after é`;
-      assert.equal(privacy.redact(raw), redacted);
-      assert.equal(privacy.redactIdentifier(raw), redacted);
-      assert.deepEqual(privacy.screenText(screen([element('@address', raw, { kind: 'text' })])), [
-        redacted,
-      ]);
-      assert.equal(withInputs(inputs, () => describeError(new Error(raw))).message, redacted);
-      const mask = privacy.maskForModel(privacy.modelValues(), []);
-      assert.equal(mask.apply(raw), redacted);
-      assert.equal(mask.apply(value), mask.tokens[0]);
-    }
+// Intent: a runtime input is hidden in any letter case, over the exact characters the app showed. The CLI's logs hide
+// the same rows (redact.rs).
+test('the shared letter-case table redacts original screen and error spans', () => {
+  const rows = JSON.parse(
+    readFileSync(new URL('../../fixtures/letter-case.json', import.meta.url), 'utf8'),
+  ) as { typed: string; text: string; masked: string }[];
+  assert.ok(rows.length > 0);
+  for (const { typed, text, masked } of rows) {
+    const { privacy, inputs } = privacyFor({ ADDRESS: typed }, ['ADDRESS']);
+    const name = JSON.stringify({ typed, text });
+    assert.equal(privacy.redact(text), masked, name);
+    assert.equal(privacy.redactIdentifier(text), masked, name);
+    assert.deepEqual(
+      privacy.screenText(screen([element('@address', text, { kind: 'text' })])),
+      [masked],
+      name,
+    );
+    assert.equal(withInputs(inputs, () => describeError(new Error(text))).message, masked, name);
+    const mask = privacy.maskForModel(privacy.modelValues(), []);
+    assert.equal(mask.apply(text), masked, name);
+    assert.equal(mask.apply(typed), mask.tokens[0], name);
   }
 });
 
@@ -527,6 +525,68 @@ test('a TEST-PII run reports failure screen text redacted by the declared value'
   for (const leaked of [EMAIL, 'qa.tester', 'staging.example.test'])
     assert.ok(!durable.includes(leaked), `leaked ${leaked}`);
 });
+
+// Intent: the app shows SCHMIDT for anna.schmidt@example.com, and QaReN prints it nowhere.
+test('a part of a TEST-PII address shown in other letter case is absent from the whole result', async () => {
+  const f = walker(
+    [
+      screen([
+        element('@name', 'Policy holder SCHMIDT', { kind: 'text' }),
+        element('@greeting', 'Hello Anna', { kind: 'text' }),
+      ]),
+    ],
+    scriptedJudge(() => assert.fail('model-free')),
+  );
+  const { privacy, inputs } = privacyFor({ EMAIL: 'anna.schmidt@example.com' }, ['EMAIL']);
+  f.deps.privacy = privacy;
+  const result = await withInputs(inputs, () =>
+    runPlan(parsePlan('1. Wait for "Billing address"').blocks!, f.deps),
+  );
+  assert.equal(result.verdict, 'FAIL');
+  const seen = result.failure?.seen ?? '';
+  assert.ok(seen.includes(`Policy holder ${MASK}`) && seen.includes(`Hello ${MASK}`), seen);
+  assert.doesNotMatch(JSON.stringify({ result, rows: f.rows }), /schmidt|anna/i);
+});
+
+// Intent: a judge request hides the same parts, and the opaque tokens stay whole so equal values still compare.
+for (const [email, shown] of [
+  ['karen.schmidt@example.org', 'SCHMIDT'],
+  ['KAREN.SCHMIDT@EXAMPLE.ORG', 'Schmidt'],
+])
+  test(`the judge request for ${email} hides ${shown} and keeps its value tokens`, async () => {
+    const { privacy, inputs } = privacyFor({ EMAIL: email }, ['EMAIL']);
+    let body = '';
+    const judge = createJev({
+      apiKey: 'fake-private-credential',
+      fetch: async (_url, init) => {
+        body = String(init?.body);
+        const questions = Object.keys((JSON.parse(body) as { questions: object }).questions);
+        return Response.json({
+          model: JEV_MODEL,
+          answers: Object.fromEntries(questions.map((id) => [id, { type: 'noul', noul: 0.99 }])),
+          usage: { input_tokens: 25 },
+        });
+      },
+    });
+    const decision = await withInputs(inputs, () =>
+      decideScreen(
+        screen([
+          element('@email', `Signed in as ${email}`, { kind: 'text' }),
+          element('@name', `Policy holder ${shown}`, { kind: 'text' }),
+        ]),
+        judge,
+        { kind: 'check', text: `${email} is visible`, literal: false, line: 1 },
+        undefined,
+        privacy.modelValues(),
+        privacy,
+      ),
+    );
+    assert.equal(decision.check, 'pass');
+    assert.ok(body.includes('Signed in as [QAREN_VALUE_1]'), body);
+    assert.ok(body.includes('[QAREN_VALUE_1] is visible'), body);
+    assert.ok(body.includes(`Policy holder ${MASK}`), body);
+    assert.doesNotMatch(body, /schmidt/i);
+  });
 
 test('a secure TEST-PII Fill promotes the run before typing and withholds later Account evidence', async () => {
   const login = screen([

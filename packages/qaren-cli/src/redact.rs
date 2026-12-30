@@ -1113,24 +1113,34 @@ mod tests {
             "{clean}"
         );
     }
+
+    // Intent: a declared input is hidden in the CLI's logs in any letter case, over the exact characters the line
+    // holds. The core hides the same rows (input-tiers.test.ts).
     #[test]
-    fn unicode_input_casing_redacts_original_spans_in_both_directions() {
-        for (declared, variant) in [
-            ("Hauptstraße 42", "HAUPTSTRASSE 42"),
-            ("JÖRG", "jörg"),
-            ("ΟΣ", "ος"),
-            ("İSİM", "i\u{307}si\u{307}m"),
-            ("𐐀𐐁𐐂", "𐐨𐐩𐐪"),
-            ("JÖRG@EXAMPLE.TEST", "jörg@example.test"),
-        ] {
-            for (value, echo) in [(declared, variant), (variant, declared)] {
-                let inputs = super::InputValues::from_values(vec![value.into()]);
-                let raw = format!("🌍 before {echo}; {echo} after é");
-                assert_eq!(
-                    inputs.redact(&raw),
-                    "🌍 before [REDACTED_INPUT]; [REDACTED_INPUT] after é"
-                );
-            }
+    fn the_shared_letter_case_table_redacts_original_spans() {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            typed: String,
+            text: String,
+            masked: String,
+        }
+        let rows: Vec<Row> = serde_json::from_str(include_str!(
+            "../../qaren-core/test/fixtures/letter-case.json"
+        ))
+        .unwrap();
+        assert!(!rows.is_empty());
+        for Row {
+            typed,
+            text,
+            masked,
+        } in rows
+        {
+            let inputs = super::InputValues::from_values(vec![typed.clone()]);
+            assert_eq!(
+                inputs.redact(&text),
+                masked.replace("•••", "[REDACTED_INPUT]"),
+                "typed {typed}"
+            );
         }
     }
 
@@ -1507,6 +1517,7 @@ impl InputValues {
 
     // Every place a value shows in one of its forms, the longest forms first.
     fn matches(&self, raw: &str) -> Vec<(usize, usize)> {
+        use crate::letter_case::fold_case;
         let mut forms: Vec<String> = self
             .values()
             .into_iter()
@@ -1524,25 +1535,11 @@ impl InputValues {
             .collect();
         forms.sort_by_key(|value| std::cmp::Reverse(value.len()));
         forms.dedup();
-        let fold = |text: &str| -> String {
-            text.chars()
-                .flat_map(|c| c.to_uppercase().flat_map(char::to_lowercase))
-                .collect()
-        };
-        let mut hay = String::new();
-        let mut offsets = Vec::new();
-        for (start, c) in raw.char_indices() {
-            let folded = fold(&c.to_string());
-            offsets.extend(std::iter::repeat_n(
-                (start, start + c.len_utf8()),
-                folded.len(),
-            ));
-            hay.push_str(&folded);
-        }
+        let hay = fold_case(raw);
         let mut spans = Vec::new();
         for form in forms {
-            for (start, found) in hay.match_indices(&fold(&form)) {
-                spans.push((offsets[start].0, offsets[start + found.len() - 1].1));
+            for (start, found) in hay.text.match_indices(&fold_case(&form).text) {
+                spans.push((hay.spans[start].0, hay.spans[start + found.len() - 1].1));
             }
         }
         spans
@@ -1800,10 +1797,6 @@ pub fn hide_listed_texts(texts: &[String]) {
 
 pub fn listed_texts() -> Vec<String> {
     capture_input_scope().map_or_else(Vec::new, |scope| scope.listed())
-}
-
-pub fn redact_listed(line: &str) -> String {
-    crate::listed::mask(line, &listed_texts())
 }
 
 // Apps show a declared e-mail in parts or encoded, so each derived form is redacted with it.

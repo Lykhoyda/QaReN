@@ -23907,10 +23907,35 @@ fn a_core_that_does_not_confirm_the_private_list_is_refused_on_the_first_call() 
 // and the run remembers that its failing picture must stay out.
 #[test]
 fn a_pr_run_masks_a_listed_text_in_its_title_and_holds_the_failing_picture() {
+    let (pr, runner) = pr_run_with_listed_robin("Greet Robin", &[]);
+    assert_eq!(
+        core_request_payload(&runner.inner)["privateOnScreen"],
+        serde_json::json!({"texts": ["Robin"]})
+    );
+    for call in &runner.inner.calls {
+        assert!(!format!("{:?}", call).contains("Robin"), "{}", call.label);
+    }
+    assert_eq!(pr.plan_title.as_deref(), Some("Greet [REDACTED_INPUT]"));
+    assert!(pr.failing_picture_held);
+    assert_eq!(pr.video_publication, qaren::record::VideoPublication::Eligible);
+}
+
+// Source: AI-799. A runtime input that begins with a listed text is hidden whole in the public title, in any letter
+// case: the listed text's mask must not leave the rest of the input readable.
+#[test]
+fn a_pr_run_masks_a_typed_value_that_holds_a_listed_text_whole_in_its_title() {
+    let (pr, _) = pr_run_with_listed_robin("Greet ROBIN4711 today", &["Robin4711"]);
+    assert_eq!(pr.plan_title.as_deref(), Some("Greet [REDACTED_INPUT] today"));
+}
+
+fn pr_run_with_listed_robin(
+    title: &str,
+    inputs: &[&str],
+) -> (qaren::publish::PrRunRecord, PrRunner) {
     let (repo, app) = app_repo();
     std::fs::write(
         app.join("plan.md"),
-        "# Greet Robin\n\n1. Tap \"Tasks\"\n\u{2713} \"Tasks\"\n",
+        format!("# {title}\n\n1. Tap \"Tasks\"\n\u{2713} \"Tasks\"\n"),
     )
     .unwrap();
     let mut req = pr_request(&repo, &app);
@@ -23951,21 +23976,12 @@ fn a_pr_run_masks_a_listed_text_in_its_title_and_holds_the_failing_picture() {
     mock.expect_run("du -sk", CmdOutput::success("4\n"));
     mock.expect_run("worktree remove --force", CmdOutput::success(""));
     mock.expect_run("gh pr view https://github.com/o/r/pull/12", pr_view_json(PR_HEAD));
-    let receipt = run(&mut runner, &req);
+    let scope = qaren::redact::InputValues::from_values(inputs.iter().map(|v| v.to_string()).collect());
+    let receipt = qaren::redact::with_input_scope(std::sync::Arc::new(scope), || run(&mut runner, &req));
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
-
-    assert_eq!(
-        core_request_payload(&runner.inner)["privateOnScreen"],
-        serde_json::json!({"texts": ["Robin"]})
-    );
-    for call in &runner.inner.calls {
-        assert!(!format!("{:?}", call).contains("Robin"), "{}", call.label);
-    }
     let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
         &std::fs::read(req.runs_root.join(run_id()).join("pr.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(pr.plan_title.as_deref(), Some("Greet [REDACTED_INPUT]"));
-    assert!(pr.failing_picture_held);
-    assert_eq!(pr.video_publication, qaren::record::VideoPublication::Eligible);
+    (pr, runner)
 }

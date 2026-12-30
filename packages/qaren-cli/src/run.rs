@@ -3073,7 +3073,7 @@ fn run_inner(
                 machine: ctx.record.machine.clone(),
                 plan_sha256: sha256_hex(plan.as_bytes()),
                 // The one public text here the core did not mask.
-                plan_title: recipes::title(&plan).map(|title| crate::redact::redact_listed(&title)),
+                plan_title: recipes::title(&plan).map(|title| crate::redact::redact_output(&title)),
                 failing_picture_held: outcome
                     .ledger
                     .holds_failing_picture(config.private_texts().len()),

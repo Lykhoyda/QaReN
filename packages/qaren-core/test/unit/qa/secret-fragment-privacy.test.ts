@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { MASK, ObservedPrivacy, matchPrivate } from '../../../dist/qa/privacy.js';
 import { join, describe, type NativeNode } from '../../../dist/qa/screen.js';
@@ -196,6 +197,97 @@ test('secure fragments embedded in longer words mask the containing token', () =
   for (const text of ['xhunx', 'xhunterx', 'prefixcanarysuffix'])
     for (const policy of ['model', 'durable', 'identifier', 'persisted'] as const)
       assert.deepEqual(matchPrivate(text, privacy.privateSet(), policy), { text: MASK, hit: true });
+});
+
+// Intent: a part of a typed password is hidden in output in any letter case; saved files compare it as typed.
+test('a typed password part shown in other letter case is hidden from output only', () => {
+  for (const [secret, shown] of [
+    ['hunter-canary-77', 'CANARY'],
+    ['hunter-canary-77', 'xHUNTERx,'],
+    ['SESAME-42', 'sesame'],
+    ['maße-2026', 'MASSE'],
+    ['süß-2026', 'SÜẞ'],
+    ['SÜẞ-2026', 'Süß'],
+    ['nil-4471', 'NİL'],
+    ['NİL-4471', 'Nil'],
+    ['nil-4471', 'NI\u0307L'],
+  ]) {
+    const privacy = new ObservedPrivacy([secret]);
+    privacy.concealFallback(secret, true);
+    privacy.didFill(secret);
+    for (const policy of ['model', 'durable', 'identifier'] as const)
+      assert.deepEqual(
+        matchPrivate(`Back ${shown} Step`, privacy.privateSet(), policy),
+        { text: `Back ${MASK} Step`, hit: true },
+        `${shown} ${policy}`,
+      );
+    assert.deepEqual(matchPrivate(shown, privacy.privateSet(), 'persisted'), {
+      text: shown,
+      hit: false,
+    });
+  }
+});
+
+// Intent: every part of a typed value is hidden, also when that part is a name QaReN prints itself.
+test('a code or token that a typed value contains whole is hidden like any other part', () => {
+  for (const [secret, shown] of [
+    ['UNVERIFIED_FILL-x9', 'UNVERIFIED_FILL'],
+    ['unverified_fill-x9', 'UNVERIFIED_FILL'],
+    ['my-Text_Cut-77', 'TEXT_CUT'],
+    ['qaren_value_1-x9', 'QAREN_VALUE_1'],
+  ]) {
+    const privacy = new ObservedPrivacy([secret]);
+    privacy.concealFallback(secret, true);
+    privacy.didFill(secret);
+    for (const policy of ['model', 'durable', 'identifier'] as const)
+      assert.deepEqual(
+        matchPrivate(`Back ${shown} Step`, privacy.privateSet(), policy),
+        { text: `Back ${MASK} Step`, hit: true },
+        `${secret} ${policy}`,
+      );
+  }
+});
+
+// Intent: the receipt and the pull request comment read these codes from masked text, so a value that only shares
+// letters with one hides none.
+test('a code the CLI reads back stays whole beside a value that shares its letters', () => {
+  const report = readFileSync(
+    new URL('../../../../qaren-cli/src/report.rs', import.meta.url),
+    'utf8',
+  );
+  const table = report.slice(report.indexOf('const PUBLISHED'), report.indexOf('fn published('));
+  const codes = new Set([...table.matchAll(/^ {4}\("([A-Z_]+)"/gm)].map((match) => match[1]));
+  assert.ok(codes.has('UNVERIFIED_FILL') && codes.has('TARGET_NOT_FOUND'), [...codes].join());
+  for (const code of [...codes, 'RUNNER_COMMANDS_STALE'])
+    for (let at = 0; at + 3 <= code.length; at++) {
+      const privacy = new ObservedPrivacy();
+      privacy.classifyInputs([`${code.slice(at, at + 3).toLowerCase()}.q7@x.io`]);
+      assert.equal(privacy.redact(`${code}: 1 of 2`), `${code}: 1 of 2`);
+    }
+  const privacy = new ObservedPrivacy();
+  privacy.classifyInputs(['anna.schmidt@example.org']);
+  assert.equal(privacy.redact('ANNA_SCHMIDT: 1 of 2'), `${MASK} 1 of 2`);
+});
+
+test('a step row names no selector that shows a typed password part in other letter case', async () => {
+  const f = walker(
+    [
+      screen([
+        element('@password', 'Password', { kind: 'input', testID: 'password', secure: true }),
+        element('@club', 'CANARY Club', { kind: 'button' }),
+        element('@next', 'Next', { kind: 'button' }),
+      ]),
+    ],
+    scriptedJudge(() => assert.fail('model-free')),
+  );
+  const ledger = await runPlan(
+    parsePlan('1. Fill "password" with "hunter-canary-77"\n2. Tap "CANARY Club"\n3. Tap "Next"\n')
+      .blocks!,
+    f.deps,
+  );
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.ok(!/canary/i.test(JSON.stringify(ledger)), JSON.stringify(ledger.steps));
+  assert.deepEqual(ledger.steps.find((row) => row.line === 3)?.selector, { text: 'Next' });
 });
 
 test('attached symbols in secure fragments are masked with their containing token', () => {

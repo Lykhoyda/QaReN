@@ -4204,11 +4204,11 @@ async function walkBlockScoped(
   // A Tap on a system prompt records words read from the screen. A run that keeps no screen text records them only
   // where the plan quotes the same words, whichever apostrophe it typed.
   const quotedPromptWords = new Set([...planLiterals([block])].map(foldApostrophes));
-  const promptWordsKept = (value: string): boolean =>
-    !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+  const promptWordsKept = (value: string, policy: 'persisted' | 'identifier'): boolean =>
+    !matchPrivate(value, privacy.privateSet('persisted'), policy).hit &&
     (!privacy.screensWithheld || quotedPromptWords.has(foldApostrophes(value)));
   const storedPrompt = (selector: Selector | undefined): { selector?: Selector } =>
-    selector && promptWordsKept(selector.id ?? selector.text ?? '')
+    selector && promptWordsKept(selector.id ?? selector.text ?? '', 'persisted')
       ? { selector }
       : stored(selector);
   const exactSelector = (target: Target): Selector | undefined =>
@@ -4920,13 +4920,14 @@ async function walkBlockScoped(
   };
   // A listed text is masked in output only: its check still reads what is drawn, or the list would change a verdict.
   const privateLiteral = (screen: Screen, literal: string): boolean =>
-    privacy.redact(literal, false) !== literal || privacy.textWithheld(screen) !== undefined;
+    privacy.redact(literal, false, 'readable') !== literal ||
+    privacy.textWithheld(screen) !== undefined;
   const readableCarriers = (screen: Screen, literal: string): Element[] =>
     literalCarriers(screen, literal).filter(
       (carrier) =>
         carrier.kind !== 'input' &&
         !carrier.secure &&
-        privacy.redactElementLabel(carrier, false) === carrier.label,
+        privacy.redactElementLabel(carrier, false, 'readable') === carrier.label,
     );
   type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'reader-failed' | 'budget';
   // Reads rectangles of one step screenshot, decoded once; equal rectangles are read once.
@@ -11280,7 +11281,9 @@ async function walkBlockScoped(
             // This pass is the fallback's own press, not a later resolution of the target.
             const hiddenPass = hiddenTap?.act === act! ? hiddenTap : undefined;
             const dialog =
-              act!.dialog && item.kind === 'press' && !promptWordsKept(act!.dialog.label)
+              act!.dialog &&
+              item.kind === 'press' &&
+              !promptWordsKept(act!.dialog.label, 'identifier')
                 ? { ...act!.dialog, label: MASK }
                 : act!.dialog;
             if (dialog)
@@ -12764,7 +12767,7 @@ export async function runPlan(
     };
     const literals = planLiterals(deps.login?.block ? [...blocks, deps.login.block] : blocks);
     const unprotected = (value: string): boolean =>
-      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+      !matchPrivate(value, privacy.privateSet('persisted'), 'identifier').hit &&
       (!privacy.screensWithheld || literals.has(value));
     const promptWords = new Set([...literals].map(foldApostrophes));
     // A row with a selector and a dialog proof is a Tap on a system prompt; it follows the rule of its walk.
@@ -12773,7 +12776,7 @@ export async function runPlan(
       return (
         unprotected(value) ||
         (prompt &&
-          !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+          !matchPrivate(value, privacy.privateSet('persisted'), 'identifier').hit &&
           promptWords.has(foldApostrophes(value)))
       );
     };
