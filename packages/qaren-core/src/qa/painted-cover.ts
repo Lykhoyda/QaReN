@@ -6,6 +6,7 @@ import {
   drawnBelow,
   elementFrame,
   elementViewport,
+  hasOwnText,
   inEmptyDevMenuLayer,
   isDebuggingOverlay,
   isScrollContainer,
@@ -87,8 +88,7 @@ function wordsOf(list: Element, screen: Screen): Element[] {
     const frame = solid(word);
     return (
       !!frame &&
-      (word.nativeKind ?? word.kind) === 'text' &&
-      !!word.label?.trim() &&
+      hasOwnText(word) &&
       inside(word, list) &&
       !word.offscreen &&
       !reportedNotVisibleToUser(word) &&

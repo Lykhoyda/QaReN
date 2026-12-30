@@ -72,6 +72,7 @@ function screen(page: Page, paint: Paint = 'measured'): Screen {
           scrollable: flags.includes('s'),
           ...(flags.includes('x') ? { secure: true } : {}),
           drawingOrder,
+          ...(flags.includes('t') ? { ownText: true } : {}),
           parentIndex: parent + 2,
           ...(judged && paint !== 'none'
             ? { textPainted: paint === 'shown' || flags.includes('p') }
@@ -627,6 +628,33 @@ test('a Wait and a check fail for a row under a cover listed after the list', as
   }
 });
 
+// React Native reports a text with the role of a button as a Button and one with the role of a link as a plain View.
+// Either holds its words itself, with no text element for them.
+test('a cover over rows whose words lie in buttons or links stops every line', async () => {
+  const { id, text } = rowAt('release cover', 1170);
+  const lines = [
+    '1. Scroll down until "row-59"\n',
+    `1. Scroll down until "${id}"\n`,
+    `1. Wait for "${id}" to appear\n`,
+  ];
+  for (const [type, plans] of [
+    ['widget.Button', [...lines, `✓ "${text}"\n`]],
+    ['view.View', lines],
+  ] as const) {
+    const page = saved.screens['release cover'].map(
+      (node) => node.map((part) => (part === 'widget.TextView' ? type : part)) as Saved,
+    );
+    for (const plan of plans) {
+      const under = await walked(page, plan);
+      assert.deepEqual([under.outcome, under.drags], ['fail', 0], `${type}, ${plan}`);
+      assert.match(under.failure, /(hides its words|is under a view that hides it)/, type);
+      if (plan.includes('row-59')) continue;
+      const open = await walked(page, plan, { shown: 'shown' });
+      assert.equal(open.outcome, 'pass', `${type}, shown through, ${plan}: ${open.failure}`);
+    }
+  }
+});
+
 // The other ways a quoted Wait finds its target: by testID, by an input Android reports as not visible in place, and by
 // a card longer than the screen, whose middle is not in view.
 test('a quoted Wait fails under a cover whichever way it finds its target', async () => {
@@ -953,6 +981,15 @@ test('pictures withheld during the step keep the hidden answer while the view is
   }
 });
 
+// Rows that are buttons with an accessibility label, which no screen shows, each around the text of the row.
+const labelled = (page: Saved[]) =>
+  page.map((node, index): Saved => {
+    const [, , id, rect, order, flags, text] = node;
+    if (text) return [index - 1, 'widget.TextView', id, rect, order, flags, text];
+    const word = id.startsWith('row-') && page[index + 1]?.[6];
+    return word ? [node[0], 'widget.Button', id, rect, order, flags, `Open ${word}`] : node;
+  });
+
 test('a screen without a view in doubt is never asked for its paint', async () => {
   const oneWord: Rect = [0, 946, 1080, 264];
   const otherRows: Rect = [0, 1474, 1080, 528];
@@ -964,6 +1001,8 @@ test('a screen without a view in doubt is never asked for its paint', async () =
   for (const [line, plan] of PLANS(rowAt(UNCOVERED, 1170))) {
     const small = await walked(release({ before: [{ rect: oneWord }] }), plan);
     assert.deepEqual([small.outcome, small.asked], ['pass', 0], `${line}, a view over one word`);
+    const pressable = await walked(labelled(release({ before: [{ rect: oneWord }] })), plan);
+    assert.deepEqual([pressable.outcome, pressable.asked], ['pass', 0], `${line}, over one button`);
     if (line === 'Scroll until') continue;
     const beside = await walked(release({ before: [{ rect: otherRows }] }), plan);
     assert.deepEqual(
@@ -1049,6 +1088,23 @@ test('two reads that bring no paint end the asking, and the answer is as it was'
     );
     assert.deepEqual([far.outcome, far.drags, far.asked], ['fail', 6, 2], reason);
   }
+});
+
+// A picture without a word it can judge is no failed one: after a drag other words lie under the view.
+test('a picture with no word to judge does not end the asking', async () => {
+  const cover = saved.screens['release cover'];
+  const crossed = cover.map(
+    (node) => Object.assign([...node], { 5: node[5].replace(/[pm]/, '') }) as Saved,
+  );
+  const plan = '1. Scroll down until "row-59"\n';
+  const all = await walked(crossed, plan);
+  assert.deepEqual([all.outcome, all.drags], ['fail', 6], all.failure);
+  assert.deepEqual(all.unjudged, ['cover-unjudged {"line":1,"reason":"no-word"}']);
+  const { outcome, failure, drags } = await walked(crossed, plan, {
+    later: [[all.draggedAt[2] + 1, cover]],
+  });
+  assert.deepEqual([outcome, drags], ['fail', 3], failure);
+  assert.match(failure, /a view over the list hides its words/);
 });
 
 test('a cut read does not end a Wait for a visible row', async () => {

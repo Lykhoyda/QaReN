@@ -1387,6 +1387,7 @@ class CommandDispatcher(
         if (node.focused) json.put("focused", true)
         if (node.textHandle) json.put("textHandle", true)
         if (node.identifierIsLabel) json.put("identifierIsLabel", true)
+        if (node.hasText && !node.editable) json.put("ownText", true)
         node.drawingOrder?.let { json.put("drawingOrder", it) }
         return json
     }

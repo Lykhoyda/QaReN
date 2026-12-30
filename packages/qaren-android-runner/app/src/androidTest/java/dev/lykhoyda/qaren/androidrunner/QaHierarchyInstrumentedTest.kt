@@ -237,6 +237,15 @@ class QaHierarchyInstrumentedTest {
         )
     }
 
+    // The tabs and the picture have an accessibility label only, and an input holds a value.
+    @Test
+    fun aReadTellsTextThatIsPaintedFromAccessibilityLabelsAndValues() {
+        launchPaintOrderFixture()
+        val read = snapshotNodes(qaSnapshot())
+        val own = read.filter { it.optBoolean("ownText") }.map { it.getString("label") }.toSet()
+        assertEquals(setOf("UNDER THE SHEET", "Under the button", "Spring campaign", "SEE THE OFFER", "UNDER THE LAYER"), own)
+    }
+
     // A window marked secure is black in the picture: none of its words is there, and none of them is hidden.
     @Test
     fun theWordsOfASecureWindowHaveNoAnswer() {

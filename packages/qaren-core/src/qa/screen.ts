@@ -291,6 +291,7 @@ const scrollContainers = new WeakMap<Element, string>();
 const notScrollable = new WeakSet<Element>();
 const textHandles = new WeakSet<Element>();
 const labelIdentities = new WeakSet<Element>();
+const ownTexts = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
@@ -570,6 +571,11 @@ export function hasNativeSheet(screen: Screen): boolean {
   return screen.elements.some((element) => sheets.has(element) && !element.offscreen);
 }
 
+/** Whether an element's label is text it paints itself, whatever its class: a button can hold its words. Android only. */
+export function hasOwnText(element: Element): boolean {
+  return ownTexts.has(element);
+}
+
 export function isWindow(element: Element): boolean {
   return windows.has(element);
 }
@@ -705,6 +711,8 @@ export interface NativeNode {
   identifierIsLabel?: boolean;
   // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
   drawingOrder?: number;
+  // Android only: the label is the node's own text, which it paints, and not an accessibility label or a typed value.
+  ownText?: boolean;
   // Android only, on a read that asked for it: whether the screen shows this node's own text.
   textPainted?: boolean;
   secure?: boolean;
@@ -2124,6 +2132,7 @@ export function join(
     if (n.scrollable === false) notScrollable.add(elements[i]);
     if (n.textHandle === true) textHandles.add(elements[i]);
     if (n.identifierIsLabel === true) labelIdentities.add(elements[i]);
+    if (n.ownText === true) ownTexts.add(elements[i]);
     // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
     if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
       drawingOrders.set(elements[i], n.drawingOrder);

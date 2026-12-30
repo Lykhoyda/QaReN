@@ -6522,7 +6522,9 @@ stays in the runner's memory, and tells for each word whether the screen shows i
 view covers the list when the picture shows none of the words it holds and at least two
 are missing. Words that a smaller view hides, or a sticky header of the list itself, are
 not charged to the page behind them. A picker's list counts whole when its rows hide
-them. This works the same with and without Expo's layer, so also in an
+them. A word is text that an element of the list paints itself, also in a button or a
+link. An accessibility label is not one, because no screen shows it. This works the same
+with and without Expo's layer, so also in an
 [installed release build](#test-an-installed-release-build). A screen without such a view
 costs no picture.
 
@@ -6563,6 +6565,8 @@ costs no picture.
   name yet, or one out of view while the cover leaves the page's list no room. The step
   then does not wait for the cover to leave. Up to six drags scroll the cover's list or
   land on the cover without moving anything, and the step fails without naming the cover.
+  The exception holds when a drag up or a drag down would start on the cover's list. So a
+  `Scroll up until` can also drag on the cover's own header, six times at most.
 - A quoted Wait or check for a row under such a cover reads again until its own time is
   over, then fails with `is under a view that hides it`. A row whose own word shows is
   never hidden.
@@ -6614,6 +6618,9 @@ A cover the picture cannot settle is judged from the snapshot too. That is so fo
   on a full-screen cover and fails without naming it. Both can happen in release and in
   development builds. Short text frames avoid it, for example with
   `alignSelf: 'flex-start'` on the texts;
+- a cover whose hidden words each also lie in a smaller view outside the list, such as a
+  highlight drawn behind each row. QaReN charges the words to those views, because they
+  can lie over the row as well as under it. A hidden row can then pass;
 - a cover with a header of its own that lies over no whole word of the list. Its body
   counts, but Scroll until takes the header for free room, may drag on it up to six
   times, and then fails;

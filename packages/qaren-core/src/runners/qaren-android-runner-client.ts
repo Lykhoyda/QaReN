@@ -295,6 +295,7 @@ interface RunnerSnapshotNode {
   textHandle?: boolean;
   identifierIsLabel?: boolean;
   drawingOrder?: number;
+  ownText?: boolean;
   textPainted?: boolean;
   secure?: boolean;
   focused?: boolean;
@@ -3164,6 +3165,7 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
     if (qa && n.textHandle === true) flat.textHandle = true;
     if (qa && n.identifierIsLabel === true) flat.identifierIsLabel = true;
     if (qa && isNonNegativeSafeInteger(n.drawingOrder)) flat.drawingOrder = n.drawingOrder;
+    if (qa && n.ownText === true) flat.ownText = true;
     if (qa && typeof n.textPainted === 'boolean') flat.textPainted = n.textPainted;
     if (n.label !== undefined) flat.label = n.label;
     if (n.identifier !== undefined) flat.identifier = n.identifier;

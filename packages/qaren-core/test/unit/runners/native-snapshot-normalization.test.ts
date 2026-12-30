@@ -398,7 +398,7 @@ test('an Android device snapshot asks the runner for the paint of the words only
         capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
       });
     requests.push(JSON.parse(String(init?.body)));
-    const word = (index: number, textPainted?: unknown) => ({
+    const word = (index: number, textPainted?: unknown, ownText?: unknown) => ({
       index,
       depth: 1,
       parentIndex: 0,
@@ -407,6 +407,7 @@ test('an Android device snapshot asks the runner for the paint of the words only
       visibleToUser: true,
       rect: { x: 0, y: index * 100, width: 1080, height: 80 },
       ...(textPainted === undefined ? {} : { textPainted }),
+      ...(ownText === undefined ? {} : { ownText }),
     });
     return Response.json({
       ok: true,
@@ -418,8 +419,8 @@ test('an Android device snapshot asks the runner for the paint of the words only
             type: 'Application',
             rect: { x: 0, y: 0, width: 1080, height: 2340 },
           },
-          word(1, true),
-          word(2, false),
+          word(1, true, true),
+          word(2, false, 'true'),
           word(3),
           word(4, 'true'),
         ],
@@ -434,13 +435,17 @@ test('an Android device snapshot asks the runner for the paint of the words only
   const snapshot = createDeviceSnapshotHandler();
   const read = async (textPaint?: boolean) =>
     parseEnvelope(await snapshot({ action: 'snapshot', qaReadOnly: true, textPaint })).data as {
-      nodes: { textPainted?: boolean }[];
+      nodes: { textPainted?: boolean; ownText?: boolean }[];
       paintMissed?: string;
     };
   const { nodes, paintMissed: reason } = await read(true);
   assert.deepEqual(
     nodes.map((node) => node.textPainted),
     [undefined, true, false, undefined, undefined],
+  );
+  assert.deepEqual(
+    nodes.map((node) => node.ownText),
+    [undefined, true, undefined, undefined, undefined],
   );
   assert.equal(reason, 'moved');
   paintMissed = 'a reason of a newer runner';
