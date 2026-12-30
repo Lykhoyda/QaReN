@@ -12,6 +12,7 @@ import {
 const MAX_TEXTS = 50;
 const MAX_TEXT_BYTES = 256;
 const WHOLE_WORD_LETTERS = 4;
+const VISIBLE = /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u;
 
 // The CLI validates the same limits with the key and rule named; undefined here means a request it did not build.
 export function parsePrivateOnScreen(value: unknown): string[] | undefined {
@@ -23,7 +24,7 @@ export function parsePrivateOnScreen(value: unknown): string[] | undefined {
   const valid = texts.every(
     (text) =>
       typeof text === 'string' &&
-      /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(text) &&
+      VISIBLE.test(text) &&
       !/\p{Cc}/u.test(text) &&
       Buffer.byteLength(text, 'utf8') <= MAX_TEXT_BYTES,
   );
@@ -191,20 +192,19 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
   });
 }
 
-// Where the first words of a listed text start when the text ends with them and no more of it; else the text's end.
-// open_start in listed.rs reads the end of a log line by the same rule.
-export function listedOpening(text: string, listed: readonly string[]): number {
-  const { chars, ends } = fold(text);
-  const seen = chars.join('').trimEnd();
+// How much of a line's start goes on with a listed text that began in the text before it, and how much of the line's end,
+// with that text, is the first words of a listed text and no more of it. redact_output_line in redact.rs reads a line by
+// the same rule.
+export function listedEdges(before: string, line: string, listed: readonly string[]): number[] {
+  const text = before + line;
   const firsts = listed.flatMap((value) => {
-    const words = entryOf(value).chars.join('').split(' ');
-    return words
-      .map((_, at) => words.slice(0, at).join(' '))
-      .filter((first) => first && seen.endsWith(first));
+    const joined = entryOf(value).chars.join('');
+    return [...joined.matchAll(/(?<=\S) /g)].map(({ index }) => joined.slice(0, index));
   });
-  const last = ends.at(chars.at(-1) === ' ' ? -2 : -1);
-  const spans = listedSpans(text, firsts).filter(({ end }) => end === last);
-  return Math.min(text.length, ...spans.map(({ start }) => start));
+  const over = listedSpans(before && text, listed).filter(({ start }) => start < before.length);
+  const opened = listedSpans(text, firsts).filter(({ end }) => !VISIBLE.test(text.slice(end)));
+  const on = Math.max(before.length, ...over.map(({ end }) => end)) - before.length;
+  return [on, text.length - Math.min(text.length, ...opened.map(({ start }) => start))];
 }
 
 // Every text the read reports for a view that has any part on screen. A view React alone reports has no position.

@@ -1,4 +1,4 @@
-let redactionKey: string | undefined;
+export let redactionKey: string | undefined;
 
 export function setRedactionKey(key: string | undefined): void {
   redactionKey = key;

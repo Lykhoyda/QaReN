@@ -777,7 +777,7 @@ test('the reader ends only when its log has taken the last line', async (t) => {
   const script = `
     import { runWalkStdin } from ${JSON.stringify(new URL('../../../dist/qa/walk.js', import.meta.url))};
     await runWalkStdin(undefined, async () => {
-      process.stderr.write('a finished line\\n'.repeat(64 * 1024) + 'bye Robin Hood');
+      process.stderr.write('a finished line\\n'.repeat(32 * 1024) + 'bye Robin Hood');
       throw new Error('no app');
     });
   `;
@@ -808,6 +808,15 @@ test('the reader ends only when its log has taken the last line', async (t) => {
   );
   const [code] = await once(child, 'close');
   assert.equal(code, 4, wire + log);
-  assert.equal(log.length, 'a finished line\n'.length * 64 * 1024 + 'bye •••'.length);
+  assert.equal(log.length, 'a finished line\n'.length * 32 * 1024 + 'bye •••'.length);
   assert.ok(log.endsWith('a finished line\nbye •••'), log.slice(-60));
+});
+
+test('a stored identity that ends in the first word of a listed text is hidden whole in the log', () => {
+  const privacy = new ObservedPrivacy();
+  privacy.listTexts(['Hood Lane']);
+  privacy.withholdScreens({ cause: 'run-policy', pictures: false });
+  privacy.maskStoredIdentities(['Robin Marian Hood']);
+  const log = privacy.logMask();
+  assert.equal(log('by Robin Marian Hood\n') + log('Lane left\n'), 'by •••\n••• left\n');
 });

@@ -181,9 +181,7 @@ export class RunInputs {
   redact(text: string): string {
     return this.#privacy.redact(text);
   }
-  logMask(): (piece: string, last?: boolean) => string {
-    return this.#privacy.logMask();
-  }
+  logMask = (): ReturnType<ObservedPrivacy['logMask']> => this.#privacy.logMask();
   redactDeclared(text: string): string {
     const values = this.#maskedValues();
     return matchPrivate(
