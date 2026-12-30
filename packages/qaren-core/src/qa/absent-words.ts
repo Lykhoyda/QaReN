@@ -55,8 +55,8 @@ const WRAP = ['animatedProps', 'accessibilityLabel'];
 const FRONT = ['aria-modal', 'accessibilityViewIsModal', 'stackPresentation'];
 
 // Native kinds with words of their own, such as a field's placeholder, a header's title or a switch's spoken value. On
-// iOS, beside a view with a testID and no size, the program answers for a shown one as for a hidden one. Nowhere else:
-// a field's answer can tell that it is not empty.
+// iOS, beside a view with a testID and no size, the program answers for a shown one as for a hidden one, and on any
+// screen for a text field inside an accessible view. Nowhere else: a field's answer can tell that it is not empty.
 export const OWN_WORDS = /TextInput|HeaderConfig|TabsScreen|RefreshControl|Switch/;
 
 const LINE = '(?:[^\\n]*\\n)';

@@ -576,9 +576,9 @@ test('the real reply decides an absence check, and an answer for other words doe
       host('RCTImageView', { accessibilityLabel: 'Quick add' }),
       wrap({ entering: {} }, text('Home')),
     );
-  const read = async (asked: string, checked = asked) => {
+  const read = async (asked: string, checked = asked, root = host('RCTView', {}, [under()])) => {
     const evidence = validateReactHostEvidence(
-      (await begin(asked, host('RCTView', {}, [under()]))).tree.hostEvidence,
+      (await beginOn('ios', asked, root)).tree.hostEvidence,
     )!;
     evidence.wordsOf = asked;
     const welcome = element('@note', 'New note', {
@@ -592,14 +592,23 @@ test('the real reply decides an absence check, and an answer for other words doe
       coverage: { native: 'complete', react: 'complete' },
       reactHostEvidence: evidence,
     };
-    return absenceEvidence(screen as never, checked, {
-      kind: 'wait',
-      quoted: 'note-screen',
-    } as never);
+    const anchor = { kind: 'wait', quoted: 'note-screen' } as never;
+    return absenceEvidence(screen as never, checked, anchor, 'required', 'ios');
   };
   assert.deepEqual(await read('Report saved'), { verdict: 'absent' });
   assert.deepEqual(await read('Quick'), { verdict: 'unsure', cause: 'mounted' });
   assert.deepEqual(await read('Report saved', 'Try premium'), {
+    verdict: 'unsure',
+    cause: 'react',
+  });
+  // With nothing hidden too, a field's answer for other words settles nothing.
+  const field = host('RCTSinglelineTextInputView', {
+    placeholder: 'Card declined',
+    text: '',
+    value: '',
+  });
+  const group = host('RCTView', { accessible: true }, [field]);
+  assert.deepEqual(await read('Report saved', 'Card declined', group), {
     verdict: 'unsure',
     cause: 'react',
   });

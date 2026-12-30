@@ -2798,7 +2798,9 @@ test('a field in a pressable that may hold or show the words never passes them a
         iosHome(),
         pushed(
           pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
-          host('RCTView', { accessibilityViewIsModal: true }, [text('When to ping')]),
+          host('RCTView', { accessibilityViewIsModal: true }, [
+            text('When to ping', {}, [28, 612, 273, 24]),
+          ]),
         ),
       ],
       'RCTSinglelineTextInputView',
@@ -2812,7 +2814,7 @@ test('a field in a pressable that may hold or show the words never passes them a
         iosHome(),
         pushed(
           pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
-          host('RCTView', { 'aria-modal': true }, [text('When to ping')]),
+          host('RCTView', { 'aria-modal': true }, [text('When to ping', {}, [28, 612, 273, 24])]),
         ),
       ],
       'RCTSinglelineTextInputView',
@@ -2826,7 +2828,9 @@ test('a field in a pressable that may hold or show the words never passes them a
         iosHome(),
         pushed(
           pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
-          host('RNSModalScreen', { stackPresentation: 'formSheet' }, [text('When to ping')]),
+          host('RNSModalScreen', { stackPresentation: 'formSheet' }, [
+            text('When to ping', {}, [28, 612, 273, 24]),
+          ]),
         ),
       ],
       'RCTSinglelineTextInputView',
@@ -2976,6 +2980,13 @@ test('screens outside the pressable field repair keep their answers', () =>
       'G4 root screen (no hidden view): empty wrapped field, words nowhere',
       'Copper refund',
       () => [pushed(pressWrap({}, wrappedField({ placeholder: 'Enter ref' })))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'G5 unwrapped field behind a Modal on a first screen, words nowhere',
+      'Copper refund',
+      () => [pushed(field({ value: '', accessible: true }), modal())],
       'PASS',
       'ios',
     ],

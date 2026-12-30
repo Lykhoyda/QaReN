@@ -5133,7 +5133,8 @@ known only to React, such as text behind a modal, drawn under another
 accessibility label, or an Android list row scrolled out of view), React's
 per-host text was not read completely, a view hidden from accessibility or
 without a width or height has text or a label QaReN cannot read, beside such a
-view a shown view that the phone may leave out holds words QaReN cannot read, or
+view a shown view that the phone may leave out holds words QaReN cannot read, on
+iOS a text field inside an accessible view is not shown to lack the words, or
 the anchor screen was not on the last read. A last read refused as an
 incomplete snapshot refuses `NATIVE_SNAPSHOT_INCOMPLETE`, as a literal check
 does. In installed-app mode, without React evidence, hidden React hosts cannot
@@ -5328,11 +5329,12 @@ The check can still pass in these cases. Text behind a modal or an alert, or
 under another accessibility label, is missed when it is inside an animated view
 (a `TouchableOpacity` and a JavaScript stack screen are animated views), has a
 `textTransform`, `transform` or shrink-to-fit style, has a view or icon inside
-it, is longer than 4,096 characters, is split over two texts, is a field's
-placeholder or typed value, is a native header or tab title, or is drawn by a
+it, is longer than 4,096 characters, is split over two texts, is the
+placeholder or typed value of a field (on iOS, of one that is not inside an
+accessible view), is a native header or tab title, or is drawn by a
 native view such as a web view, a map or SVG text. With nothing hidden on the
 screen, QaReN compares such text only inside a control, such as a labelled
-`TouchableOpacity`. The check then stays unsure when the first 120 characters of
+`TouchableOpacity`, and on iOS also a field inside an accessible view. The check then stays unsure when the first 120 characters of
 the control's text hold the words, on iOS also split over its texts, or hold them
 as whole words that differ only in letter case, accents or spaces. Text nested
 deep in a control, text in a control inside it, and text in a

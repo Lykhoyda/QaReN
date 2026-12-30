@@ -258,7 +258,7 @@ export type AbsenceEvidence =
   | { verdict: 'unsure'; cause: AbsenceCause; sizeless?: string[] }
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
-  // those or in a control whose text may hold the words. Three types name no view: 'alert' is an alert of the app
+  // those, in a control whose text may hold the words, or, on iOS, a field inside an accessible view. Three types name no view: 'alert' is an alert of the app
   // in front of them, 'page' a page of which iOS lists no view, 'split' texts that were read and may show the words
   // only together.
   | {
@@ -641,7 +641,8 @@ const carrierOf = (text: string): ((line: string) => boolean) => {
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
-// On iOS the same answer settles a shown text the app cannot report as plain: on a control, or read by itself.
+// On iOS the same answer settles a shown text the app cannot report as plain, on a control or read by itself, and, on any
+// screen, a shown field inside an accessible view.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
 // for an alert of the app, 'page' for a page that iOS does not list and 'split' for words that texts may show together.
 function hiddenReactCarrier(
@@ -684,8 +685,13 @@ function hiddenReactCarrier(
         open.push(node.hostType ?? '');
         continue;
       }
-      // iOS can fold a field into the view around it on any screen, so a field's answer is read without hidden views too.
-      const folds = platform === 'ios' && INPUT_HOST_TYPES.includes(node?.hostType ?? '');
+      // iOS folds a field into an accessible view around it on any screen, so its answer is read without hidden views too.
+      const folds =
+        platform === 'ios' &&
+        INPUT_HOST_TYPES.includes(node?.hostType ?? '') &&
+        (hostPath(typography, index) ?? [])
+          .slice(1)
+          .some((at) => typography.nodes[at].accessibility?.accessible === 'true');
       if (
         node &&
         (exact || (unreadable(node, flat) && (beside || drawn.includes('unread') || folds)))
@@ -700,6 +706,7 @@ function hiddenReactCarrier(
           // On Android an answer for a shown text settles nothing: the window it stands in may not be listed.
           if (
             listed ||
+            !compared ||
             host.words !== 'clear' ||
             labelledAroundControl(screen, evidence, typography, index)
           )
