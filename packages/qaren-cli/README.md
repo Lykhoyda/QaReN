@@ -3644,6 +3644,10 @@ sent.` Only `LIVE_HIT_UNPROVEN` carries a second word, which says why. QaReN sho
 only codes and words from its own fixed list, also in a run with secret inputs. It
 never shows the rest of the runner's message, because that can hold positions or
 text from the app. For any other code the text stays without this sentence.
+In this sentence a [runtime input](#runtime-inputs) that only shares letters with such
+a code or word does not hide it: a secret `liveLINE9` leaves `LIVE_HIT_UNPROVEN: deadline`
+readable. A whole private value is still hidden there, and so is a code or word that the
+value contains whole, such as `deadline` in `Deadline-77`; the second word may then be missing.
 
 An ordinary Tap is judged by comparing the screen before and after it. Android's own
 text cursor handle goes by itself a few seconds after a touch, and a selection handle
@@ -7257,7 +7261,8 @@ typed `hunter-canary`, and `SCHMIDT` for the runtime input `anna.schmidt@example
 blocks, the decision to withhold a picture or video and the decision to read a
 [drawn text](#drawn-text-on-ios) compare fragments as typed. The failure codes QaReN reads back,
 such as `UNVERIFIED_FILL`, and its identity tokens stay readable when only a fragment matches
-them, unless the value contains the whole code or token. Fragment masks do not establish
+them, unless the value contains the whole code or token. The same holds for the codes and words
+that name a [refused iOS Tap](#refused-ios-tap), in that sentence only. Fragment masks do not establish
 complete-value identity in model comparisons.
 Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
 or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` and

@@ -9,12 +9,13 @@ import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
 import * as pressRetry from '../../../dist/qa/press-retry.js';
-import { pressRetryDetail } from '../../../dist/qa/press-retry.js';
+import { LIVE_HIT_REFUSAL_WORDS } from '../../../dist/qa/live-hit.js';
+import { IOS_TAP_REFUSAL_WORDS, pressRetryDetail } from '../../../dist/qa/press-retry.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../../../dist/lifecycle/settle.js';
 import type { LedgerRow } from '../../../dist/qa/ledger.js';
-import { HandlerError } from '../../../dist/qa/adapt.js';
+import { describeError, HandlerError } from '../../../dist/qa/adapt.js';
 import { attested, permissionPromptReply, type PromptReply } from './platform-presence-fixtures.ts';
-import { capturePrivateScreen, ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { capturePrivateScreen, MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { runPlan, walkBlock, type ActResult, type WalkerDeps } from '../../../dist/qa/walker.js';
@@ -657,6 +658,73 @@ for (const [name, runtimeInput, value, result, fixed] of [
     assert.equal(ledger.steps[0].reason, fixed);
     assert.deepEqual(f.actions, []);
   });
+
+// Source: the agreed limit of input masking for a refused Tap. A value that shares only letters with QaReN's own
+// refusal words hides none of them; a value that is such a word, or holds one whole, still hides it.
+const RUNNER_REFUSAL =
+  'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.';
+for (const [value, named, code = 'ACTION_OUTCOME_UNCERTAIN:'] of [
+  ['liveLINE9', 'LIVE_HIT_UNPROVEN: deadline'],
+  ['deadline', 'LIVE_HIT_UNPROVEN'],
+  ['Deadline-77', 'LIVE_HIT_UNPROVEN'],
+  // This value also shares `_UN` with the step's own code, which is not a refusal word and stays hidden.
+  ['live_hit_unproven-77', `${MASK} deadline`, MASK],
+] as const)
+  for (const tier of ['SECRET', 'TEST-PII'] as const)
+    test(`a refused Tap beside the ${tier} input ${value} names ${named}`, async () => {
+      const privacy = new ObservedPrivacy();
+      const inputs = new RunInputs(
+        { TOKEN: value },
+        ['TOKEN'],
+        privacy,
+        tier === 'TEST-PII' ? ['TOKEN'] : [],
+      );
+      const wire: string[] = [];
+      const ledger = await withInputs(inputs, () => {
+        const { code, message } = describeError(
+          new HandlerError('LIVE_HIT_UNPROVEN', RUNNER_REFUSAL),
+        );
+        const f = queued([draft], refused(`${code}: ${message}`));
+        f.deps.privacy = privacy;
+        return runPlan(plan(), f.deps);
+      });
+      const detail = `${code} No effect was observed within the window. The iOS runner refused the Tap: ${named}. The original action was never sent.`;
+      assert.equal(ledger.steps[0].reason, detail);
+      assert.equal(ledger.failure?.seen, detail);
+      createWriter((line) => wire.push(line), 'press-test').result(resultForWalk(ledger, 'lease'));
+      assert.equal(JSON.parse(wire[0]).payload.failure.seen, detail);
+    });
+
+test('every refusal a Tap can name stays whole beside a value that shares any three of its letters', () => {
+  for (const refusal of [
+    'APP_ALERT_INTERRUPTION',
+    'TARGET_MOVED_BEFORE_DISPATCH',
+    ...LIVE_HIT_REFUSAL_WORDS.map((word) => `LIVE_HIT_UNPROVEN: ${word}`),
+  ]) {
+    const detail = pressRetryDetail('press-retry-no-effect', 'none', false, refusal);
+    for (const word of refusal.split(': '))
+      for (let at = 0; at + 3 <= word.length; at++) {
+        const value = `${word.slice(at, at + 3).toLowerCase()}#7`;
+        const inputs = new RunInputs({ TOKEN: value }, ['TOKEN'], new ObservedPrivacy());
+        assert.ok(
+          inputs
+            .redactDeclared(detail, IOS_TAP_REFUSAL_WORDS)
+            .includes(` the Tap: ${refusal}. `),
+          `${value} in ${refusal}`,
+        );
+      }
+  }
+});
+
+test('a value that shares letters with refusal words hides them in app text and runner messages', () => {
+  const privacy = new ObservedPrivacy();
+  new RunInputs({ TOKEN: 'liveLINE9' }, ['TOKEN'], privacy);
+  assert.equal(privacy.redact('Payment deadline: Friday'), `Payment ${MASK} Friday`);
+  assert.equal(
+    privacy.redact(RUNNER_REFUSAL),
+    `${MASK} ${MASK} ${MASK} target activation unavailable; no tap was performed.`,
+  );
+});
 
 const diagnostic = {
   kind: 'press-retry',

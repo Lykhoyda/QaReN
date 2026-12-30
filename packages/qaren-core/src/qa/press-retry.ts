@@ -81,6 +81,9 @@ export function pressRetryDetail(
   ].join(' ');
 }
 
+/** The only words of a fixed Press detail that a value sharing just letters with them leaves readable. */
+export const IOS_TAP_REFUSAL_WORDS = [...IOS_TAP_REFUSAL_CODES, ...LIVE_HIT_REFUSAL_WORDS];
+
 const IOS_TAP_REFUSALS = [
   ...IOS_TAP_REFUSAL_CODES,
   ...LIVE_HIT_REFUSAL_WORDS.map((word) => `LIVE_HIT_UNPROVEN: ${word}`),

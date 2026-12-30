@@ -184,13 +184,18 @@ export class RunInputs {
   logMask(): ReturnType<ObservedPrivacy['logMask']> {
     return this.#privacy.logMask();
   }
-  redactDeclared(text: string): string {
+  /** Whether QaReN may print a word it wrote itself: a value that only shares letters with the word does not hide it. */
+  showsOwnWord(word: string): boolean {
+    return this.#privacy.redact(word, true, 'durable', { ownWords: [word] }) === word;
+  }
+  redactDeclared(text: string, ownWords?: readonly string[]): string {
     const values = this.#maskedValues();
     return matchPrivate(
       text,
       {
         fragments: values,
         values: values.map((value) => ({ text: value, provenance: 'input' })),
+        ownWords,
       },
       'durable',
     ).text;

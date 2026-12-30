@@ -48,6 +48,7 @@ import {
   promptSignature,
   PressRetryEvidence,
   pressRetryDetail,
+  IOS_TAP_REFUSAL_WORDS,
   iosTapRefusal,
   isFixedPressRetryDetail,
   KEYBOARD_CLOSED_FIRST,
@@ -13082,7 +13083,7 @@ export async function runPlan(
       // Late observations cannot rewrite closed Press explanations. Apply the declared input mask
       // when the run has a runtime input namespace, as the wire and receipt do.
       if (typeof reason === 'string' && isFixedPressRetryDetail(reason))
-        return currentInputs()?.redactDeclared(reason) ?? reason;
+        return currentInputs()?.redactDeclared(reason, IOS_TAP_REFUSAL_WORDS) ?? reason;
       return renderForRun(reason, privacy);
     };
     // Before any block or result is written: an open process gap gets its last read, and what it proves replaces the
