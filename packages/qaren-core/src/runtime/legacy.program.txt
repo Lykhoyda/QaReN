@@ -12,6 +12,7 @@
   var QA_POINTER_EVENTS = __rt.QA_POINTER_EVENTS;
   var qaStyleFact = __rt.qaStyleFact;
   var qaDrawFacts = __rt.qaDrawFacts;
+  var qaFade = __rt.qaFade;
   var qaHostType = __rt.qaHostType;
   var imageSourcePlaceholderFacts = __rt.imageSourcePlaceholderFacts;
   var HOST_KIND_LOOKUP = __rt.HOST_KIND_LOOKUP;
@@ -1016,7 +1017,7 @@
             if (!measured) { settle(true); return; }
             if ([x, y, width, height].every(function(v) { return typeof v === 'number' && Number.isFinite(v); }) && width >= 0 && height >= 0) {
               measured.node.rect = { x: x, y: y, width: width, height: height };
-              if (measured.flat = measured.requiredMeasurement && !(width && height)) measured.hostType !== 'RCTText' ? flat = 1 : asked || (evidence.complete = false);
+              if ((measured.flat = measured.requiredMeasurement && !(width && height)) && measured.hostType !== 'RCTText') flat = 1;
             } else if (measured.requiredMeasurement) evidence.complete = false;
             active--;
             Promise.resolve().then(pump);
@@ -1373,6 +1374,8 @@
           if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;
           if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;
           if (touchKnown && touch.draw.clips) host.clips = true;
+          var fade = fadeBudget && touchKnown && qaFade(fiber, fadeBudget);
+          if (fade) host.fade = fade;
         } catch (_) {}
         hostEvidence.hosts.push(host);
         hostTouchKnown[hostEvidence.hosts.length - 1] = touchKnown;
@@ -1391,6 +1394,7 @@
       var iSeen = new WeakSet();
       var iScanned = 0;
       var iStart = Date.now();
+      var fadeBudget = opts.typographyEvidence === true && typography ? { visits: 16384, until: typography.deadline } : null;
       var iEnqueued = iQueue.length;
       var iEnqueueTruncated = false;
       var iPruned = 0;

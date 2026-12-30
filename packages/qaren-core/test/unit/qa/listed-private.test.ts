@@ -452,6 +452,7 @@ const coveredWait = async (everyView?: () => Promise<Screen>): Promise<Scenario>
           ...every,
           elements: [...every.elements, element('@greeting', 'Welcome, Robin', { kind: 'text' })],
         })),
+      dragStart: () => assert.fail('a Wait does not scroll'),
     };
     return { deps, plan: '1. Wait for "profile-note-0" to appear' };
   };

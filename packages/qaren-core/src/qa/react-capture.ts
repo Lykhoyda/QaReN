@@ -224,7 +224,8 @@ function publicObservation(tree: unknown, absent?: string): ReactObservation {
   });
   return {
     interactive,
-    hostEvidence,
+    // As the app replied: whoever takes it validates it again, and validation refuses the mark that it sets itself.
+    hostEvidence: value.hostEvidence,
     ...(absent === undefined ? {} : { wordsOf: absent }),
     truncated: false,
     verdict: { state: 'ok', path: 'interactive', complete: true },

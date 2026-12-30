@@ -1,3 +1,4 @@
+import { isHostFiber } from './host-kind.js';
 import { qaData, qaStyleFact } from './read.js';
 import type { FiberLike } from './types.js';
 
@@ -101,4 +102,64 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
     parentKeepsChildren(fiber);
   // The renderer keeps zIndex as a C++ int, which drops the fraction toward zero: 1.9 is 1 and -1.9 is -1.
   return { zIndex: raised && Math.trunc(raised), positionStatic, ownLayer, clips };
+}
+
+/** What one read of React may still spend on the styles of owners. */
+export interface FadeBudget {
+  visits: number;
+  until: number;
+}
+
+const MAX_STYLE_PARTS = 128;
+
+function spend(budget: FadeBudget): void {
+  if (--budget.visits < 0 || Date.now() >= budget.until) throw new Error('Capture refused');
+}
+
+// Reanimated's hooks, shared values and CSS animations. A React Native Animated node holds a graph, and writes its last
+// value back to React, so what it holds is not looked at.
+function setPastReact(style: unknown, budget: FadeBudget): boolean {
+  const seen = new WeakSet<object>();
+  const pending: unknown[] = [style];
+  for (let parts = 0; pending.length; ) {
+    const value = pending.pop();
+    if (value == null || typeof value !== 'object' || seen.has(value)) continue;
+    spend(budget);
+    seen.add(value);
+    if (
+      'viewDescriptors' in value ||
+      '_isReanimatedSharedValue' in value ||
+      'animationName' in value
+    )
+      return true;
+    if ('__getValue' in value) continue;
+    const keys = Object.keys(value);
+    if (++parts > MAX_STYLE_PARTS || keys.length > MAX_STYLE_PARTS) return true;
+    for (const key of keys) pending.push(qaData(value, key, true));
+  }
+  return false;
+}
+
+/**
+ * Whether iOS passes a touch on a host, and on all it holds, to what lies behind: 'out' under an opacity of 0.01, as
+ * Fabric's own hit test has it, and 'unknown' when Reanimated gives the host its style on the phone or the budget does
+ * not reach to tell. The renderer before Fabric takes touches at any opacity.
+ */
+export function qaFade(fiber: FiberLike, budget: FadeBudget): 'out' | 'unknown' | null {
+  try {
+    let owner = qaData(fiber, 'return') as FiberLike | null;
+    while (owner && !isHostFiber(owner)) {
+      spend(budget);
+      const props = qaData(owner, 'memoizedProps', true);
+      if (props != null && typeof props === 'object')
+        for (const key of ['style', 'animatedProps'])
+          if (setPastReact(qaData(props, key, true), budget)) return 'unknown';
+      owner = qaData(owner, 'return') as FiberLike | null;
+    }
+    const style = qaData(qaData(fiber, 'memoizedProps', true), 'style', true);
+    const opacity = qaStyleFact(style, 'opacity', 0);
+    return typeof opacity === 'number' && opacity < 0.01 && !beforeFabric(fiber) ? 'out' : null;
+  } catch {
+    return 'unknown';
+  }
 }

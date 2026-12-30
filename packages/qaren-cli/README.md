@@ -6043,10 +6043,11 @@ container, a quoted scroll-until therefore reads React's layout before each drag
 view takes the touches on the middle of the list, the step sends no drag. It looks again
 every half second, for up to 15 s within the step's own time, because a loading or
 closing view may leave by itself; then it drags the list as usual. A cover that comes
-after a drag gets 15 s of its own only if iOS listed no scroll container when that drag
-went out. A layout read that fails or leaves something out does not count as the cover
-having left. A cover that stays fails the step with `SCROLL_CONTAINER_UNREACHABLE`,
-cause `scroll_container_unreachable` and `scrollBand.status: "unreachable"`. The message
+after a drag gets 15 s of its own if iOS listed no scroll container when that drag
+went out, or if iOS still lists the list under that cover. A read that fails or leaves
+something out, such as the frame of the list or of the cover, does not count as the cover
+having left. A cover that stays fails the step with `SCROLL_CONTAINER_UNREACHABLE`, cause
+`scroll_container_unreachable` and `scrollBand.status: "unreachable"`. The message
 says what covers the list: a React Native `Modal`, a native sheet or a screen shown over
 this one, each with the first testID inside it; or a view, by its testID or else by its
 frame. Close the cover in an earlier step, for example with a Tap on its close control.
@@ -6055,18 +6056,61 @@ is missing. A saved step whose stored testID is not on the screen waits those 15
 once. The [walk from the plan's words](#saved-blocks) that follows looks for them once and
 sends no drag: it passes if they are on the screen, and otherwise the step fails as above.
 
-The step keeps the centred window drag when no layout read has named a cover:
+iOS 27.2 keeps listing the list under some views that draw nothing, such as a full-screen
+see-through `Pressable` without a testID. A quoted scroll-until in any direction therefore
+reads React's layout before each drag on a list that iOS lists too, and asks which view
+takes the touch at the point where that drag starts. A view over the list there stops the
+step as above. A small see-through view elsewhere over the list does not.
+
+In a pager, an up or down drag scrolls the list on the page, not the pager, so the step
+asks about that list. This also holds while iOS lists only the pager, or does not
+list the target yet. Where the views that iOS lists leave no room for a drag, the step
+asks about the point where a drag on the whole list would start. It names a cover there
+instead of refusing with `SCROLL_BAND_TOO_SMALL`.
+
+iOS lists the text of a web page, but not the page as something that scrolls. A cover that
+the step has named over a list that iOS lists can stay open behind such a page, or hold
+it. From then on the step reads React's layout before each drag that only a web page can
+take, and sends the drag only when React proves that it starts on one. A scroll down without
+a keyboard starts about 62% of the way down the screen, and a scroll up starts higher.
+Nothing is proven when the page begins below that point, lets touches through, or is inside
+an accessible group or a view with `pointerEvents="box-only"`. The same holds when another
+view may lie over the page there, or when the drag would miss a web page that another tab
+keeps open. The step then waits up to 15 s and fails as above, naming the cover it last
+named.
+
+The step keeps the centred window drag, or its drag on the list that iOS lists, when no
+layout read has named a cover:
 
 - An [installed release build](#test-an-installed-release-build) has no React layout to
   read, and neither has a screen with 1,000 views or more or a read that takes over 1 s.
 - An unquoted target.
 - A target that iOS lists although it lists no scroll container, and a cover with a web
   view in it: a drag on the cover may bring the target. It can also land beside the web
-  view, and close a background that closes on a press.
+  view, and close a background that closes on a press. This also ends the wait for a cover
+  that the step named while iOS listed no scroll container.
 - A view over a list inside an accessible group, which iOS never lists. A `Modal` or a
   sheet over such a list still counts.
 - A native sheet of another library than `react-native-screens` or
   `@lodev09/react-native-true-sheet`, unless React lays it out over the list.
+- A list that iOS lists, under a view that React does not prove to take the touch. This is
+  any view that Reanimated styles, such as a dimmed background that it fades in, because
+  React does not know its opacity on the phone. It is also a picture, a text, or a native
+  view of another library, such as a blurred layer from `expo-blur` or the `Pressable` of
+  `react-native-gesture-handler`. A drag can then still land on that view. It can close the
+  view, and the step can then pass on the uncovered list; or the step fails and does not
+  name the view. The step does name another view between it and the list that is sure to
+  take the touch, but not under a web page.
+- A target in a web page, before the step has named a cover. A scroll down without a
+  keyboard starts about 62% of the way down the screen, so beside a web page that begins
+  lower it can land on another view and close it. Once the step has named a cover over a
+  list that iOS lists, it sends no drag beside such a page: it fails with
+  `SCROLL_CONTAINER_UNREACHABLE` and names that cover, even if it has left.
+- A list that iOS lists, inside a page that scrolls up and down and holds the cover too:
+  an up or down drag scrolls that page, and that may bring the target.
+- A list that iOS lists, while React has another list at the same place that nothing
+  covers, such as the list of a tab that does not show. A testID of its own on the list,
+  or on its pager, tells the two apart.
 
 A cover's own list inside an accessible group is not scrolled either when the page behind
 the cover has a list too. iOS lists neither of them, so the step names the cover and sends
@@ -6075,18 +6119,14 @@ drags there. It aims near the middle of the screen without looking for a row, so
 miss that list and land on a background that closes on a press. If nothing changes, it may
 drag once more.
 
-On a list that iOS still lists under a cover, the band rules above apply, and they know
-only the views that iOS lists. Under some full-screen views, such as a see-through
-`Pressable` without a testID, iOS 27.2 lists the list but not the view over it. The step
-then drags on that view, which can close it, and can pass on the uncovered list. Close
-such a view in a step before the scroll. The step also does not look for a cover while
-iOS lists any other scroll view, such as the pager around a page or a row of filter
-chips above the covered list. It drags that scroll view as before, and in a pager the
-drag can land on the cover. If iOS listed the list when a drag went out and a cover then
-hides it, the step ends at once with the refusal `SCROLL_NAVIGATED`. It sends nothing
-more and does not name the cover, because the drag itself may have opened it. When the
-page in front has no list but a page kept behind it has one, a cover over both is named
-as covering that list.
+On a list that iOS lists, the band rules above apply first, and they know only the views
+that iOS lists. The step does not look for a cover over a list that iOS leaves out while
+iOS lists another scroll view beside it, such as a row of filter chips above the covered
+list. It drags that scroll view as before. If iOS listed the list when a drag went out
+and leaves it out after a cover came, the step ends at once with the refusal
+`SCROLL_NAVIGATED`. It sends nothing more and does not name the cover, because the drag
+itself may have opened it. When the page in front has no list but a page kept behind it
+has one, a cover over both is named as covering that list.
 
 On Android, scroll-until ignores one view: the full-screen layer that Expo's
 dev menu keeps in a development build's window while it shows nothing. Android

@@ -18,7 +18,7 @@ import {
 } from './screen.js';
 import { OWN_WORDS, readFor } from './absent-words.js';
 import { ANDROID_FRAME_TOLERANCE_PX, hostPath, MODAL_HOST_TYPES } from './host-association.js';
-import { sizeless, type HostTypography } from './host-typography.js';
+import { readWhole, sizeless, type HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
 
 export type LiteralVerdict = 'pass' | 'unsure' | 'fail';
@@ -375,9 +375,6 @@ const BESIDE_FLAT: ReadonlySet<string> = new Set([
 const isOpenSheet = ({ nodes }: HostTypography, at: number): boolean =>
   nodes[at].hostType === 'TrueSheetView' && nodes.some((n) => n.parentHostIndex === at);
 
-// Nothing cut the read short but texts without a size, whose words the app compares.
-const readWhole = ({ complete, zeroSizeOnly }: HostTypography): boolean =>
-  complete || zeroSizeOnly === true;
 // A text, or in a whole read a view with a testID, laid out with no width or no height: the native tree may leave it
 // out, so the app compares its own words. What is inside such a view can still be drawn: doubtedBesideFlat.
 const collapsed = (

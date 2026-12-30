@@ -62,6 +62,7 @@ async function run(
       return now('layout').layout;
     },
     everyView: async () => assert.fail('a Tap or a Fill reads the screen itself'),
+    dragStart: () => assert.fail('a Tap or a Fill does not scroll'),
   };
   // As the Fill handler does: it finds its field by the ref the newest reading gave it, passes a value that is there
   // already, and sends nothing when its tap is withheld, unless the field is empty and has a point that may be tapped.

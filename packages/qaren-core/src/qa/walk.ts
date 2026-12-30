@@ -81,6 +81,7 @@ import {
   extractMutationDisposition,
   createDevicePressHandler,
   createDeviceScrollHandler,
+  scrollDrag,
   createDeviceDrawHandler,
   dismissKeyboardForQa,
   dismissViaJs,
@@ -1819,6 +1820,8 @@ export async function openSession(
                   validateReactHostEvidence((await captureQaReact(cdp, true)).hostEvidence),
                 ),
               ),
+            dragStart: (direction, distance, within) =>
+              scrollDrag(scrollArgs(direction, distance, within)).coords,
             everyView: (budgetMs?: number) =>
               stop.track(() =>
                 boundedCapture(budgetMs, () =>

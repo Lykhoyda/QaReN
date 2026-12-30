@@ -18,8 +18,9 @@ type BlockText = {
 export interface HostTypography {
   version: 1;
   complete: boolean;
-  // Not complete, and only because a text has no width or no height. An absence read compares that text's
-  // words instead; every other use still treats the read as incomplete. Set by markZeroSize, never by the app.
+  // Not complete, and only because a text has no width or no height. Two uses go on with such a read: an absence read
+  // compares that text's words instead, and what covers a list does not depend on it, since it takes no touch. Every
+  // other use still treats the read as incomplete. Set by markZeroSize, never by the app.
   zeroSizeOnly?: true;
   durationMs: number;
   coordinateSpace: 'window-points';
@@ -188,7 +189,11 @@ export function validateHostTypography(
 export const sizeless = ({ rect }: HostTypography['nodes'][number]): boolean =>
   rect?.width === 0 || rect?.height === 0;
 
-// An absence read answers for a text without a size, so the app leaves that read complete; no other use may rely on it.
+/** Nothing cut the read short but texts without a size. */
+export const readWhole = ({ complete, zeroSizeOnly }: HostTypography): boolean =>
+  complete || zeroSizeOnly === true;
+
+// The app leaves a read with a text without a size complete, so every use has to be told of that text here.
 export function markZeroSize(typography: HostTypography): HostTypography {
   const flat = typography.nodes.some((node) => node.hostType === 'RCTText' && sizeless(node));
   return typography.complete && flat
