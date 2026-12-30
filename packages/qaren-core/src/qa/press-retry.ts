@@ -55,8 +55,6 @@ export const KEYBOARD_CLOSED_FIRST =
 // The refusals of an unsent iOS Tap that reach the observation window; the others end the step before it.
 const IOS_TAP_REFUSAL_CODES = [
   'APP_ALERT_INTERRUPTION',
-  'FOCUS_TARGET_OCCLUDED',
-  'KEYBOARD_DISMISS_FAILED',
   'LIVE_HIT_UNPROVEN',
   'TARGET_MOVED_BEFORE_DISPATCH',
 ] as const;

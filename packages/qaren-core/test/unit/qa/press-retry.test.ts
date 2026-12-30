@@ -126,8 +126,9 @@ function rig(read: (index: number, time: number, sent: number) => Screen, result
     async press(ref, context) {
       context.authorize();
       sends.push(ref);
-      if (result.mutation !== 'none' && result.executed !== false) deliveries++;
-      return sends.length === 1 ? result : { ok: true, proven: true };
+      const reply: ActResult = sends.length === 1 ? result : { ok: true, proven: true };
+      if (reply.mutation !== 'none' && reply.executed !== false) deliveries++;
+      return reply;
     },
     async fill() {
       actions.push('fill');
@@ -351,7 +352,7 @@ for (const [name, error, named] of [
     const f = queued([draft], refused(error));
     const ledger = await runPlan(plan(), f.deps);
     assert.deepEqual(f.sends, ['@old']);
-    assert.equal(f.deliveries(), 0);
+    assert.equal(f.events[0].firstDisposition, 'none');
     assert.equal(
       ledger.failure?.seen,
       `${NO_EFFECT}${named ? ` The iOS runner refused the Tap: ${named}.` : ''} The original action was never sent.`,
@@ -369,12 +370,7 @@ test('a Tap that may have acted names no refusal', async () => {
 });
 
 test('a Tap that Android refused names no iOS runner', async () => {
-  const f = queued(
-    [draft],
-    refused(
-      'KEYBOARD_DISMISS_FAILED: KEYBOARD_DISMISS_FAILED: no dismissal tier proved the keyboard hidden; it was still visible or its state could not be established.',
-    ),
-  );
+  const f = queued([draft], moved);
   f.deps.platform = 'android';
   const ledger = await runPlan(plan(), f.deps);
   assert.equal(ledger.failure?.seen, `${NO_EFFECT} The original action was never sent.`);
