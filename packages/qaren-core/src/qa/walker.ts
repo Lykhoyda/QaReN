@@ -81,6 +81,7 @@ import {
   cropImage,
   cropPng,
   decodePng,
+  paintOver,
   stablePixelChange,
   type PixelCrop,
   type PixelScale,
@@ -158,6 +159,8 @@ import {
   type Screen,
   type NativeNode,
   type VisibilityBlockerDiagnostic,
+  pressChangedScreen,
+  textHandleFrames,
   screenSignature,
   firstTouchOf,
   onKeyboard,
@@ -7663,7 +7666,11 @@ async function walkBlockScoped(
     hiddenTried = false;
     hiddenTap = undefined;
     let pixelBaseline:
-      | { target: NonNullable<ReturnType<typeof pixelTarget>>; crop: PixelCrop }
+      | {
+          target: NonNullable<ReturnType<typeof pixelTarget>>;
+          crop: PixelCrop;
+          handles: ReturnType<typeof textHandleFrames>;
+        }
       | undefined;
     // The pre-send baseline's own refusal: the planned press never left, so only a front check may follow.
     let pixelMoved: QaDispatchError | undefined;
@@ -10162,6 +10169,10 @@ async function walkBlockScoped(
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
                   const shot = await pixelShot(item, target, true);
+                  // The handle can leave between the picture and either read around it.
+                  const handles = [before.screen, shot.observation?.screen].flatMap((screen) =>
+                    screen ? textHandleFrames(screen) : [],
+                  );
                   if (!shot.stable)
                     throw (pixelMoved = new QaDispatchError(
                       'TARGET_MOVED_BEFORE_DISPATCH',
@@ -10172,7 +10183,7 @@ async function walkBlockScoped(
                     element = pixelTarget(before.screen, target.target)!.target;
                     ref = element.ref;
                   }
-                  if (shot.crop) pixelBaseline = { target, crop: shot.crop };
+                  if (shot.crop) pixelBaseline = { target, crop: shot.crop, handles };
                 }
                 pixelBaselineTaken = true;
               }
@@ -10985,7 +10996,7 @@ async function walkBlockScoped(
               pressMayHaveActed &&
               !act!.proven &&
               after.screen.front === 'dialog' &&
-              screenSignature(after.screen) === screenSignature(before.screen)
+              !pressChangedScreen(before.screen, after.screen)
             ) {
               metric('readback', after);
               const result = await observeLatePress(
@@ -11005,7 +11016,9 @@ async function walkBlockScoped(
           let changed =
             selectionTarget && !selectionExited && !(!act!.ok && act!.mutation === 'none')
               ? selectionProven
-              : screenSignature(after.screen) !== screenSignature(before.screen);
+              : item.kind === 'press'
+                ? pressChangedScreen(before.screen, after.screen)
+                : screenSignature(after.screen) !== screenSignature(before.screen);
           const afterTarget = element && after.screen.elements.find((e) => e.ref === element!.ref);
           // shortcut: single-choice and multi-select are indistinguishable from capture evidence; revisit if a role fact lands
           const staysSelected =
@@ -11044,7 +11057,11 @@ async function walkBlockScoped(
                   );
                   usable(verified, item);
                   if (samePixelTarget(pixelTarget(verified.screen, baseline.target), baseline))
-                    changed = stablePixelChange(pixelBaseline.crop, first.crop, second.crop);
+                    changed = stablePixelChange(
+                      paintOver(pixelBaseline.crop, pixelBaseline.handles),
+                      paintOver(first.crop, pixelBaseline.handles),
+                      paintOver(second.crop, pixelBaseline.handles),
+                    );
                 }
               }
             }

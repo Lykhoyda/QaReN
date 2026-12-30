@@ -12,7 +12,7 @@ import {
 import { exactIdentities, sameIdentity } from './identity.js';
 import type { Item, Step, Target } from './plan.js';
 import { elementSelector, prepareTarget, ResolutionError, targetEvidence } from './resolve.js';
-import { elementFrame, screenSignature, type Element, type Screen } from './screen.js';
+import { elementFrame, pressChangedScreen, type Element, type Screen } from './screen.js';
 
 export const PRESS_RETRY_WINDOW_MS = 4_000;
 export const PRESS_RETRY_READS = 8;
@@ -244,7 +244,7 @@ export class PressRetryEvidence {
   private expectedDialog = false;
   private appSignatureChanged: boolean;
   private lastReadStill = false;
-  private readonly signature?: string;
+  private readonly beforeApp: boolean;
   private previousVote?: string;
 
   constructor(
@@ -256,17 +256,17 @@ export class PressRetryEvidence {
     // The first readback showed nothing but the keyboard gone, and a scroll view takes the first touch here.
     private keyboardOnly = false,
   ) {
-    const beforeApp = appFront(before);
+    this.beforeApp = appFront(before);
     const firstApp = first !== undefined && appFront(first);
-    this.signature = beforeApp ? screenSignature(before) : undefined;
-    this.initialUnchanged = firstApp && this.signature === screenSignature(first);
+    this.initialUnchanged = this.beforeApp && firstApp && !pressChangedScreen(before, first);
     this.initialDialog = first?.front === 'dialog';
-    this.proofEligible = beforeApp && (disposition === 'possible' || disposition === 'observed');
+    this.proofEligible =
+      this.beforeApp && (disposition === 'possible' || disposition === 'observed');
     this.expectedDialog = this.initialDialog && next?.kind === 'dialog';
     this.unexpectedFront =
       (first !== undefined && first.front !== before.front && !this.expectedDialog) ||
       (this.initialDialog && !this.expectedDialog);
-    this.appSignatureChanged = beforeApp && firstApp && !this.initialUnchanged;
+    this.appSignatureChanged = this.beforeApp && firstApp && !this.initialUnchanged;
   }
 
   get screenChanged(): boolean {
@@ -285,12 +285,10 @@ export class PressRetryEvidence {
     if (this.keyboardOnly) this.keyboardOnly = onlyKeyboardClosed(this.before, current);
     if (appFront(current)) {
       const change = targetChange(this.original, current);
-      const signature = screenSignature(current);
-      if (this.signature !== undefined && signature !== this.signature)
-        this.appSignatureChanged = true;
+      const changed = pressChangedScreen(this.before, current);
+      if (this.beforeApp && changed) this.appSignatureChanged = true;
       if (change === 'changed') this.targetChanged = true;
-      this.lastReadStill =
-        this.initialUnchanged && signature === this.signature && change === 'unchanged';
+      this.lastReadStill = this.initialUnchanged && !changed && change === 'unchanged';
       if (this.proofEligible && this.first)
         vote = appVote(this.next, this.before, this.first, current);
     } else if (current.front === 'dialog' && this.next?.kind === 'dialog') {

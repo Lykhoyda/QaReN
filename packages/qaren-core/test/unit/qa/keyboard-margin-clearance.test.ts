@@ -1749,3 +1749,31 @@ test('B0 parity keeps verdicts and dependency calls', async (t) => {
     assert.match(result.path, id ? /^replay$/ : /^replay→walk@/);
   }
 });
+
+// Android removes its text handle about four seconds after a touch, whatever the tap being judged did.
+for (const [name, before, after, outcome] of [
+  ['only the text handle left', { extra: [TEXT_HANDLE] }, {}, 'fail'],
+  ['the text handle stayed', { extra: [TEXT_HANDLE] }, { extra: [TEXT_HANDLE] }, 'fail'],
+  [
+    'the text handle left and the app changed',
+    { title: 'Step 1', extra: [TEXT_HANDLE] },
+    { title: 'Step 2' },
+    'pass',
+  ],
+  ['only the text handle appeared', {}, { extra: [TEXT_HANDLE] }, 'pass'],
+  ['an app element with the same testID left', { extra: [SAME_ID] }, {}, 'pass'],
+] as [string, Shape, Shape, 'pass' | 'fail'][]) {
+  test(`an Android tap after which ${name}: ${outcome}`, async () => {
+    const f = androidDevice(screen({ keyboard: false, rect: ABOVE, ...before }));
+    f.deps.press = async (_ref, context) => {
+      context.authorize();
+      f.calls.push('press');
+      f.show(screen({ keyboard: false, rect: ABOVE, ...after }));
+      return { ok: true, proven: false };
+    };
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(count(f, 'press'), 1, JSON.stringify(result));
+    assert.equal(result.block.outcome, outcome, JSON.stringify(result.failure));
+    if (outcome === 'fail') assert.equal(result.failure?.subreason, 'press-retry-no-effect');
+  });
+}

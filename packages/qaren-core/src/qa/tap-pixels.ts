@@ -170,6 +170,24 @@ export function cropImage(
   };
 }
 
+// The crop with these areas painted black, so that crops painted alike never differ there.
+export function paintOver(
+  crop: PixelCrop,
+  areas: { x: number; y: number; width: number; height: number }[],
+): PixelCrop {
+  const rgb = crop.rgb.slice();
+  for (const area of areas) {
+    const left = Math.max(0, Math.floor(area.x * crop.scale) - crop.x);
+    const right = Math.min(crop.width, Math.ceil((area.x + area.width) * crop.scale) - crop.x);
+    const top = Math.max(0, Math.floor(area.y * crop.scale) - crop.y);
+    const bottom = Math.min(crop.height, Math.ceil((area.y + area.height) * crop.scale) - crop.y);
+    if (left >= right) continue;
+    for (let row = top; row < bottom; row++)
+      rgb.fill(0, (row * crop.width + left) * 3, (row * crop.width + right) * 3);
+  }
+  return { ...crop, rgb };
+}
+
 export function changedPixels(a: PixelCrop, b: PixelCrop): number | undefined {
   if (
     a.x !== b.x ||

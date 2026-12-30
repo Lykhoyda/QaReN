@@ -2433,6 +2433,20 @@ export function screenSignature(screen: Screen): string {
   });
 }
 
+// Android's cursor handle goes by itself a few seconds after a touch, and a selection handle goes with its
+// selection, so a handle that went away is no sign that a press worked. One that appeared counts: it can be all
+// that a press on a focused field shows.
+export function pressChangedScreen(before: Screen, after: Screen): boolean {
+  const compared = after.elements.some((e) => textHandles.has(e))
+    ? before
+    : { ...before, elements: before.elements.filter((e) => !textHandles.has(e)) };
+  return screenSignature(after) !== screenSignature(compared);
+}
+
+export function textHandleFrames(screen: Screen): NonNullable<NativeNode['rect']>[] {
+  return screen.elements.flatMap((e) => (textHandles.has(e) ? (elementFrame(e) ?? []) : []));
+}
+
 // The iOS runner sends an app's alert and action sheet as raw XCUIElement types 7 and 5.
 function isAppAlertType(type: string | undefined): boolean {
   return type === 'Alert' || type === 'Element(7)' || type === 'Element(5)';

@@ -3557,6 +3557,12 @@ took effect. The `press-retry` diagnostic contains closed outcomes, counts,
 and evidence flags; `confirmingRead` records whether the capture after the
 window started. Network idle is recorded as unknown.
 
+An ordinary Tap is judged by comparing the screen before and after it. Android's own
+text cursor handle goes by itself a few seconds after a touch, and a selection handle
+goes with its selection, so a handle that went away is no sign that the Tap worked, in
+the first readback and in the window above. A handle that appears counts, as it can be all that a Tap on a
+focused field shows, and so does any change of the app's own screen.
+
 For an iOS native-backed button outside an alert, not reported selected, inside
 a scroll container no taller than three times the target's height and with a visible enabled button
 beside it on the same row, QaReN requires the target to be re-identified as
@@ -3696,6 +3702,12 @@ selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;
 a missing or ineligible target, or any change to its scale, x, y, width or height,
 withholds pixel proof, including a delayed reflow after the post-tap tree capture.
+On an Android display with a density other than 1, the crops do not show the target yet:
+its frame is already in pixels and is multiplied by the density again, so they are cut
+from another part of the screen, or not at all. The comparison is meant to leave out the
+area of an Android text cursor or selection handle, which can leave whatever the Tap did,
+but that area is misplaced in the same way, so a handle that leaves can still count as a
+pixel change there.
 The two control crops must agree and differ sufficiently from the
 original baseline; an unchanged selected chip or an unstable animation supplies
 no pixel proof. The [pixel comparator](../qaren-core/src/qa/tap-pixels.ts) owns
@@ -5409,7 +5421,7 @@ scroll-until uses it, as the [clearance contract](#occluded-taps-and-focus) desc
 An Android QA snapshot node carries `textHandle` only when its full resource id
 is `android:id/insertion_handle`, `android:id/selection_start_handle` or
 `android:id/selection_end_handle`, the platform's own text cursor and selection
-handles. Its use is defined in the [clearance contract](#occluded-taps-and-focus).
+handles. Its uses are defined under [occluded taps and focus](#occluded-taps-and-focus).
 
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
