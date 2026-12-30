@@ -491,6 +491,7 @@ fn dry_run_receipt(
         "planned",
         timefmt::iso8601_utc(runner.now_epoch_ms()),
     );
+    receipt.dry_run = true;
     let mut not_checked = not_checked.to_string();
     if req.app_file.is_some() {
         not_checked.push_str(NOT_CHECKED_APK);

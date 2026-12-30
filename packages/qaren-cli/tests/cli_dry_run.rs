@@ -1676,6 +1676,21 @@ fn a_recorder_writes_nothing_through_a_log_that_leads_elsewhere() {
 }
 
 // Intent: the dry run gives the refusal the run gives, and without a model key it names the lines the model must read.
+// Only a dry run's receipt keeps field names a key spells; every other receipt masks them.
+#[test]
+fn a_normal_receipt_masks_a_model_key_that_spells_a_field_name() {
+    let app = OfflineApp::new("1. Wait for \"Claims\"\n");
+    let output = app
+        .command("test-app", &["status", "no-such-run", "--json"])
+        .env("TYPESAFE_API_KEY", "commands_executed")
+        .output()
+        .unwrap();
+    let receipt = receipt_of(&output);
+    assert!(receipt["failure"].is_object(), "{receipt}");
+    assert!(receipt.get("[REDACTED_SECRET]").is_some(), "{receipt}");
+    assert!(receipt.get("commands_executed").is_none(), "{receipt}");
+}
+
 #[test]
 fn a_development_build_dry_run_refuses_what_the_run_refuses() {
     for (plan, code, says) in [
