@@ -91,6 +91,7 @@ class CommandDispatcher(
         // The live focus section only: a full dump can print an earlier ANR's saved focus first.
         internal val FOCUS_DUMP =
             if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows"
+        internal const val NOTIFICATION_DUMP = ToastProbe.NOTIFICATION_DUMP
 
         val SUPPORTED_COMMANDS = listOf(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
@@ -226,7 +227,11 @@ class CommandDispatcher(
                 if (cmd.has("labelProvenance")) {
                     qaLabelProvenance(appPackage!!, cmd)
                 } else {
-                    qaSnapshot(appPackage!!, if (cmd.has("platformPresence")) cmd.getInt("presenceBudgetMs") else null)
+                    qaSnapshot(
+                        appPackage!!,
+                        if (cmd.has("platformPresence")) cmd.getInt("presenceBudgetMs") else null,
+                        includeToast = cmd.optBoolean("includeToast", false),
+                    )
                 }
             } else {
                 snapshot(appPackage)
@@ -738,7 +743,11 @@ class CommandDispatcher(
     }
 
     // presenceBudgetMs: when set, the A11Y_PRESENCE_V2 pass runs after enumeration within that budget.
-    private fun qaSnapshot(appPackage: String, presenceBudgetMs: Int?): JSONObject {
+    private fun qaSnapshot(
+        appPackage: String,
+        presenceBudgetMs: Int?,
+        includeToast: Boolean = false,
+    ): JSONObject {
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
         val deadline = started + 10_000
@@ -783,6 +792,7 @@ class CommandDispatcher(
                 .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
+                    if (includeToast) put("toast", toastJson(readToast(appPackage)))
                     QaHierarchy.statusBarBottom(windows, appPackage, displayBounds())?.let { put("statusBarBottom", it) }
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
@@ -816,6 +826,39 @@ class CommandDispatcher(
     internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
     internal var beforeQaReadStage: ((String) -> Unit)? = null
     internal var sampleNanoTime: () -> Long = System::nanoTime
+    private fun readToast(appPackage: String): ToastProbe.State {
+        val queue = try {
+            val fd = instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP)
+            ToastProbe.readNotificationHeader(
+                ParcelFileDescriptor.AutoCloseInputStream(fd),
+                ToastProbe.READ_BUDGET_MS,
+            )?.let(ToastProbe::parseToastQueue)
+        } catch (_: Exception) {
+            null
+        }
+        return ToastProbe.evaluate(appPackage, queue)
+    }
+
+    private fun toastJson(state: ToastProbe.State): JSONObject = when (state) {
+        ToastProbe.State.Absent -> JSONObject().put("state", "absent")
+        is ToastProbe.State.Shown -> JSONObject()
+            .put("state", "shown")
+            .put("text", state.text)
+            .apply {
+                if (state.queuedTexts.isNotEmpty()) put("queuedTexts", JSONArray(state.queuedTexts))
+                if (state.queuedUnreadable) put("queuedUnreadable", true)
+            }
+        is ToastProbe.State.Pending -> JSONObject()
+            .put("state", "pending")
+            .put("text", state.text)
+            .apply {
+                if (state.queuedTexts.isNotEmpty()) put("queuedTexts", JSONArray(state.queuedTexts))
+                if (state.queuedUnreadable) put("queuedUnreadable", true)
+            }
+        is ToastProbe.State.Unreadable -> JSONObject()
+            .put("state", "unreadable")
+            .put("reason", state.reason.wire)
+    }
 
     private val liveTree = object : QaHierarchy.LiveTree<AccessibilityNodeInfo> {
         override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount

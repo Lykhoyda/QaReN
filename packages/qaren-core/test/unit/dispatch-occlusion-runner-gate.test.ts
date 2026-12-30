@@ -22,6 +22,7 @@ test('an Android runner without DISPATCH_OCCLUSION_GUARD_V1 classifies for rebui
       'SCROLLABLE_FACT_V1',
       'COVER_SCREENSHOT_OPT_IN_V1',
       'DRAWING_ORDER_V1',
+      'ANDROID_TOAST_V1',
     ],
   };
   assert.deepEqual(classifyAndroidHealth(health), {

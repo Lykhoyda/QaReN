@@ -205,6 +205,7 @@ async function reasonOf(
           presenceCapture: undefined,
           nodes,
           ...(listed?.scale ? { pointScale: listed.scale } : {}),
+          ...(platform === 'android' ? { toast: { state: 'absent' } } : {}),
           snapshotVerdict: { ...native.snapshotVerdict, nodeCount: nodes.length },
         }) as never,
       react: () =>

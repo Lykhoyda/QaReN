@@ -237,10 +237,18 @@ export type AbsenceCause =
   // the keyboard, hidden, or known only to React, such as text behind a modal or under another spoken label.
   | 'mounted'
   // The intended screen's anchor is not in the app's native tree on this read.
-  | 'anchor';
+  | 'anchor'
+  // Android only: the app is showing or has queued a toast whose words Android does not expose (custom view, API <= 29, or targetSdk <= 29).
+  | 'toast-unreadable'
+  // Android only: the app queued a toast carrying the target behind another toast.
+  | 'toast-queued'
+  // Android only: the target appears only after the second line break of a text toast, where Android can cut it to two lines.
+  | 'toast-clipped'
+  // Android only: the runner could not read Android's toast queue on this read, or the snapshot omitted the toast field.
+  | 'toast-probe';
 
 // How a present target was found, so a failure says which kind of node showed it.
-export type AbsenceMatch = 'text' | 'label' | 'testID';
+export type AbsenceMatch = 'text' | 'label' | 'testID' | 'toast';
 
 export type AbsenceEvidence =
   | { verdict: 'absent' }
@@ -718,7 +726,7 @@ function hiddenReactCarrier(
 
 // One read's evidence for `✓ "X" is not on screen`: the literal check's rule inverted, widened to every node that
 // carries X. Absence needs a complete native read of the app, its anchor mounted, and no carrier of X anywhere in
-// the captured tree, whatever its kind, visibility or the keyboard over it.
+// the captured tree or an active Android toast of the app, whatever its kind, visibility or the keyboard over it.
 export function absenceEvidence(
   screen: Screen,
   text: string,
@@ -726,6 +734,7 @@ export function absenceEvidence(
   // An installed release build exposes no React evidence; its documented limit is the native tree alone.
   react: 'required' | 'unavailable' = 'required',
   platform?: 'ios' | 'android',
+  checkAndroidToast = false,
 ): AbsenceEvidence {
   if (screen.front !== 'app') return { verdict: 'unsure', cause: 'front' };
   const unscoped = anchor !== undefined && !anchorMounted(screen, anchor);
@@ -738,6 +747,17 @@ export function absenceEvidence(
   if (byId.some(shownElement)) return present('testID');
   const byLabel = screen.elements.filter((e) => e.label && carries(e.label));
   if (byLabel.some(shownElement)) return present('label');
+  if (
+    checkAndroidToast &&
+    screen.toast?.state === 'shown' &&
+    carries(
+      screen.toast.text
+        .split(/\r\n|\r|\n/)
+        .slice(0, 2)
+        .join('\n'),
+    )
+  )
+    return present('toast');
   if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
   const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
   const hidden = react === 'required' ? hiddenReactCarrier(screen, text, platform) : [];
@@ -759,5 +779,23 @@ export function absenceEvidence(
       ...named,
     };
   if (unscoped) return { verdict: 'unsure', cause: 'anchor' };
+  if (checkAndroidToast) {
+    if (screen.toast === undefined) return { verdict: 'unsure', cause: 'toast-probe' };
+    if (screen.toast.state === 'shown') {
+      if (carries(screen.toast.text)) return { verdict: 'unsure', cause: 'toast-clipped' };
+      if (screen.toast.queuedTexts?.some(carries))
+        return { verdict: 'unsure', cause: 'toast-queued' };
+      if (screen.toast.queuedUnreadable) return { verdict: 'unsure', cause: 'toast-unreadable' };
+    } else if (screen.toast.state === 'pending') {
+      if (carries(screen.toast.text) || screen.toast.queuedTexts?.some(carries))
+        return { verdict: 'unsure', cause: 'toast-queued' };
+      if (screen.toast.queuedUnreadable) return { verdict: 'unsure', cause: 'toast-unreadable' };
+    } else if (screen.toast.state === 'unreadable') {
+      return {
+        verdict: 'unsure',
+        cause: screen.toast.reason === 'custom' ? 'toast-unreadable' : 'toast-probe',
+      };
+    }
+  }
   return { verdict: 'absent' };
 }

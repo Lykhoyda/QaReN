@@ -1,0 +1,193 @@
+/*
+ * Copyright (c) 2026 Anton Lykhoyda
+ * SPDX-License-Identifier: MIT
+ */
+package dev.lykhoyda.qaren.androidrunner
+
+import android.content.Intent
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.LargeTest
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import fi.iki.elonen.NanoHTTPD
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.InetSocketAddress
+import java.net.Socket
+
+// ANDROID_TOAST_V1: verifies HTTP qaReadOnly toast snapshots, real Android pipes, and ICU regex parsing on device.
+@LargeTest
+@RunWith(AndroidJUnit4::class)
+class AndroidToastInstrumentedTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val testPackage: String = instrumentation.context.packageName
+    private val device = UiDevice.getInstance(instrumentation)
+    private lateinit var dispatcher: CommandDispatcher
+    private lateinit var server: CommandServer
+    private var commandSeq = 0
+
+    @Before
+    fun serveTheFixture() {
+        dispatcher = CommandDispatcher(instrumentation)
+        RunnerRuntime.dispatcher = dispatcher
+        server = CommandServer(0, null, RunnerAuthority(CAPABILITY, "toast", "toast", 1L, "toast", testPackage))
+        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        commandSeq = 0
+        instrumentation.context.startActivity(
+            Intent()
+                .setClassName(testPackage, AndroidToastFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        assertTrue(device.wait(Until.hasObject(By.text(TOAST_FIXTURE_TITLE)), 10_000))
+        awaitToastState("absent", 5_000L)
+    }
+
+    @After
+    fun leaveFixture() {
+        runCatching { sendFixtureCommand(TOAST_ACTION_CANCEL) }
+        server.stop()
+        device.pressHome()
+    }
+
+    // Android 10 and older keep no words for any toast, so the reader can never report one as shown there.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.R)
+    fun reportsTextToastWordsCustomToastUnreadabilityAndPostDismissalAbsence() {
+        val markedWords = "Tulip \u2068total\u2069"
+
+        sendFixtureCommand(TOAST_ACTION_TEXT, markedWords)
+        val shown = awaitToastState("shown", 5_000L)
+        assertEquals(markedWords, shown.optString("text"))
+        assertFalse(JSONObject(snapshotOverHttp(includeToast = false)).getJSONObject("data").has("toast"))
+
+        sendFixtureCommand(TOAST_ACTION_CANCEL)
+        awaitToastState("absent", 6_000L)
+
+        sendFixtureCommand(TOAST_ACTION_CUSTOM, "Custom toast body")
+        val custom = awaitToastState("unreadable", 5_000L)
+        assertEquals("custom", custom.optString("reason"))
+
+        sendFixtureCommand(TOAST_ACTION_CANCEL)
+        awaitToastState("absent", 6_000L)
+    }
+
+    @Test
+    fun parsesToastQueueFormatsAndRealPipeOnAndroidIcuRuntime() {
+        val dump16 = "Current Notification Manager state:\n" +
+            "  Toast Queue:\n" +
+            "    TextToastRecord{a1b2c3d 12345:$testPackage/u0a214 isSystemToast=false token=android.os.BinderProxy@111 text=Poppy \u2068total\u2069 duration=1}\n" +
+            "    CustomToastRecord{f00ba7 12345:$testPackage/u0a214 isSystemToast=false token=android.os.BinderProxy@333 callback=android.app.ITransientNotification\$Stub\$Proxy@444 duration=1}\n" +
+            "  \n" +
+            "  Notification List:\n"
+        val pair = ParcelFileDescriptor.createPipe()
+        val tail = "    NotificationRecord(0x1)\n".repeat(4_000).toByteArray(Charsets.UTF_8)
+        val writerFailed = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writer = Thread {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(pair[1]).use { out ->
+                    out.write(dump16.toByteArray(Charsets.UTF_8))
+                    out.write(tail)
+                    out.flush()
+                }
+            } catch (t: Throwable) {
+                writerFailed.set(t)
+            }
+        }.apply { start() }
+        val slice = ToastProbe.readNotificationHeader(
+            ParcelFileDescriptor.AutoCloseInputStream(pair[0]),
+            ToastProbe.READ_BUDGET_MS,
+        )
+        writer.join(5_000L)
+        assertNull("Android pipe writer hit broken pipe: ${writerFailed.get()}", writerFailed.get())
+        val parsed16 = slice?.let(ToastProbe::parseToastQueue)
+        assertEquals(
+            listOf(
+                ToastProbe.QueuedToast(testPackage, "Poppy \u2068total\u2069"),
+                ToastProbe.QueuedToast(testPackage, null),
+            ),
+            parsed16,
+        )
+        assertEquals(
+            ToastProbe.State.Shown("Poppy \u2068total\u2069", queuedTexts = emptyList(), queuedUnreadable = true),
+            ToastProbe.evaluate(testPackage, parsed16),
+        )
+
+        val android10Dump = "Current Notification Manager state:\n" +
+            "  Toast Queue:\n" +
+            "    ToastRecord{c0ffee pkg=$testPackage callback=android.app.ITransientNotification\$Stub\$Proxy@555 duration=0\n" +
+            "  \n"
+        assertEquals(
+            ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.CUSTOM),
+            ToastProbe.evaluate(testPackage, ToastProbe.parseToastQueue(android10Dump)),
+        )
+        assertNull(ToastProbe.parseToastQueue("Current Notification Manager state:\n  Toast Queue:\n    Malformed\n  \n"))
+    }
+
+    private fun sendFixtureCommand(action: String, words: String = "") {
+        val seq = ++commandSeq
+        instrumentation.context.startActivity(
+            Intent()
+                .setClassName(testPackage, AndroidToastFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(TOAST_EXTRA_ACTION, action)
+                .putExtra(TOAST_EXTRA_WORDS, words)
+                .putExtra(TOAST_EXTRA_SEQ, seq),
+        )
+        assertTrue(
+            "Timed out waiting for fixture command #$seq ($action)",
+            device.wait(Until.hasObject(By.text("$TOAST_FIXTURE_TITLE #$seq")), 5_000),
+        )
+    }
+
+    private fun awaitToastState(expected: String, budgetMs: Long): JSONObject {
+        val deadline = SystemClock.uptimeMillis() + budgetMs
+        var last = JSONObject()
+        while (SystemClock.uptimeMillis() < deadline) {
+            last = JSONObject(snapshotOverHttp()).getJSONObject("data").getJSONObject("toast")
+            if (last.optString("state") == expected) return last
+            SystemClock.sleep(100)
+        }
+        assertEquals("Timed out waiting for toast state '$expected'; last=$last", expected, last.optString("state"))
+        return last
+    }
+
+    private fun snapshotOverHttp(includeToast: Boolean = true): String {
+        val body = JSONObject()
+            .put("command", "snapshot")
+            .put("appBundleId", testPackage)
+            .put("qaReadOnly", true)
+            .apply { if (includeToast) put("includeToast", true) }
+            .toString().toByteArray(Charsets.UTF_8)
+        val head = "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json; charset=UTF-8\r\n" +
+            "Authorization: Bearer $CAPABILITY\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        val reply = Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", server.listeningPort), 2_000)
+            socket.soTimeout = 15_000
+            socket.getOutputStream().run {
+                write(head.toByteArray(Charsets.US_ASCII))
+                write(body)
+                flush()
+            }
+            socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+        }
+        assertTrue(reply, reply.startsWith("HTTP/1.1 200 "))
+        return reply.substringAfter("\r\n\r\n")
+    }
+
+    private companion object {
+        const val CAPABILITY = "android-toast-test"
+    }
+}

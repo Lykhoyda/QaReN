@@ -5111,6 +5111,34 @@ be read and are not checked. A screen that changes continuously, such as an
 animation or a countdown, never settles and stays unsure; a card a late network
 response adds after the check passed is outside what one check can prove.
 
+On Android, a native toast (`Toast` / `ToastAndroid`, unlike a banner or snackbar
+drawn inside the app's own window) uses a non-touchable window that Android omits
+from the accessibility window list, so a literal `✓ "…"` check and a `Wait for "…"`
+do not read it. For `✓ "…" is not on screen` (and only on those absence-check
+reads; taps, waits, scrolls and other steps do not read toasts), the Android
+runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads
+Android's notification toast queue for the app under test. On Android 11 and
+newer, when the app targets Android 11 (API 30) or higher and its front text
+toast carries the
+quoted words in its first two lines (with unseen characters dropped as above), the
+target counts as present (`in a toast`): the check never passes while that toast
+remains active, and fails with
+`"<text>" is still on screen in a toast after the check's 15 s allowance` when the
+app keeps it up across the allowance (or queues it without drawing it before the
+allowance ends). On a long single-line toast that wraps past two lines without a
+line break, Android's queue still holds the whole text, so words cut off at the end
+of the toast still count as present. When the words appear only after the second
+line break of a text toast (where Android can cut a toast to two lines), when the
+app has queued a toast carrying the words behind another toast, when the app shows
+a toast with a custom view, targets API 29 or lower, or runs on Android 10 or older
+(where Android's queue does not expose the toast's words), or when Android's toast
+queue could not be read, the read stays `CHECK_UNSURE`. Because `✓ "…" is not on
+screen` waits up to 15 s for the words to leave and settles across 1 s after they
+leave (longer than a text toast's 250 ms exit animation), and a single Android
+toast (`SHORT` about 2 s, `LONG` about 3.5 s) leaves well within that allowance, a
+passing check proves that no toast of the app still shows the words when the check
+finishes — not that a single toast never appeared before fading.
+
 A screen pushed over another one usually leaves the lower screen mounted and
 hidden. QaReN compares the quoted words with the text and labels of those
 hidden views inside the app and gets one answer per view: it carries them, it
@@ -6974,7 +7002,11 @@ Opaque tokens preserve complete-value identity for model comparisons. An
 unobserved protected value or hidden input content cannot prove an assertion.
 In strict mode, once sensitive input pixels, code rows or a protected
 value's visible echo are observed, screenshots are withheld for the rest of the walk.
-Non-strict screenshots follow the [effective media policy](#video-publication). See the
+Non-strict screenshots follow the [effective media policy](#video-publication). On
+Android, a visible echo can also be in a text toast of the app, but only in one
+that an "is not on screen" check reads. In strict mode any typed value counts, also
+one typed by a saved sign-in; in the default mode only a secret such as a password
+or code does. See the
 [structural privacy regression cases](../qaren-core/test/unit/qa/split-digit-privacy.test.ts)
 and [Saved blocks](#saved-blocks).
 

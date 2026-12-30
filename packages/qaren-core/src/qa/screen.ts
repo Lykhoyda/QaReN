@@ -98,11 +98,52 @@ export interface DevErrorOverlay {
   dismissRef?: string;
 }
 
+export type AndroidToast =
+  | { state: 'absent' }
+  | {
+      state: 'shown' | 'pending';
+      text: string;
+      queuedTexts?: string[];
+      queuedUnreadable?: boolean;
+    }
+  | {
+      state: 'unreadable';
+      reason: 'custom' | 'probe-unavailable';
+    };
+
+export function validateAndroidToast(raw: unknown): AndroidToast {
+  if (!isRecord(raw) || typeof raw.state !== 'string')
+    return { state: 'unreadable', reason: 'probe-unavailable' };
+  if (raw.state === 'absent') return { state: 'absent' };
+  if (raw.state === 'shown' || raw.state === 'pending') {
+    if (typeof raw.text !== 'string') return { state: 'unreadable', reason: 'probe-unavailable' };
+    const queuedTexts = Array.isArray(raw.queuedTexts)
+      ? raw.queuedTexts.every((item): item is string => typeof item === 'string')
+        ? raw.queuedTexts
+        : undefined
+      : [];
+    if (queuedTexts === undefined) return { state: 'unreadable', reason: 'probe-unavailable' };
+    if (raw.queuedUnreadable !== undefined && typeof raw.queuedUnreadable !== 'boolean')
+      return { state: 'unreadable', reason: 'probe-unavailable' };
+    return {
+      state: raw.state,
+      text: raw.text,
+      ...(queuedTexts.length > 0 ? { queuedTexts } : {}),
+      ...(raw.queuedUnreadable === true ? { queuedUnreadable: true } : {}),
+    };
+  }
+  if (raw.state === 'unreadable' && (raw.reason === 'custom' || raw.reason === 'probe-unavailable'))
+    return { state: 'unreadable', reason: raw.reason };
+  return { state: 'unreadable', reason: 'probe-unavailable' };
+}
+
 export interface Screen {
   nativeGeneration?: number;
   pointScale?: number;
   // Android only: the bottom edge of the status bar in front of the app, in physical pixels.
   statusBarBottom?: number;
+  // Android only: the app's active/queued toast state from NotificationManagerService.
+  toast?: AndroidToast;
   renderError?: boolean;
   elements: Element[];
   // Set on a copy without the elements a user cannot reach: a field it does not list is still in the app.

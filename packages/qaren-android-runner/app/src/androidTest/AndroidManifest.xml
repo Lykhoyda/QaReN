@@ -32,5 +32,10 @@
             android:name="dev.lykhoyda.qaren.androidrunner.UnseenCharactersFixtureActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="dev.lykhoyda.qaren.androidrunner.AndroidToastFixtureActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

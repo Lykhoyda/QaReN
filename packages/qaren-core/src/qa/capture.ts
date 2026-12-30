@@ -24,6 +24,7 @@ import {
   join,
   joinedSnapshotDiagnostics,
   markDrawnWords,
+  validateAndroidToast,
   validateReactHostEvidence,
 } from './screen.js';
 import type { DigestEntry, NativeNode, Screen } from './screen.js';
@@ -90,6 +91,7 @@ export interface NativeObservation {
   snapshotVerdict?: unknown;
   systemModal?: unknown;
   snapshotDiagnostics?: unknown;
+  toast?: unknown;
 }
 
 // Development surfaces a release app cannot show; words or windows that look like them are the app's own.
@@ -1414,6 +1416,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         ...(native.statusBarBottom !== undefined
           ? { statusBarBottom: native.statusBarBottom }
           : {}),
+        ...(Object.hasOwn(native, 'toast') ? { toast: validateAndroidToast(native.toast) } : {}),
         captureCoverage,
         ...(deps.everyView === true ? { everyView: 'read' as const } : {}),
         ...(devError ? { devError } : {}),

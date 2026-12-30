@@ -1028,6 +1028,7 @@ export async function openSession(
     platformPresence?: boolean;
     presenceBudgetMs?: number;
     everyView?: boolean;
+    includeToast?: boolean;
     qaReadOnly?: boolean;
     leakRecovery?: false;
     qaTiming?: TimingContext;
@@ -1461,6 +1462,7 @@ export async function openSession(
     qaTiming?: TimingContext,
     everyView = false,
     unrecorded = false,
+    includeToast = false,
   ) => {
     try {
       const read = unrecorded ? admittedSnapshots.unrecorded : admittedSnapshots.snapshot;
@@ -1470,6 +1472,7 @@ export async function openSession(
         qaTiming,
         ...(platformPresence ? { platformPresence: true, presenceBudgetMs } : {}),
         ...(everyView ? { everyView: true } : {}),
+        ...(includeToast ? { includeToast: true } : {}),
       });
       const { data, meta } = unwrap<
         NativeObservation & { presenceCapture?: unknown; snapshotGeneration?: unknown }
@@ -1486,6 +1489,7 @@ export async function openSession(
         normalizationDroppedNodes: data.normalizationDroppedNodes,
         appAlertWindowIndex: data.appAlertWindowIndex,
         focusedWindowId: data.focusedWindowId,
+        ...(Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,
@@ -1778,6 +1782,8 @@ export async function openSession(
                   presenceBudgetMs,
                   options?.timing ? { now, observe: options.timing } : undefined,
                   options?.everyView,
+                  false,
+                  platform === 'android' && options?.absent !== undefined,
                 ),
               react: installed
                 ? async () => ({})

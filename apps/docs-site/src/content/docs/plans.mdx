@@ -316,7 +316,14 @@ hidden text QaReN cannot read ends `CHECK_UNSURE`: missing evidence never proves
 With nothing hidden on the screen, text behind a modal or under another label can still pass
 as gone when QaReN cannot read it, such as capitals in a labelled group that is not a control.
 Characters nobody sees, such as direction marks and zero-width spaces in translated texts, do
-not hide the words from this check. No step recovery runs for it. See the
+not hide the words from this check. On Android, `✓ "…"` and `Wait` do not read native toasts, but
+`✓ "…" is not on screen` does. If a text toast keeps the words up for the whole 15 s wait, the
+check fails. If a toast stays up and QaReN cannot read its words, the check ends `CHECK_UNSURE`.
+That is so for a toast with a custom view, for any toast on Android 10 or older, and for apps
+that target SDK 29 or lower. The check is also unsure when the words are in a queued toast or
+after a toast's second line break. A pass proves that no toast shows the words when the check
+ends, not that none appeared earlier. No step recovery runs for it.
+See the
 [absence-check contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#absence-checks).
 
 Any other check is a **phrase** check, such as `✓ The tasks screen shows the task count`.
