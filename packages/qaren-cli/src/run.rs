@@ -2680,11 +2680,6 @@ fn run_inner(
                 Some(boundary(&|| {
                     let cause = outcome.ledger.failure.as_ref().and_then(|seen| seen.cause);
                     let hide_line = cause == Some(core::StepCause::KeyboardHide);
-                    let subreason = outcome
-                        .ledger
-                        .failure
-                        .as_ref()
-                        .and_then(|seen| seen.subreason.as_deref());
                     let failure = Failure::new(
                         "prove",
                         refusal_code(code),
@@ -2711,7 +2706,7 @@ fn run_inner(
                                 .or_else(|| {
                                     Failure::draw_refusal_next_action(
                                         code,
-                                        subreason,
+                                        outcome.ledger.failure.as_ref(),
                                         req.platform == Platform::Android && !req.installed_app,
                                     )
                                 })

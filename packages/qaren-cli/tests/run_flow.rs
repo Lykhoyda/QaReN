@@ -6641,7 +6641,7 @@ fn keyboard_refusal_carries_submit_control_advice_even_with_private_prose_withhe
     }
 }
 
-// A walk whose first plan step ended at a drawing with no room.
+// The refused row is a Tap on purpose: the advice comes from the typed code, subreason and cause, never from its text.
 fn refused_drawing_stdout(subreason: &str, cause: &serde_json::Value) -> String {
     let refused = serde_json::json!({
         "origin": "plan", "block": "review", "line": 1, "attempt": 1, "kind": "step", "resolvedBy": "exact", "t": 10,

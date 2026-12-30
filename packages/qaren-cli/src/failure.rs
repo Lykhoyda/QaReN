@@ -1418,13 +1418,16 @@ impl Failure {
     }
 
     // A Sign or Draw on refusal whose value-free subreason names a more exact next step. `hide_runs`: Hide the keyboard
-    // runs only on Android with the debugger connection, so nowhere else may a step be told to hide it.
+    // runs only on Android with the debugger connection, so nowhere else may a step be told to hide it. Nor may one of a
+    // saved login block, which QaReN no longer replays once it holds that line.
     pub fn draw_refusal_next_action(
         code: &str,
-        subreason: Option<&str>,
+        seen: Option<&crate::core::LedgerFailure>,
         hide_runs: bool,
     ) -> Option<&'static str> {
-        match (code, subreason?) {
+        let seen = seen?;
+        let hide_runs = hide_runs && seen.cause != Some(crate::core::StepCause::SavedLogin);
+        match (code, seen.subreason.as_deref()?) {
             ("DRAW_SURFACE_CHANGED", "front-changed") => Some(
                 "Another view came in front of the drawing area while QaReN drew, so it sent no more strokes. Add a step that opens the drawing area and waits for it before the line, then re-run.",
             ),
@@ -1609,13 +1612,7 @@ impl Failure {
         (play_protect_auto_decline == Some(false))
             .then(|| Self::play_protect_opt_out_next_action(code))
             .flatten()
-            .or_else(|| {
-                Self::draw_refusal_next_action(
-                    code,
-                    seen.and_then(|seen| seen.subreason.as_deref()),
-                    android,
-                )
-            })
+            .or_else(|| Self::draw_refusal_next_action(code, seen, android))
             .unwrap_or_else(|| Self::core_refusal_next_action(code))
     }
 
@@ -1869,6 +1866,11 @@ mod keyboard_hide_next_action_tests {
     #[test]
     fn draw_refusals_name_their_own_next_action() {
         let generic = Failure::core_refusal_next_action("UNLISTED_CODE");
+        let next_for = |code: &str, subreason: Option<&str>| {
+            let seen = serde_json::json!({ "step": 1, "seen": "no room", "subreason": subreason });
+            let seen: crate::core::LedgerFailure = serde_json::from_value(seen).unwrap();
+            Failure::draw_refusal_next_action(code, Some(&seen), false)
+        };
         for code in [
             "DRAW_NOT_REGISTERED",
             "DRAW_SURFACE_CHANGED",
@@ -1882,11 +1884,7 @@ mod keyboard_hide_next_action_tests {
                 Failure::core_refusal_next_action_for(code, "any detail"),
                 next
             );
-            assert_eq!(
-                Failure::draw_refusal_next_action(code, None, false),
-                None,
-                "{code}"
-            );
+            assert_eq!(next_for(code, None), None, "{code}");
             assert_eq!(Failure::core_refusal_subreason(code), None);
         }
         const CLOSE: &str = "closes the keyboard before the line, such as a Tap on plain text";
@@ -1927,18 +1925,12 @@ mod keyboard_hide_next_action_tests {
                 "report the code with the run id",
             ),
         ] {
-            let next = Failure::draw_refusal_next_action(code, Some(subreason), false).unwrap();
+            let next = next_for(code, Some(subreason)).unwrap();
             assert!(next.contains(words), "{code} {subreason}: {next}");
             assert!(seen.insert(next), "{code} {subreason}");
         }
-        assert_eq!(
-            Failure::draw_refusal_next_action("DRAW_NOT_REGISTERED", Some("keyboard"), false),
-            None
-        );
-        assert_eq!(
-            Failure::draw_refusal_next_action("PRESS_NOT_REGISTERED", Some("keyboard"), false),
-            None
-        );
+        assert_eq!(next_for("DRAW_NOT_REGISTERED", Some("keyboard")), None);
+        assert_eq!(next_for("PRESS_NOT_REGISTERED", Some("keyboard")), None);
         assert!(Failure::core_refusal_next_action("DRAW_PROOF_UNAVAILABLE")
             .contains("the app is not the cause"));
     }
