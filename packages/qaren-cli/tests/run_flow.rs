@@ -6218,12 +6218,13 @@ fn an_uncertain_step_failure_from_the_core_puts_its_explanation_in_front_of_the_
 }
 
 // Source: the agreed limit of input masking for a refused Tap. An input that shares only letters with the refusal hides
-// nothing of it in the run's files or on stderr; an input that is the reason word itself still hides it.
+// nothing of it in the receipt or the run's files; an input that is the reason word itself still hides it.
 #[test]
 fn a_refused_tap_keeps_its_reason_beside_an_input_that_only_shares_its_letters() {
-    for (secret, named) in [
-        ("liveLINE9", "LIVE_HIT_UNPROVEN: deadline"),
-        ("deadline", "LIVE_HIT_UNPROVEN: [REDACTED_INPUT]"),
+    // (input, the reason in JSON and the receipt, the same reason in report.md, which escapes Markdown)
+    for (secret, named, named_md) in [
+        ("liveLINE9", "LIVE_HIT_UNPROVEN: deadline", "LIVE\\_HIT\\_UNPROVEN: deadline"),
+        ("deadline", "LIVE_HIT_UNPROVEN: [REDACTED_INPUT]", "LIVE\\_HIT\\_UNPROVEN: \\[REDACTED\\_INPUT\\]"),
     ] {
         let (repo, app) = app_repo();
         std::fs::write(app.join("plan.md"), "1. Fill \"password\" with input PASSWORD\n2. Tap \"save\"\n").unwrap();
@@ -6256,9 +6257,19 @@ fn a_refused_tap_keeps_its_reason_beside_an_input_that_only_shares_its_letters()
         assert_eq!(receipt.failure.as_ref().unwrap().detail.as_str(), format!("line 2: {shown}"));
         assert!(receipt.to_json().contains(&shown), "{}", receipt.to_json());
         let dir = repo.join("runs").join(run_id());
-        for file in ["run.json", "ledger.json", "report.md"] {
+        let read = |file: &str| {
             let stored = std::fs::read_to_string(dir.join(file)).unwrap();
+            assert!(!stored.contains(secret), "{file} shows the input {secret}: {stored}");
+            stored
+        };
+        for file in ["run.json", "ledger.json"] {
+            let stored = read(file);
             assert!(stored.contains(&shown), "{secret} {file}: {stored}");
+        }
+        let report = read("report.md");
+        let shown_md = format!("ACTION\\_OUTCOME\\_UNCERTAIN: No effect was observed within the window. The iOS runner refused the Tap: {named_md}. The original action was never sent.");
+        for place in ["- ✗ line 2: Tap \"save\" — ", "Step 2: "] {
+            assert!(report.contains(&format!("\n{place}{shown_md}\n")), "{secret} {place}: {report}");
         }
     }
 }
