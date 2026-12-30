@@ -542,28 +542,32 @@ export class Station {
     // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
     // device as busy until the simulator is down.
     if (attempt && owesShutdown(attempt)) {
+      const { device } = attempt;
       // Without the run's lease, the simulator may be in somebody else's use.
-      problem = await this.#qaren.leaseProblem(runId, attempt.device);
-      if (!problem) {
-        problem = await this.#shutDown(attempt);
+      problem = device
+        ? await this.#qaren.leaseProblem(runId, device)
+        : 'an older version of the station started the run and did not save which one it is';
+      if (device && !problem) {
+        problem = await this.#shutDown(attempt, device);
         // Cleanup gives the lease back, and with it the right to try again.
         if (owesShutdown(attempt)) return `run ${runId} is not cleaned up yet: ${problem}`;
       }
     }
     if (await this.#qaren.cleanup(runId)) return null;
-    const kept = problem ? `; its simulator was not shut down: ${problem}` : '';
+    const kept = problem ? `; its simulator may still be up: ${problem}` : '';
     return `qaren cleanup could not finish run ${runId}${kept}`;
   }
 
-  async #shutDown(attempt: Attempt): Promise<string | null> {
-    const { code, stderr } = await run('xcrun', ['simctl', 'shutdown', attempt.device], {
+  async #shutDown(attempt: Attempt, device: string): Promise<string | null> {
+    const tries = (attempt.shutdown?.tries ?? 0) + 1;
+    const nth = `try ${tries} of ${SHUTDOWN_TRIES} of simctl shutdown`;
+    // Counted before it starts: a station that is killed meanwhile gets no fresh set of tries.
+    attempt.shutdown = { tries, problem: `the station was stopped before ${nth} answered` };
+    this.#store.save();
+    const { code, stderr } = await run('xcrun', ['simctl', 'shutdown', device], {
       env: await this.#environment(),
     });
-    const tries = (attempt.shutdown?.tries ?? 0) + 1;
-    const problem =
-      code === 0
-        ? null
-        : `simctl shutdown failed ${tries} of ${SHUTDOWN_TRIES} times: ${stderr.trim()}`;
+    const problem = code === 0 ? null : `${nth} failed: ${stderr.trim()}`;
     attempt.shutdown = { tries, problem };
     this.#store.save();
     if (problem) this.#log(`run ${attempt.runId}: ${problem}`);

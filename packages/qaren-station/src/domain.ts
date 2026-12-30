@@ -47,8 +47,9 @@ export interface Attempt {
   refusal: Refusal | null;
   cleanup: 'unknown' | 'cleaned' | 'unproven';
   // The simulator it was started for. The config can name another one by the time it is settled.
-  device: string;
-  // For a run that was cut off: the calls of `simctl shutdown`, and why the last one failed.
+  // Missing when an older version of the station started it.
+  device?: string;
+  // For a run that was cut off: the calls of `simctl shutdown`, and what is wrong with the last one.
   shutdown: { tries: number; problem: string | null } | null;
   // The app was up and the walk began. Kept here too, because the CLI's record can get lost.
   appStarted: boolean;

@@ -242,8 +242,9 @@ disk before it starts it, and a restart continues there:
   the one the run was started for, also when `device` names another by now. It is shut down only
   while `qaren status <run-id>` says that this run still holds it (`device_lease_held`). `qaren`
   2.7.0 and older do not say so for a run cut off during its build, whose simulator then stays up.
-  A shutdown that fails is tried three times in all. Then the cleanup goes on without it, and the
-  station's log and the attempt's `shutdown` in `status` say why it failed.
+  A shutdown that fails, or whose answer is lost because the station is killed, is tried three
+  times in all. Then the cleanup goes on without it, and the attempt's `shutdown` in `status` says
+  what went wrong.
 - A run that failed is tried once more only when the app had started. Before that,
   in preparing, building or installing, it ends in a note at once. The same holds
   for a run that `lastResortSeconds` ended. Two attempts are the limit. The station
@@ -273,7 +274,7 @@ It pauses, and takes no new job, when the Mac is not safe to use:
 | Cause in `status` | What lifts it |
 |---|---|
 | `preflight` | Fix what the detail names, such as a lost GitHub sign-in: checked again at every poll. `gh auth status` must pass for every account of this user. |
-| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; to see what is left, run `qaren cleanup <run-id> --json` with the station's `QAREN_HOME`. The detail also says why a simulator was not shut down. When it calls the run's `run.json` missing, damaged or of another run, put the original back in `runs/<run-id>/` there; when files cannot be read, make them readable; when `simctl shutdown` failed three times, shut that simulator down yourself. The station goes on at the next poll. When `qaren status` does not say that the run still holds the simulator, leave that simulator alone: another run may be using it. |
+| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; to see what is left, run `qaren cleanup <run-id> --json` with the station's `QAREN_HOME`. The detail also says why a simulator may still be up. When it calls the run's `run.json` missing, damaged or of another run, put the original back in `runs/<run-id>/` there; when files cannot be read, make them readable; when three tries of `simctl shutdown` did not work, shut that simulator down yourself. When an older version of the station started the run, it did not save the simulator: shut down the one in `device` of `qaren status <run-id> --json` yourself, but only while that says `"device_lease_held": "pass"`. The station goes on at the next poll. When `qaren status` does not say that the run still holds the simulator, leave that simulator alone: another run may be using it. |
 | `device-busy` | Nothing to do here: the waiting job is tried at every poll and runs once the simulator is free. Reached after ten polls. |
 | `process-still-running` | Nothing to do: lifts when the earlier process ends. |
 

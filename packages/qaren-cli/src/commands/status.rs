@@ -56,14 +56,16 @@ pub fn status(runner: &mut dyn Runner, runs_root: &Path, run_id: &str) -> Receip
                 } else {
                     ReceiptResult::Failed
                 },
-                Vec::new(),
+                borrowed_ios_lease(&record).into_iter().collect(),
                 record.failure.clone(),
             )
         }
         Phase::Ready | Phase::Walking => probe_ready(runner, &record),
         Phase::HandedOff => probe_handoff(runner, runs_root, &record),
         Phase::Created | Phase::DepsInstalled | Phase::ResourcesAllocated | Phase::Building => {
-            probe_working(runner, &record)
+            let (result, mut outcomes, failure) = probe_working(runner, &record);
+            outcomes.extend(borrowed_ios_lease(&record));
+            (result, outcomes, failure)
         }
     };
 
@@ -87,22 +89,6 @@ pub fn status(runner: &mut dyn Runner, runs_root: &Path, run_id: &str) -> Receip
             Probe::Inconclusive => "inconclusive",
         };
         receipt.outcomes.insert(name, value.to_string());
-    }
-    // A ready run's probes answer this already. It decides no result here: a run that is still being
-    // prepared, or that failed, can have a borrowed simulator or have given it back.
-    if record.phase != Phase::Cleaned
-        && record.resources.device_borrowed
-        && record.resources.ios_simulator.is_some()
-    {
-        let held = if record.holds_device_lease() {
-            "pass"
-        } else {
-            "fail"
-        };
-        receipt
-            .outcomes
-            .entry("device_lease_held".to_string())
-            .or_insert_with(|| held.to_string());
     }
     receipt.build_lock = record.build_lock.clone();
     receipt.build_lock_waits = record.build_lock_waits.clone();
@@ -178,6 +164,17 @@ pub fn status(runner: &mut dyn Runner, runs_root: &Path, run_id: &str) -> Receip
     receipt
 }
 
+// None when the run borrowed no iOS simulator. Read after every other probe, because the lease can
+// change hands while they run.
+fn borrowed_ios_lease(record: &RunRecord) -> Option<(String, Probe)> {
+    let borrowed = record.resources.device_borrowed && record.resources.ios_simulator.is_some();
+    borrowed.then(|| {
+        let held = record.holds_device_lease();
+        let probe = if held { Probe::Pass } else { Probe::Fail };
+        ("device_lease_held".to_string(), probe)
+    })
+}
+
 fn overall(outcomes: &[(String, Probe)]) -> ReceiptResult {
     if outcomes.iter().any(|(_, p)| *p == Probe::Fail) {
         ReceiptResult::Failed
@@ -233,6 +230,7 @@ fn probe_ready(
         Platform::Ios => probe_ios(runner, record, &mut outcomes),
         Platform::Android => probe_android(runner, record, &mut outcomes),
     }
+    outcomes.extend(borrowed_ios_lease(record));
 
     let result = overall(&outcomes);
     let failure = (result == ReceiptResult::Failed).then(|| {
@@ -318,6 +316,7 @@ fn probe_handoff(
             probe_usb_claim(runner, record, &mut outcomes);
         }
     }
+    outcomes.extend(borrowed_ios_lease(record));
     if let Some(failure) = validity_failure {
         let result = if failure.code == FailureCode::ReadyDeadlineExceeded {
             ReceiptResult::Refused
@@ -374,10 +373,8 @@ fn probe_borrowed_ios_simulator(
     outcomes: &mut Vec<(String, Probe)>,
 ) -> bool {
     if !record.holds_device_lease() {
-        outcomes.push(("device_lease_held".to_string(), Probe::Fail));
         return false;
     }
-    outcomes.push(("device_lease_held".to_string(), Probe::Pass));
     let list = runner.run(&ios::list_devices_spec());
     let sim_probe = if !list.ok() || !list.stderr.is_empty() || list.stdout.len() >= 1024 * 1024 {
         Probe::Inconclusive

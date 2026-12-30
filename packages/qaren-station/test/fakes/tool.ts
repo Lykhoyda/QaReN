@@ -174,13 +174,14 @@ async function git(): Promise<number> {
   return 0;
 }
 
-function xcrun(): number {
+async function xcrun(): Promise<number> {
   // A look at the simulators, which changes nothing.
   if (args[0] === 'simctl' && args[1] === 'list') {
     console.log(JSON.stringify(fixture('simctl-list.json')));
     return 0;
   }
   note(root, `xcrun ${args.join(' ')}`);
+  if (existsSync(at('hold-shutdown'))) await hold();
   if (existsSync(at('shutdown-fails'))) {
     console.error(`Invalid device: ${args[2]}`);
     return 148;

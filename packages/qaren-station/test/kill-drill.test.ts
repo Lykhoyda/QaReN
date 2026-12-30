@@ -59,8 +59,8 @@ for (const phase of ['build', 'walk'] as const) {
     const recovery = mac.events().filter((line) => /^(xcrun|cleanup|start)/.test(line));
     assert.deepEqual(recovery, [
       `start 12 ${head('a')}`,
-      `xcrun simctl shutdown ${DEVICE}`,
-      `cleanup ${RUN}`,
+      'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
+      'cleanup check-20261219T000001Z',
       `start 12 ${head('a')}`,
     ]);
   });
@@ -113,7 +113,7 @@ for (const [what, problem, wrong] of WRONG_RECORDS) {
     assert.deepEqual(mac.events('xcrun'), []);
     assert.equal(
       mac.state()!.pause!.detail,
-      `qaren cleanup could not finish run ${RUN}; its simulator was not shut down: ${problem}`,
+      `qaren cleanup could not finish run ${RUN}; its simulator may still be up: ${problem}`,
     );
 
     writeFileSync(mac.record(1), own);
@@ -187,7 +187,7 @@ test('killed during the build, and qaren refuses what its lease says: nothing is
   await paused(mac);
   await mac.settled();
   assert.deepEqual(mac.events('xcrun'), []);
-  assert.match(mac.state()!.pause!.detail, /was not shut down: qaren status does not say/);
+  assert.match(mac.state()!.pause!.detail, /may still be up: qaren status does not say/);
 });
 
 test('killed during the build, and its simulator refuses to shut down: three tries, then the job goes on', async (t) => {
@@ -212,10 +212,59 @@ test('killed during the build, and its simulator refuses to shut down: three tri
       `start 12 ${head('a')}`,
     ],
   );
-  const failed = `simctl shutdown failed 3 of 3 times: Invalid device: ${DEVICE}`;
+  const failed = `try 3 of 3 of simctl shutdown failed: Invalid device: ${DEVICE}`;
   assert.equal(mac.jobs(12)[0]!.attempts[0]!.shutdown!.problem, failed);
   assert.ok(mac.output.includes(`run ${RUN}: ${failed}`));
   assert.equal(mac.state()!.pause, null);
+});
+
+test('killed at each try to shut its simulator down: there is no fourth, and the job goes on', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  await mac.killBoth();
+  mac.flag('hold-shutdown');
+  for (const tries of [1, 2, 3]) {
+    mac.start();
+    await mac.untilEvent('xcrun', tries);
+    await mac.killBoth();
+    assert.deepEqual(mac.jobs(12)[0]!.attempts[0]!.shutdown, {
+      tries,
+      problem: `the station was stopped before try ${tries} of 3 of simctl shutdown answered`,
+    });
+  }
+  mac.start();
+  await mac.untilStage(12, 'done');
+  assert.equal(mac.events('xcrun').length, 3);
+  assert.equal(mac.events(`cleanup ${RUN}`).length, 1);
+});
+
+test('killed, and an older station started its run: the pause says that its simulator was not saved', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'walk' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('walk 12');
+  await mac.killBoth();
+  const state = mac.state()!;
+  delete state.jobs[0]!.attempts[0]!.device;
+  writeFileSync(join(mac.root, 'state/station.json'), JSON.stringify(state));
+  mac.start();
+  await paused(mac);
+  await mac.settled();
+  assert.deepEqual(mac.events('xcrun'), []);
+  assert.equal(
+    mac.state()!.pause!.detail,
+    `qaren cleanup could not finish run ${RUN}; its simulator may still be up: ` +
+      'an older version of the station started the run and did not save which one it is',
+  );
+
+  // Shut down by hand, as the README says.
+  rmSync(join(mac.root, 'driver'));
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('xcrun'), []);
 });
 
 for (const [what, shutdowns] of [
@@ -233,13 +282,13 @@ for (const [what, shutdowns] of [
     mac.flag('shutdown-fails', what === 'fails');
     mac.start();
     await mac.untilEvent('xcrun');
-    // Not killed, which can lose the count of a call that it has just made.
+    // Not killed: without the answer of the call that it has just made, it would try again.
     await mac.kill('SIGTERM');
     mac.start();
     await mac.untilEvent('cleanup', 5);
     assert.equal(mac.events('xcrun').length, shutdowns);
     assert.equal(
-      /simctl shutdown failed 3 of 3/.test(mac.state()!.pause!.detail),
+      /try 3 of 3 of simctl shutdown failed/.test(mac.state()!.pause!.detail),
       what === 'fails',
     );
 
@@ -261,7 +310,7 @@ test('killed alone, and its run gave the simulator back before its cleanup faile
   mac.start();
   await paused(mac);
   assert.equal(mac.jobs(12)[0]!.attempts[0]!.refusal!.code, 'RUN_CANCELLED');
-  assert.match(mac.state()!.pause!.detail, /was not shut down: qaren status does not say/);
+  assert.match(mac.state()!.pause!.detail, /may still be up: qaren status does not say/);
   mac.flag(`stuck-${RUN}`, false);
   await mac.untilStage(12, 'done');
   assert.deepEqual(mac.events('xcrun'), []);
@@ -308,7 +357,7 @@ test('killed before the run id was saved', async (t) => {
   await mac.untilEvent('build 12');
   await mac.killBoth();
   await oneReportAfterRestart(mac);
-  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, RUN);
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, 'check-20261219T000001Z');
 });
 
 test('killed alone, while its run ends itself', async (t) => {
