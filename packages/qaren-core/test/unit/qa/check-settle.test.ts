@@ -125,9 +125,8 @@ const seenOf = (ledger: Ledger): string => JSON.stringify(ledger.failure?.seen);
 
 const ALLOWANCE = `; the check did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance`;
 const ONE_MORE_READ = `${ALLOWANCE} or in one more read after recovery`;
-// Intent: the next action of a check QaReN could not decide names the step to take.
-const OTHER_TEXT =
-  'Instead of this line, check for another text that this screen shows in full, then re-run.';
+const SAME_PROOF =
+  'If another text that is not private proves the same thing, check for that text instead. Otherwise keep this line, find in the report what kept it unsure, then re-run.';
 const RECOVERY_UNREAD = '; recovery could not read the whole screen, so nothing was dismissed';
 
 // The device refuses one read during the wait, after the Tap, as an incomplete snapshot.
@@ -345,7 +344,7 @@ test('C11: a literal check left unsure by unresolved text keeps CHECK_UNSURE and
   const ledger = await ledgerOf(PLAN, device.deps);
   assert.equal(ledger.verdict, 'FAIL');
   assert.match(seenOf(ledger), /CHECK_UNSURE/);
-  assert.equal(ledger.failure?.suggestion, OTHER_TEXT);
+  assert.equal(ledger.failure?.suggestion, SAME_PROOF);
   assert.equal(rowsOf(ledger, 2).at(-1)?.implicitWaitMs, undefined);
 });
 
@@ -589,7 +588,7 @@ test('C27: a wait whose last read stays uncertain ends CHECK_UNSURE, not as a st
   assert.equal(ledger.verdict, 'FAIL');
   const seen = seenOf(ledger);
   assert.match(seen, /CHECK_UNSURE/);
-  assert.equal(ledger.failure?.suggestion, OTHER_TEXT);
+  assert.equal(ledger.failure?.suggestion, SAME_PROOF);
   assert.ok(!seen.includes('allowance'), seen);
   assert.notEqual(ledger.failure?.kind, 'step');
 });

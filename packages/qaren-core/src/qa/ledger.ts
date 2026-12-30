@@ -224,7 +224,10 @@ export interface LedgerFailure {
     // An authored Hide the keyboard line ended uncertain or refused.
     | 'keyboard_hide'
     // QaReN closed the keyboard before a Tap that then ended uncertain.
-    | 'keyboard_closed_first';
+    | 'keyboard_closed_first'
+    // The Tap or drawing that stopped is the saved login block's own, not this step's; the second also says the above.
+    | 'saved_login'
+    | 'saved_login_keyboard_closed_first';
 }
 
 export interface BlockResult {

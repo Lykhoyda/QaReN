@@ -751,9 +751,9 @@ a run record or a device lease exists.
 | YAML the reader cannot follow, such as a tab used to indent or an unclosed bracket or quote | `SCENARIO_INVALID` | the line and column where the reader stopped; the fault is at or before it |
 | A key that reads as a key of its own block in another case or with other separators: `attachSeconds` under `deadlines:` | `SCENARIO_INVALID` | the block and the key as this build spells it: `deadlines:` has a key for `attach_seconds` in another spelling |
 | A key that reads as a key of exactly one other block: a top-level `attach_seconds` or `attachSeconds` | `SCENARIO_INVALID` | where the key is and where that name is read: the top level has a key for `attach_seconds`, which is read only under `deadlines:` |
-| Any other key its block does not read, such as `build` under `android:` (a name read in two other blocks) | `SCENARIO_INVALID` | its position in its block (`key 3 of 4 at the top level`) and the `qaren` version that read the file; `next_action` also says to update QaReN if a newer version reads that key |
+| Any other key its block does not read, such as `build` under `android:` (a name read in two other blocks) | `SCENARIO_INVALID` | its position in its block (`key 3 of 4 at the top level`) and the `qaren` version that read the file; `next_action` also says to update QaReN if a newer version reads that key, and that `qaren update --check` looks for one |
 | A value that fails its rule: `ios.build`, `registryAuthEnv`, `packageManager`, `metroPort`, a deadline outside 30 through 7200 seconds, a blank `appId`, `nodePath`, `loginBlock`, `loginMarker` | `SCENARIO_INVALID` (`ios.build` in phase `validate`) | the key and the rule, never the value; `next_action` gives the rule to meet |
-| Anything else: a missing `appId`, a value of the wrong type (a quoted or fractional deadline, a bad `video` value), a key written twice, a number too large to read, more than one YAML document | `SCENARIO_INVALID` | "does not parse as check configuration"; `next_action` lists the keys and says that a newer QaReN may read a key that is not listed |
+| Anything else: a missing `appId`, a value of the wrong type (a quoted or fractional deadline, a bad `video` value), a key written twice, a number too large to read, more than one YAML document | `SCENARIO_INVALID` | "does not parse as check configuration"; `next_action` lists the keys and says that a newer QaReN may read a key that is not listed, which `qaren update --check` looks for |
 
 A key fault is stated as a fact about the file. The refusal does not say how
 to edit it: whether to move, respell or remove a key is the author's call, and
@@ -1954,7 +1954,9 @@ the screen the first stroke was sent against; text already gone then refuses `DR
 block must be proven by a later step of that block, never by the plan step
 the login replay ran for. Its refusal opens with the block's own number for
 the line that refused, as `in the saved login block, line N`; when that line
-is a later step, the reason then names the drawing's line.
+is a later step, the reason then names the drawing's line. Except for
+`DRAW_NOT_PROVEN`, the receipt keeps that drawing's `subreason`, and its next
+action starts with `in the saved login block:`.
 
 | Code | When | Next step |
 | --- | --- | --- |
@@ -3653,7 +3655,8 @@ choice cleared by the rule above when a scroll view would take its first touch.
 
 A line that taps a control in such a scroll view only to close the keyboard now fails,
 because the keyboard is already closed and the press changes nothing. The failure says to
-delete the line. A Tap on plain text, such as a heading, still closes the keyboard and passes.
+delete the line, or to replace it with a Tap on plain text, such as a heading, when the next
+step needs the keyboard closed: that Tap still closes the keyboard and passes.
 
 When QaReN cannot read the setting, it sends nothing extra. That is so for an
 `--installed-app` run, an incomplete React read, a gesture-handler control and a control
@@ -4091,7 +4094,10 @@ The first refusal of an action decides the reason; a cancellation keeps
 `keyboard-visible` occurs only for [Hide the keyboard](#hide-the-keyboard-on-android).
 For that step the failure also carries `step_cause: keyboard_hide`. A Tap before
 which QaReN closed the keyboard itself carries `step_cause: keyboard_closed_first`
-when it ends uncertain. Only `keyboard_hide` selects the `app-process-changed`
+when it ends uncertain. When the Tap is a step of the saved login block that
+[recovery](#step-recovery) replayed, the cause is `saved_login`, or
+`saved_login_keyboard_closed_first` when QaReN closed the keyboard before it.
+Only `keyboard_hide` selects the `app-process-changed`
 explanation above. The three shared reasons `keyboard-visible`,
 `deadline-expired` and `context-unverified` use Hide-specific
 explanations: “Hide the keyboard may have acted, and the keyboard was still
@@ -4107,9 +4113,12 @@ and the top-level `recovery`, always equal) are written last, from the run's
 final state. Both next actions start with the explanation and `; ` (subject to
 [input value masking](#input-value-masking), like any receipt text) and go on
 in complete sentences. For two Taps a fixed plan edit stands in front of the
-review: with `keyboard_closed_first`, to delete the line if it only closes the
-keyboard; with `press-retry-keyboard-closed`, to add a Tap on plain text before
-the Tap that only closed the keyboard. Nothing in them comes from the app or
+review: when QaReN closed the keyboard before the Tap, to delete the line if it
+only closes the keyboard, or to replace it with a Tap on plain text when the
+next step needs the keyboard closed; with `press-retry-keyboard-closed`, to add
+a Tap on plain text before the Tap that only closed the keyboard. For a Tap of
+the saved login block the edit starts with `in the saved login block:`. Nothing
+in them comes from the app or
 the plan: a ledger `suggestion` stays in `failure.suggestion` and is not repeated in them
 (`report.md` still shows it as a suggested plan edit).
 
@@ -5130,12 +5139,18 @@ plan broken. A read the allowance cuts short does not count: when at least
 the check ends unsure instead.
 
 The next action of a check that ends `CHECK_UNSURE` names the step to take, in
-fixed words. For an absence check that is: check for a text that only the new
-screen shows; a Wait for the anchor screen when that was not on the last read;
-clear what was in front of the app; or one re-run when a read did not finish. A
-quoted check says to check for another text the screen shows in full, or to
-re-run once when the read after recovery did not finish, and a phrase check says
-to put the exact text in quotes.
+fixed words. It offers another text only when that text proves the same thing
+and is not private, and otherwise says to keep the line, find in the report what
+kept it unsure and re-run. For an absence check, that text is one that shows
+only when the checked text is gone; for a quoted check, one that proves the
+same; for a phrase check, the exact text in quotes. An absence check says
+instead to add a Wait for the anchor screen when that was not on the last read,
+to clear what was in front of the app (for the development launcher or its
+tutorial, to return to the app and add a Wait), or to re-run once when a read
+did not finish. A quoted check also says to re-run once when the read after
+recovery did not finish. When the check is a step of the saved login block that
+[recovery](#step-recovery) replayed, the next action starts with
+`in the saved login block:`.
 
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,

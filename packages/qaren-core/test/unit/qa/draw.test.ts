@@ -1208,8 +1208,8 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(f.sent.length, 0);
 });
 
-// Intent: a device QA run signed with the keyboard open. The refusal named the keyboard beside another element, and its
-// next action did not say to close the keyboard.
+// The keyboard keeps a reason of its own beside another blocker: closing it is a step the plan can take, whatever else
+// covers the pad.
 test('a pad blocked by the keyboard and something else says so in its subreason, and one without a keyboard does not', async () => {
   const banner = node(full, { identifier: 'Toolbar' });
   for (const [open, named, subreason] of [
@@ -1954,6 +1954,25 @@ test('walker: a saved login block that ends on a draw does not count the plan st
     /^in the saved login block, line 2: .*the next step is not a Tap, Fill, Wait or check/,
   );
   assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
+});
+
+// Intent: the next action is chosen by the drawing's own reason, and its line is the login block's, not the plan's.
+test('walker: a drawing the saved login block has no room for keeps its reason and names the block', async () => {
+  const w = walker({
+    login: { block: '1. Sign "Sign here"\n2. Tap "Continue"\n', wall: () => true },
+  });
+  const banner = node(full, { identifier: 'Toolbar' });
+  w.deps.captureScreen = async () =>
+    capture([pad(), prompt(), sessionExpired, banner], {
+      keyboardVisible: true,
+      keyboardFrame: { x: 0, y: 400, width: 402, height: 474 },
+    });
+  const outcome = await runPlan(parsePlan('1. Tap "Settings"\n').blocks!, w.deps);
+  assert.equal(outcome.verdict, 'REFUSED', JSON.stringify(outcome.failure));
+  assert.equal('code' in outcome && outcome.code, 'DRAW_AREA_TOO_SMALL');
+  assert.equal(outcome.failure?.subreason, 'keyboard-and-others');
+  assert.equal(outcome.failure?.cause, 'saved_login');
+  assert.deepEqual(w.actions, []);
 });
 
 test('walker: a draw a saved login block proves itself passes, and the plan step retries after it', async () => {

@@ -636,7 +636,7 @@ fn faults_that_are_not_named_keep_the_general_refusal_for_the_selected_file() {
         let next = failure.next_action.to_string();
         // An unread key in a file that contains `!` lands here too, unnamed.
         assert!(
-            next.ends_with("; if the file has a key that is not listed here, a newer QaReN may read it: `qaren update` shows how to update"),
+            next.ends_with("; if the file has a key that is not listed here, a newer QaReN may read it: `qaren update --check` looks for one"),
             "{next}"
         );
         assert!(
@@ -687,12 +687,12 @@ fn a_key_this_build_does_not_read_is_counted_and_never_quoted() {
             v = qaren::VERSION
         )
     );
-    // Intent: an older QaReN refused a newer release's key and listed its own keys, but never said to update.
+    // The key is the file's own text, so the next action points at it and at an update without quoting it.
     assert_eq!(
         failure.next_action.to_string(),
         KEY_FAULT_NEXT.replacen(
             "correct what the detail identifies;",
-            "correct what the detail identifies, or update QaReN if a newer version reads that key (`qaren update` shows how);",
+            "correct what the detail identifies, or update QaReN if a newer version reads that key (`qaren update --check` looks for one);",
             1
         )
     );

@@ -2418,8 +2418,8 @@ pub struct LedgerFailure {
     pub app_alert: Option<crate::failure::AppAlertFacts>,
 }
 
-// Why a scroll step failed, that a Hide the keyboard line ended, or that QaReN closed the keyboard before an uncertain
-// Tap, as the walker typed it; an unknown cause is dropped.
+// Why a scroll step failed, that a Hide the keyboard line ended, that QaReN closed the keyboard before an uncertain Tap,
+// or that the Tap or drawing was the saved login block's own, as the walker typed it; an unknown cause is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepCause {
@@ -2429,6 +2429,8 @@ pub enum StepCause {
     ScrollContainerUnreachable,
     KeyboardHide,
     KeyboardClosedFirst,
+    SavedLogin,
+    SavedLoginKeyboardClosedFirst,
 }
 
 // Only a plan step's own judgment is a step failure; anything else, or an older core, has no kind.

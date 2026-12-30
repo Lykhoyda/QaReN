@@ -360,12 +360,14 @@ test('a card that leaves after the tap passes once it has stayed gone; one that 
   assert.ok(seenOf(returned).includes('is still on screen'), seenOf(returned));
 });
 
-// Intent: the next action of a stopped check names the step to take, not only that the report is worth reading.
-const OTHER_TEXT =
-  'Instead of this line, check for a text that only the new screen shows, then re-run.';
+const PROVE_IT_GONE =
+  'If a text that is not private shows only when this one is gone, check for that text instead. Otherwise keep this line, find in the report what kept it unsure, then re-run.';
 const OTHER_SCREEN =
   'Add a Wait before this line for the screen the check is meant for, then re-run.';
 const RUN_AGAIN = 'Re-run once; if it repeats, report the failure with the run id.';
+// No line of a plan leaves the launcher, so a Wait alone would be advice that cannot work.
+const BACK_TO_THE_APP =
+  'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run';
 
 test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the step to take', async () => {
   const cases: [Screen, RegExp, string][] = [
@@ -374,7 +376,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the s
         coverage: { native: 'incomplete', react: 'complete' },
       }),
       /last read of the screen was incomplete/,
-      OTHER_TEXT,
+      PROVE_IT_GONE,
     ],
     [
       view([welcome], { front: 'dialog' }),
@@ -386,6 +388,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the s
       /the development menu was in front of the app/,
       'put a Wait or Tap line before this line; those lines clear what is in front of the app',
     ],
+    [view([welcome], { front: 'picker' }), /a picker was in front of the app/, BACK_TO_THE_APP],
     [
       view([
         welcome,
@@ -395,7 +398,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the s
         }),
       ]),
       /still mounted, so it is not proven gone/,
-      OTHER_TEXT,
+      PROVE_IT_GONE,
     ],
     [
       view([text('@tasks', 'Tasks')]),
@@ -420,6 +423,32 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the s
     assert.match(seenOf(ledger), cause);
     assert.equal(ledger.failure?.suggestion, next);
     assert.deepEqual(device.actions, [], 'no recovery runs for an absence check');
+  }
+});
+
+// Intent: the advice sends the reader to the line that stopped, which is the login block's, not the plan's.
+test('an unsure check in the saved login block carries its step to the interrupted line and names the block', async () => {
+  const expired = text('@expired', 'Session expired');
+  const hiddenPromo = text('@p', 'Try premium', {
+    offscreen: true,
+    visibilityEvidence: 'offscreen',
+  });
+  for (const [wall, next] of [
+    [view([welcome, expired, hiddenPromo]), PROVE_IT_GONE],
+    [view([expired]), OTHER_SCREEN],
+  ] as const) {
+    let reads = 0;
+    // The third read is the login's own Wait; each other one shows the screen its check stays unsure on.
+    const device = app(() => (reads++ === 2 ? view([welcome, expired]) : wall));
+    device.deps.login = {
+      marker: { text: 'Session expired' },
+      block: { ...blocks(PLAN)[0], slug: 'login' },
+    };
+    const ledger = await ledgerOf('1. Tap "Settings"\n', device.deps);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.step, 1);
+    assert.match(seenOf(ledger), /the login block did not pass: .*CHECK_UNSURE/);
+    assert.equal(ledger.failure?.suggestion, `in the saved login block: ${next}`);
   }
 });
 
@@ -457,7 +486,7 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
   const late = await ledgerOf(PLAN, leavesLate.deps);
   assert.notEqual(late.failure?.kind, 'step', 'a late read saw the card gone');
   assert.match(seenOf(late), /did not stay unchanged without it/);
-  assert.equal(late.failure?.suggestion, OTHER_TEXT);
+  assert.equal(late.failure?.suggestion, PROVE_IT_GONE);
   // Read 0 is the anchor Wait; read 1 is the absence check's first read, which sees the card.
   for (const first of [100, 5_000]) {
     const ledger = await run((n) => (n === 1 ? first : 100), 2);

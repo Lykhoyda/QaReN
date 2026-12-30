@@ -338,7 +338,7 @@ test('field read failures and cuts ask the native runner once without spending t
 });
 
 test('field presence never sends to a dialog, dev menu or error overlay', async () => {
-  for (const front of ['dialog', 'dev-menu', 'dev-redbox'] satisfies Front[]) {
+  for (const front of ['dialog', 'dev-menu', 'picker', 'dev-redbox'] satisfies Front[]) {
     const f = exercise([fieldScreen([input()], [], { front })]);
     f.deps.hideDevMenu = async () => assert.fail('never dismisses dev menu');
     f.deps.recoverFront = async () => assert.fail('never recovers front');
@@ -360,7 +360,9 @@ test('field presence never sends to a dialog, dev menu or error overlay', async 
         result.failure?.suggestion,
         front === 'dialog'
           ? 'add a step before this line that answers or closes what is in front of the app'
-          : 'put a Wait or Tap line before this line; those lines clear what is in front of the app',
+          : front === 'picker'
+            ? 'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run'
+            : 'put a Wait or Tap line before this line; those lines clear what is in front of the app',
       );
     }
   }

@@ -983,8 +983,8 @@ test('act carries the cover of an occluded Tap, and drops one without a whole fr
     assert.equal(await refused(broken), undefined);
 });
 
-// Intent: a covered Tap failed with "FOCUS_TARGET_OCCLUDED: FOCUS_TARGET_OCCLUDED: ...", since the runner's text already
-// starts with its code.
+// The error starts with its code exactly once, whoever wrote it: other readers split the code off at the first colon, and
+// a longer code that only begins like this one is still text.
 test('act names the code of a refusal once, from both error branches', async () => {
   const code = 'FOCUS_TARGET_OCCLUDED';
   for (const [text, shown] of [

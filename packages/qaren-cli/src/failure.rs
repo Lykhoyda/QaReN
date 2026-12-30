@@ -850,13 +850,24 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
 pub(crate) fn uncertain_plan_edit(
     subreason: &str,
     cause: Option<crate::core::StepCause>,
-) -> &'static str {
-    match (subreason, cause) {
+) -> String {
+    use crate::core::StepCause::{KeyboardClosedFirst, SavedLoginKeyboardClosedFirst};
+    let edit = match (subreason, cause) {
         ("press-retry-keyboard-closed", _) =>
             "before the Tap that only closed the keyboard, add a Tap on plain text, such as a heading. For this run, ",
-        (_, Some(crate::core::StepCause::KeyboardClosedFirst)) =>
-            "if this line only closes the keyboard, delete it, because QaReN closed the keyboard before this Tap. Otherwise, ",
-        _ => "",
+        (_, Some(KeyboardClosedFirst | SavedLoginKeyboardClosedFirst)) =>
+            "if this line only closes the keyboard, delete it, or replace it with a Tap on plain text, such as a heading, when the next step needs the keyboard closed. For this run, ",
+        _ => return String::new(),
+    };
+    in_saved_login(cause, edit)
+}
+
+// Advice about a line of the saved login block says so: the failure's step is the plan line the login ran for.
+pub(crate) fn in_saved_login(cause: Option<crate::core::StepCause>, advice: &str) -> String {
+    use crate::core::StepCause::{SavedLogin, SavedLoginKeyboardClosedFirst};
+    match cause {
+        Some(SavedLogin | SavedLoginKeyboardClosedFirst) => format!("in the saved login block: {advice}"),
+        _ => advice.to_string(),
     }
 }
 
@@ -1888,7 +1899,6 @@ mod keyboard_hide_next_action_tests {
                 "keyboard-unplaced",
                 "hides the keyboard",
             ),
-            // Intent: a refusal that names the keyboard beside another blocker says to close the keyboard.
             (
                 "DRAW_AREA_TOO_SMALL",
                 "keyboard-and-others",

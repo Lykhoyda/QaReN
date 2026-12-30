@@ -1474,20 +1474,32 @@ const ABSENCE_MATCH: Record<AbsenceMatch, string> = {
   toast: 'in a toast',
 };
 
+// Recovery hides the dev menu and its button for a Wait or Tap; nothing leaves the launcher or its tutorial for the plan.
 const clearFrontStep = (front: Screen['front']): string =>
   front === 'app' || front === 'dialog'
     ? 'add a step before this line that answers or closes what is in front of the app'
-    : 'put a Wait or Tap line before this line; those lines clear what is in front of the app';
+    : front === 'picker'
+      ? 'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run'
+      : 'put a Wait or Tap line before this line; those lines clear what is in front of the app';
 
-// The next action of a check QaReN could not decide, in fixed words: the failure's own text keeps the cause.
+// The next action of a check QaReN could not decide, in fixed words: the failure's own text keeps the cause. Another
+// text replaces the check only where it proves the same thing: one that merely shows would pass over a real fault.
+const KEEP_UNSURE_CHECK =
+  'Otherwise keep this line, find in the report what kept it unsure, then re-run.';
 const UNSURE_CHECK_NEXT = {
   read: 'Re-run once; if it repeats, report the failure with the run id.',
-  absent: 'Instead of this line, check for a text that only the new screen shows, then re-run.',
+  absent: `If a text that is not private shows only when this one is gone, check for that text instead. ${KEEP_UNSURE_CHECK}`,
   anchor: 'Add a Wait before this line for the screen the check is meant for, then re-run.',
-  literal:
-    'Instead of this line, check for another text that this screen shows in full, then re-run.',
-  phrase: 'Put the exact text to look for in quotes on this line, then re-run.',
+  literal: `If another text that is not private proves the same thing, check for that text instead. ${KEEP_UNSURE_CHECK}`,
+  phrase: `If one exact text that is not private proves this, put that text in quotes on this line. ${KEEP_UNSURE_CHECK}`,
 } as const;
+
+// The fixed advice a saved login block's failure may hand to the step it interrupted; no other words of it may.
+const SAVED_LOGIN_ADVICE: ReadonlySet<string | undefined> = new Set([
+  ...Object.values(UNSURE_CHECK_NEXT),
+  ...(['app', 'picker', 'dev-menu'] as const).map(clearFrontStep),
+  KEYBOARD_CLOSED_FIRST,
+]);
 
 function absenceUnsureNext(evidence: AbsenceEvidence | undefined, front: Screen['front']): string {
   // The reads did not finish, so another check would not be decided either.
@@ -4789,7 +4801,10 @@ async function walkBlockScoped(
       failure: { step: item.line, seen: detail, ...(subreason ? { subreason } : {}) },
     };
   };
-  const withSubreason = (outcome: WalkOutcome, subreason?: UncertainReason): WalkOutcome =>
+  const withSubreason = (
+    outcome: WalkOutcome,
+    subreason?: LedgerFailure['subreason'],
+  ): WalkOutcome =>
     outcome.failure && subreason
       ? { ...outcome, failure: { ...outcome.failure, subreason } }
       : outcome;
@@ -4802,11 +4817,8 @@ async function walkBlockScoped(
     const subreason = asUncertainReason(nested.failure?.subreason);
     return subreason ? { subreason } : {};
   };
-  const withCause = (
-    outcome: WalkOutcome,
-    cause: NonNullable<LedgerFailure['cause']>,
-  ): WalkOutcome =>
-    outcome.failure ? { ...outcome, failure: { ...outcome.failure, cause } } : outcome;
+  const withCause = (outcome: WalkOutcome, cause?: LedgerFailure['cause']): WalkOutcome =>
+    outcome.failure && cause ? { ...outcome, failure: { ...outcome.failure, cause } } : outcome;
   // The judged screen and any post-recovery capture must both show the app.
   const judged = (outcome: WalkOutcome, screen: Screen): WalkOutcome =>
     outcome.failure && screen.front === 'app' && latest.front === 'app'
@@ -6448,7 +6460,14 @@ async function walkBlockScoped(
           remedy: 'login-draw' as const,
         },
       };
-    if (nested.refusal) return { refuse: nested.refusal };
+    if (nested.refusal)
+      return {
+        refuse: nested.refusal,
+        // The CLI picks a drawing's next action by its subreason.
+        ...(nested.refusal.code.startsWith('DRAW_')
+          ? { subreason: nested.failure?.subreason, cause: 'saved_login' as const }
+          : {}),
+      };
     if (!nested.failure && loginDraw) {
       const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved the unverified draw on this line`;
       return { refuse: { code: 'DRAW_NOT_PROVEN', message, remedy: 'login-draw' as const } };
@@ -6460,9 +6479,14 @@ async function walkBlockScoped(
             ? `${LOGIN_BLOCK_FAILED}${nested.failure.seen}`
             : [LOGIN_BLOCK_FAILED, ...segments(nested.failure.seen)],
         ...nestedSubreason(nested),
+        cause:
+          nested.failure.cause === 'keyboard_closed_first'
+            ? ('saved_login_keyboard_closed_first' as const)
+            : ('saved_login' as const),
         // These fixed edits are about the login block's target, not the interrupted step's: the prefix says so, and
         // the interrupted step gets no keyboard-covered subreason.
         ...(isHiddenInPlaceSuggestion(nested.failure.suggestion) ||
+        SAVED_LOGIN_ADVICE.has(nested.failure.suggestion) ||
         nested.failure.subreason === 'keyboard-covered'
           ? { suggestion: `in the saved login block: ${nested.failure.suggestion}` }
           : {}),
@@ -7083,7 +7107,7 @@ async function walkBlockScoped(
     if ('fail' in result) {
       const pressReason = asPressRetryReason(result.subreason);
       if (pressReason && typeof result.fail === 'string')
-        return finishPress(item, attempt, result.fail, pressReason);
+        return withCause(finishPress(item, attempt, result.fail, pressReason), result.cause);
     }
     const shown = loginReplayed ? (await capture()).screen : (afterDecline ?? fresh.screen);
     const shot = await shoot(item);
@@ -7113,7 +7137,13 @@ async function walkBlockScoped(
       return result.repeatedOptIn ? askedAgain(outcome, result.repeatedOptIn) : outcome;
     }
     return {
-      ...failed(item, attempt, result.refuse.message, fresh.screen, shot),
+      ...withCause(
+        withSubreason(
+          failed(item, attempt, result.refuse.message, fresh.screen, shot),
+          result.subreason,
+        ),
+        result.cause,
+      ),
       refusal: refuseItem(item, result.refuse),
     };
   };

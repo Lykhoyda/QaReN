@@ -270,7 +270,7 @@ pub(super) fn name_faults(raw: &str) -> Option<Named> {
         facts.push(format!("{more} more key faults remain"));
     }
     let update = if found.iter().any(|f| matches!(f, Finding::Unknown { .. })) {
-        ", or update QaReN if a newer version reads that key (`qaren update` shows how)"
+        ", or update QaReN if a newer version reads that key (`qaren update --check` looks for one)"
     } else {
         ""
     };
@@ -439,7 +439,6 @@ mod tests {
         assert!(!fix.contains("remove") && !fix.contains("keep one"));
     }
 
-    // Intent: a config with a key this version does not read says to update QaReN, wherever that key is in the file.
     #[test]
     fn a_key_no_block_reads_also_says_to_update() {
         for raw in [
@@ -450,7 +449,7 @@ mod tests {
         ] {
             let fix = named(raw).fix;
             assert!(
-                fix.starts_with("correct what the detail identifies, or update QaReN if a newer version reads that key (`qaren update` shows how); this qaren reads, at the top level: appId, "),
+                fix.starts_with("correct what the detail identifies, or update QaReN if a newer version reads that key (`qaren update --check` looks for one); this qaren reads, at the top level: appId, "),
                 "{raw}: {fix}"
             );
         }
