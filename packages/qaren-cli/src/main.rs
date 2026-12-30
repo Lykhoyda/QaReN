@@ -564,6 +564,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         eprintln!("--dry-run is only valid for prepare and check\n{USAGE}");
         return ExitCode::from(2);
     }
+    // Entered before any root is resolved, so an early failure is answered as the dry run's.
+    let check_dry_run = dry_run && verb == "check";
+    let _scope = check_dry_run.then(qaren::redact::DryRunScope::enter);
     if (plan_file.is_some()
         || platform.is_some()
         || (config.is_some() && verb != "doctor")
@@ -876,7 +879,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                     run::run(&mut runner, &request)
                 }
                 Err(detail) => {
-                    failed_receipt(&verb, roots_failure(detail), &runner).with_mock(mock_marker)
+                    failed_receipt(&verb, roots_failure(detail), &runner)
+                        .with_mock(mock_marker)
+                        .with_dry_run(check_dry_run)
                 }
             }
         }
@@ -1014,7 +1019,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         receipt.commands_executed
     );
     if let Some(failure) = &receipt.failure {
-        if qaren::run::is_dry_run_fact("/failure/detail", &failure.detail) {
+        if check_dry_run && qaren::run::is_dry_run_fact("/failure/detail", &failure.detail) {
             print_unmasked(format_args!(
                 "failure: {} — next: {}",
                 failure.detail,
@@ -1033,11 +1038,18 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             qaren::report::term_safe(&qaren::redact::redact_secrets(line))
         );
     }
+    let say = |line: std::fmt::Arguments| {
+        if check_dry_run {
+            print_unmasked(line);
+        } else {
+            eprintln!("{line}");
+        }
+    };
     if let Some(unchecked) = receipt.outcomes.get("not_checked") {
-        print_unmasked(format_args!("not checked: {unchecked}"));
+        say(format_args!("not checked: {unchecked}"));
     }
     if let Some(lines) = receipt.outcomes.get("needs_model") {
-        print_unmasked(format_args!("needs the model: {lines}"));
+        say(format_args!("needs the model: {lines}"));
     }
     for line in check_video_summary(&receipt) {
         eprintln!("{line}");

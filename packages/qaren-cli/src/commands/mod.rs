@@ -132,6 +132,7 @@ pub(crate) fn finish_host(
     let os = runner.host_os();
     let end = crate::host_capacity::sample(runner, os);
     attach_device_helpers(receipt, helpers);
+    let dry_run = receipt.dry_run;
     if end.constrained() && receipt.ledger.is_none() {
         // A walked run already saved its final failure. Host load remains separate in its host summary.
         // A memory refusal already names the host numbers it waited on, and a device that ran out of
@@ -141,7 +142,7 @@ pub(crate) fn finish_host(
             f.code.is_refusal()
                 && f.code != crate::failure::FailureCode::HostUnderPressure
                 && f.subreason.as_deref() != Some(crate::failure::Failure::DEVICE_LOW_MEMORY)
-                && !crate::run::is_dry_run_fact("/failure/detail", &f.detail)
+                && !(dry_run && crate::run::is_dry_run_fact("/failure/detail", &f.detail))
         }) {
             failure.detail = crate::redact::OutputText::from_output(&format!(
                 "{}; the host was under load: {}",
@@ -236,5 +237,60 @@ pub fn attach_artifacts(receipt: &mut Receipt, runs_root: &Path, record: &RunRec
             "handoff".to_string(),
             crate::handoff::document_path(runs_root, &record.run_id),
         );
+    }
+}
+
+#[cfg(test)]
+mod finish_host_dry_run_tests {
+    use crate::exec::{CmdOutput, MockRunner};
+    use crate::failure::{Failure, FailureCode};
+    use crate::receipt::{Receipt, ReceiptResult};
+
+    // Intent (review of the dry run): only check --dry-run leaves the load note off; the same words on an ordinary receipt do not.
+    #[test]
+    fn an_ordinary_refusal_worded_like_a_dry_runs_still_gets_the_load_note() {
+        let detail =
+            "the model must read line 1 of the plan, and no usable TYPESAFE_API_KEY is set";
+        for (dry_run, noted) in [(false, true), (true, false)] {
+            let mut runner = MockRunner::new();
+            if cfg!(target_os = "linux") {
+                runner.expect_run("cat", CmdOutput::success("MemTotal: 16000000 kB\n"));
+                runner.expect_run(
+                    "cat",
+                    CmdOutput::success("99.00 99.00 99.00 1/100 1\ncpu0 1 0 0 1 0 0 0 0\n"),
+                );
+            } else {
+                runner.expect_run("vm_stat", CmdOutput::success(""));
+                runner.expect_run(
+                    "sysctl",
+                    CmdOutput::success("hw.logicalcpu: 1\nvm.loadavg: { 99.00 99.00 99.00 }\n"),
+                );
+            }
+            let mut receipt = Receipt::new(
+                "check",
+                "none",
+                ReceiptResult::Refused,
+                "preflight",
+                String::new(),
+            );
+            receipt.dry_run = dry_run;
+            receipt.failure = Some(Failure::new(
+                "preflight",
+                FailureCode::JevUnreachable,
+                detail,
+                "next",
+            ));
+            super::finish_host(
+                &mut runner,
+                &mut receipt,
+                Default::default(),
+                &crate::device_helpers::Scan {
+                    helpers: Vec::new(),
+                    complete: true,
+                },
+            );
+            let said = receipt.failure.unwrap().detail.to_string();
+            assert_eq!(said.contains("the host was under load"), noted, "{said}");
+        }
     }
 }

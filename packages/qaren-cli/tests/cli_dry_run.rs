@@ -2073,3 +2073,74 @@ fn app_with_no_build_is_accepted() {
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("SCENARIO_UNREADABLE"), "{stdout}");
 }
+
+// Intent (review of the dry run): an ordinary receipt is masked as before, even when a saved failure is worded like a
+// dry run's answer. Only the command decides what stays readable.
+#[test]
+fn an_ordinary_status_masks_a_saved_failure_worded_like_a_dry_runs() {
+    let app = OfflineApp::new(READ_ONLY_PLAN);
+    let cases = [
+        (
+            "worded",
+            "the model must read line 1 of the plan, and no usable TYPESAFE_API_KEY is set",
+        ),
+        (
+            "other",
+            "the model must read line 1, and no usable key is set",
+        ),
+    ];
+    for (run_id, detail) in cases {
+        let dir = app.repo.join("qaren-home/runs").join(run_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut record = common::base_record(
+            &app.repo,
+            &common::ios_scenario_yaml(8791),
+            run_id,
+            qaren::runrecord::Phase::Failed,
+        );
+        record.failure = Some(qaren::failure::Failure::new(
+            "preflight",
+            qaren::failure::FailureCode::JevUnreachable,
+            detail,
+            "set the key",
+        ));
+        std::fs::write(dir.join("run.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        let output = app
+            .command("test-app", &["status", run_id, "--json"])
+            .env("QAREN_INPUT_WORD", "failure")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        let shown = String::from_utf8_lossy(&output.stdout);
+        // The input spells a field name and the stderr label, which an ordinary receipt masks like any other text.
+        assert!(!shown.contains("\"failure\""), "{run_id}: {shown}");
+        assert!(!said.contains("failure:"), "{run_id}: {said}");
+        assert!(said.contains("set the key"), "{run_id}: {said}");
+    }
+}
+
+// Intent (review of the dry run): a dry run that fails before the run starts still answers in readable JSON, whatever a
+// short or blank key spells.
+#[test]
+fn a_dry_run_that_finds_no_state_root_answers_in_readable_json() {
+    let app = OfflineApp::new(READ_ONLY_PLAN);
+    for key in ["0", " "] {
+        for mode in [&[][..], &["--installed-app"][..]] {
+            let output = app
+                .development_dry_run(mode)
+                .env("QAREN_NATIVE_CACHE_ROOT", "relative/store")
+                .env("TYPESAFE_API_KEY", key)
+                .output()
+                .unwrap();
+            let receipt = receipt_of(&output);
+            assert_eq!(receipt["failure"]["code"], "PREREQ_MISSING", "{receipt}");
+            assert_eq!(receipt["commands_executed"], 0, "{key:?} {mode:?}");
+            assert_eq!(output.status.code(), Some(1), "{key:?} {mode:?}");
+            let detail = receipt["failure"]["detail"].as_str().unwrap();
+            assert!(
+                detail.starts_with("no host-level state root is available"),
+                "{key:?}: {detail}"
+            );
+        }
+    }
+}

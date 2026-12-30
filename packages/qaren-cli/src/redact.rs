@@ -4,11 +4,29 @@ pub(crate) fn set_redaction_key(key: Option<String>) {
     let _ = REDACTION_KEY.set(key);
 }
 
+std::thread_local!(static DRY_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+// Held for a `check --dry-run`, where a blank key counts as none: masking it would rewrite every space of the answer.
+pub struct DryRunScope(bool);
+
+impl DryRunScope {
+    pub fn enter() -> Self {
+        Self(DRY_RUN.replace(true))
+    }
+}
+
+impl Drop for DryRunScope {
+    fn drop(&mut self) {
+        DRY_RUN.set(self.0);
+    }
+}
+
 fn api_key() -> Option<String> {
-    match REDACTION_KEY.get() {
+    let key = match REDACTION_KEY.get() {
         Some(key) => key.clone(),
         None => std::env::var("TYPESAFE_API_KEY").ok(),
-    }
+    };
+    key.filter(|key| !(DRY_RUN.get() && is_blank_key(key)))
 }
 
 pub fn redact_api_key(raw: &str) -> String {
@@ -253,6 +271,14 @@ fn closed_facts(root: &serde_json::Value) -> Vec<String> {
 
 // Ledger and receipt evidence only; operational records must preserve exact identities.
 pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String> {
+    durable_receipt_json(value, false)
+}
+
+// A dry run's own words are exempt from input masking. The command decides that, never a text's wording.
+pub(crate) fn durable_receipt_json<T: serde::Serialize>(
+    value: &T,
+    dry_run: bool,
+) -> serde_json::Result<String> {
     let mut projected = serde_json::to_value(value)?;
     let mut media = Vec::new();
     // Closed evidence contains no input even when a phase or status happens to spell one.
@@ -396,7 +422,10 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
         "/outcomes/not_checked",
         "/outcomes/needs_model",
         "/failure/detail",
-    ] {
+    ]
+    .into_iter()
+    .filter(|_| dry_run)
+    {
         if let Some(text) = projected
             .pointer(pointer)
             .and_then(serde_json::Value::as_str)

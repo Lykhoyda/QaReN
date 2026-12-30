@@ -187,7 +187,7 @@ pub struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mock: Option<crate::mock_scenario::MockSummary>,
     pub next_action: String,
-    // Selects the value-by-value key masking, which keeps a dry run's receipt readable.
+    // Set for `check --dry-run` alone: value-by-value key masking and the exempt words that keep its answer readable.
     #[serde(skip)]
     pub(crate) dry_run: bool,
 }
@@ -262,8 +262,13 @@ impl Receipt {
         self
     }
 
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
     pub fn to_json(&self) -> String {
-        let json = crate::redact::durable_json(self).unwrap_or_else(|e| {
+        let json = crate::redact::durable_receipt_json(self, self.dry_run).unwrap_or_else(|e| {
             let mut fallback = serde_json::json!({
                 "schema": RECEIPT_SCHEMA,
                 "verb": self.verb,
@@ -283,7 +288,8 @@ impl Receipt {
             if let Some(mock) = &self.mock {
                 fallback["mock"] = serde_json::json!(mock);
             }
-            crate::redact::durable_json(&fallback).expect("fallback receipt is plain strings")
+            crate::redact::durable_receipt_json(&fallback, self.dry_run)
+                .expect("fallback receipt is plain strings")
         });
         if self.dry_run {
             crate::redact::redact_receipt_api_key(json)

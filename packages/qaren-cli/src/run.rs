@@ -293,12 +293,7 @@ pub fn validate_boot_device(
 pub fn run(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let inputs = crate::redact::capture_input_scope()
         .unwrap_or_else(|| std::sync::Arc::new(crate::redact::InputValues::capture()));
-    // A dry run takes a blank key for none: masking it would rewrite every space of its answer.
-    if req.dry_run
-        && std::env::var("TYPESAFE_API_KEY").is_ok_and(|key| crate::redact::is_blank_key(&key))
-    {
-        crate::redact::set_redaction_key(None);
-    }
+    let _scope = req.dry_run.then(crate::redact::DryRunScope::enter);
     crate::redact::with_input_scope(inputs, || run_scoped(runner, req))
 }
 
