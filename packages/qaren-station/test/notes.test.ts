@@ -280,7 +280,7 @@ test('a run whose own record is lost counts as started when the station saw it s
   assert.equal(mac.jobs(12)[0]!.stage, 'queued');
   assert.equal(mac.events('start 12').length, 1);
 
-  writeFileSync(runJson, JSON.stringify({ phase: 'cleaned' }));
+  writeFileSync(runJson, JSON.stringify({ ...record, phase: 'cleaned' }));
   await mac.untilStage(12, 'done');
   assert.equal(mac.events('start 12').length, 2);
   assert.match(mac.comments(12).at(-1)!, /^<!-- qaren-run: /);

@@ -97,6 +97,11 @@ export class Mac {
     );
   }
 
+  configure(changes: Record<string, unknown>): void {
+    const config = JSON.parse(readFileSync(this.config, 'utf8'));
+    writeFileSync(this.config, JSON.stringify({ ...config, ...changes }));
+  }
+
   start(): void {
     const station = spawn(process.execPath, [MAIN, 'run', '--config', this.config], {
       env: {
@@ -203,6 +208,12 @@ export class Mac {
     const path = join(this.root, 'events.log');
     const lines = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : [];
     return lines.filter((line) => line.startsWith(prefix));
+  }
+
+  // The `run.json` of the run that `qaren` started as its nth.
+  record(run: number): string {
+    const id = `check-20261219T0000${String(run).padStart(2, '0')}Z`;
+    return join(this.root, 'home/runs', id, 'run.json');
   }
 
   state(): State | null {

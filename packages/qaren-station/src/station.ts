@@ -25,7 +25,10 @@ import {
   runIsSpoiled,
   reconcile,
   refresh,
+  owesShutdown,
   told,
+  SHUTDOWN_TRIES,
+  wasCutOff,
   type Attempt,
   type Job,
   type NoticedBy,
@@ -35,7 +38,7 @@ import {
 } from './domain.ts';
 import { GitHub, type Comment, type PullRequest, type SignIn } from './github.ts';
 import { commandLines, run } from './processes.ts';
-import { Qaren } from './qaren.ts';
+import { Qaren, type RunFacts } from './qaren.ts';
 import { pause, Polling, type RequestSource } from './requests.ts';
 import { Store } from './store.ts';
 import { readSecret, Webhook, type Receiver } from './webhook.ts';
@@ -390,6 +393,9 @@ export class Station {
       outcome: 'running',
       refusal: null,
       cleanup: 'unknown',
+      // As the CLI records it, however the config writes it.
+      device: this.#config.device.toUpperCase(),
+      shutdown: null,
       appStarted: false,
       publishes: 0,
       publishTimeouts: 0,
@@ -467,25 +473,8 @@ export class Station {
     const receipt = this.#qaren.receipt(folder, 'pr');
     const named = receipt && receipt.run_id !== 'none' ? receipt.run_id : null;
     const runId = named ?? attempt.runId ?? this.#qaren.findRun(folder, attempt.startedAt);
-    const interrupted = timedOut || !receipt || receipt.failure?.code === 'RUN_CANCELLED';
-    let cleaned = true;
-    if (runId && !(await this.#qaren.isCleaned(runId))) {
-      // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
-      // device as busy until the simulator is down. It answers an error when it already is.
-      // Only for a run that is not cleaned: the CLI records a run once it has the simulator's lease
-      // and keeps the lease until then. Without one, the simulator may be in somebody else's use.
-      if (interrupted) {
-        await run('xcrun', ['simctl', 'shutdown', this.#config.device], {
-          env: await this.#environment(),
-        });
-      }
-      cleaned = await this.#qaren.cleanup(runId);
-    }
-    const facts = runId ? this.#qaren.facts(runId) : null;
 
     attempt.runId = runId;
-    attempt.cleanup = cleaned ? 'cleaned' : 'unproven';
-    attempt.appStarted ||= facts?.appStarted ?? false;
     attempt.refusal = timedOut
       ? { code: 'STATION_TIME_LIMIT', phase: 'time_limit' }
       : !receipt
@@ -494,13 +483,27 @@ export class Station {
             code: receipt.failure!.code,
             phase: receipt.failure!.phase,
           };
+    const interrupted = wasCutOff(attempt);
+    const left = runId && !(await this.#qaren.isCleaned(runId)) ? await this.#cleanUp(runId) : null;
+    let facts: RunFacts | null;
+    try {
+      facts = runId ? this.#qaren.facts(runId) : null;
+    } catch (error) {
+      // Unread, a finished run would count as failed. The job stays here and looks at every poll.
+      const detail = `run ${runId} cannot be read, make it readable: ${messageOf(error)}`;
+      this.#pause('cleanup-unproven', detail, runId);
+      return 'later';
+    }
+
+    attempt.cleanup = left ? 'unproven' : 'cleaned';
+    attempt.appStarted ||= facts?.appStarted ?? false;
     if (facts?.walked) attempt.outcome = 'walked';
     else if (interrupted && this.#stopping) attempt.outcome = 'stopped';
     // The time limit is a failure of the run. Only a cut that the run did not cause is always repeated.
     else if (timedOut) attempt.outcome = 'refused';
     else if (interrupted) attempt.outcome = 'interrupted';
-    else if (receipt.failure?.code === 'DEVICE_BUSY') attempt.outcome = 'busy';
-    else if (receipt.failure?.code === SIGNED_OUT) attempt.outcome = 'signed-out';
+    else if (attempt.refusal?.code === 'DEVICE_BUSY') attempt.outcome = 'busy';
+    else if (attempt.refusal?.code === SIGNED_OUT) attempt.outcome = 'signed-out';
     // Lost a moment later, it fails the fetch of the pull request under another code.
     else if (!runId && (await this.#signedOut())) attempt.outcome = 'signed-out';
     else attempt.outcome = 'refused';
@@ -509,9 +512,7 @@ export class Station {
 
     // A run gets its record only once it holds the simulator, which another driver can still refuse.
     if (runId && attempt.outcome !== 'busy') this.#unpause('device-busy');
-    if (!cleaned) {
-      this.#pause('cleanup-unproven', `qaren cleanup could not finish run ${runId}`, runId);
-    }
+    if (left) this.#pause('cleanup-unproven', left, runId);
     if (attempt.outcome === 'busy') job.busyPolls += 1;
     const next = afterAttempt(job, attempt);
     switch (next) {
@@ -531,6 +532,46 @@ export class Station {
         this.#enter(job, 'queued');
         return next === 'retry' ? 'again' : 'later';
     }
+  }
+
+  // Null once `qaren cleanup` calls an ended run cleaned, otherwise what the pause says.
+  async #cleanUp(runId: string): Promise<string | null> {
+    const attempts = this.#store.state.jobs.flatMap((job) => job.attempts);
+    const attempt = attempts.find((one) => one.runId === runId);
+    let problem = attempt?.shutdown?.problem;
+    // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
+    // device as busy until the simulator is down.
+    if (attempt && owesShutdown(attempt)) {
+      const { device } = attempt;
+      // Without the run's lease, the simulator may be in somebody else's use.
+      problem = device
+        ? await this.#qaren.leaseProblem(runId, device)
+        : 'an older version of the station started the run and did not save which one it is';
+      if (device && !problem) {
+        problem = await this.#shutDown(attempt, device);
+        // Cleanup gives the lease back, and with it the right to try again.
+        if (owesShutdown(attempt)) return `run ${runId} is not cleaned up yet: ${problem}`;
+      }
+    }
+    if (await this.#qaren.cleanup(runId)) return null;
+    const kept = problem ? `; its simulator may still be up: ${problem}` : '';
+    return `qaren cleanup could not finish run ${runId}${kept}`;
+  }
+
+  async #shutDown(attempt: Attempt, device: string): Promise<string | null> {
+    const tries = (attempt.shutdown?.tries ?? 0) + 1;
+    const nth = `try ${tries} of ${SHUTDOWN_TRIES} of simctl shutdown`;
+    // Counted before it starts: a station that is killed meanwhile gets no fresh set of tries.
+    attempt.shutdown = { tries, problem: `the station was stopped before ${nth} answered` };
+    this.#store.save();
+    const { code, stderr } = await run('xcrun', ['simctl', 'shutdown', device], {
+      env: await this.#environment(),
+    });
+    const problem = code === 0 ? null : `${nth} failed: ${stderr.trim()}`;
+    attempt.shutdown = { tries, problem };
+    this.#store.save();
+    if (problem) this.#log(`run ${attempt.runId}: ${problem}`);
+    return problem;
   }
 
   async #report(job: Job): Promise<Step> {
@@ -618,9 +659,10 @@ export class Station {
       this.#enter(job, 'noting');
       return this.#note(job);
     }
-    if (code === 'OWNERSHIP_UNPROVEN' && !(await this.#qaren.cleanup(runId))) {
+    const left = code === 'OWNERSHIP_UNPROVEN' ? await this.#cleanUp(runId) : null;
+    if (left) {
       job.attempts.at(-1)!.cleanup = 'unproven';
-      this.#pause('cleanup-unproven', `qaren cleanup could not finish run ${runId}`, runId);
+      this.#pause('cleanup-unproven', left, runId);
     }
     this.#enter(job, 'queued');
     return 'again';
@@ -680,12 +722,17 @@ export class Station {
   async #lift(): Promise<boolean> {
     const pause = this.#store.state.pause;
     switch (pause?.cause) {
-      case 'cleanup-unproven':
+      case 'cleanup-unproven': {
         // Not `status`: it repeats the saved phase, which a later cleanup that failed leaves at
         // `cleaned`.
-        if (!(await this.#qaren.cleanup(pause.runId!))) return false;
+        const left = await this.#cleanUp(pause.runId!);
+        if (left) {
+          this.#pause(pause.cause, left, pause.runId);
+          return false;
+        }
         this.#unpause(pause.cause);
         break;
+      }
       case 'process-still-running':
         this.#unpause(pause.cause);
         break;

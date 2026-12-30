@@ -2,9 +2,9 @@
 // waiting request once per pause, and goes on by itself when the cause is gone.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { head, Mac } from './harness.ts';
@@ -64,6 +64,33 @@ test('a run with unproven ownership is repeated only after cleanup says cleaned'
   await mac.untilStage(12, 'done');
   assert.equal(mac.events('start 12').length, 2);
   assert.match(mac.comments(12).at(-1)!, /^<!-- qaren-run: /);
+});
+
+test('a failed run whose files cannot be read is cleaned up all the same, and the pause says why', async (t) => {
+  const mac = new Mac(t);
+  const refuse = { code: 'BUILD_FAILED', phase: 'build' };
+  mac.behave(12, { hold: 'build', refuse, cleanupStuck: true });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  const unreadable = join(dirname(mac.record(1)), 'pr.json');
+  mkdirSync(unreadable);
+  mac.flag('release');
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  assert.match(
+    mac.state()!.pause!.detail,
+    /^run check-20261219T000001Z cannot be read, .*: EISDIR/,
+  );
+  assert.notDeepEqual(mac.events('cleanup check-20261219T000001Z'), []);
+  assert.equal(mac.jobs(12)[0]!.stage, 'running');
+
+  rmdirSync(unreadable);
+  mac.flag('stuck-check-20261219T000001Z', false);
+  await mac.untilStage(12, 'noted');
+  await mac.until('the end of the pause', () => mac.state()!.pause === null);
+  assert.match(mac.comments(12).at(-1)!, /^<!-- qaren-station: note pr=12 /);
+  // It ended by itself, so its simulator is not the station's to shut down.
+  assert.deepEqual(mac.events('xcrun'), []);
 });
 
 const signInPause = (mac: Mac) => () => /gh auth status/.test(mac.state()?.pause?.detail ?? '');

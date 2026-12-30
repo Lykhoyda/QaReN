@@ -1,8 +1,7 @@
 mod common;
 
 use qaren::commands::status::status;
-use qaren::exec::Spawned;
-use qaren::exec::{CmdOutput, MockRunner};
+use qaren::exec::{CmdOutput, CmdSpec, MockRunner, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
 use qaren::receipt::ReceiptResult;
 use qaren::runrecord::{
@@ -843,6 +842,7 @@ fn android_phone_status_probes_through_the_borrowed_server_and_never_starts_one(
 }
 
 const BORROWED: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
+const OTHER: &str = "2EC408C4-51DA-4C4F-ACA1-39881C916FDD";
 
 fn borrowed_ready_record(repo: &std::path::Path, run_id: &str) -> RunRecord {
     let mut record = ios_ready_record(repo, run_id);
@@ -866,6 +866,15 @@ fn borrowed_ready_record(repo: &std::path::Path, run_id: &str) -> RunRecord {
         .unwrap(),
     );
     record
+}
+
+fn name_other_simulator(record: &mut RunRecord) {
+    record.resources.ios_simulator.as_mut().unwrap().udid = OTHER.to_string();
+}
+
+fn holder_path(record: &RunRecord) -> std::path::PathBuf {
+    let lease = record.resources.lease.as_ref().unwrap();
+    lease.lock_dir.join("holder.json")
 }
 
 fn borrowed_inventory(state: &str, runtime: &str) -> String {
@@ -929,6 +938,18 @@ fn borrowed_ready_run_reports_ready_only_while_it_holds_the_lease_and_exact_targ
         assert_eq!(mock.remaining(), 0);
     }
 
+    // The record names another simulator than its lease does, so nothing is asked of that one.
+    let mut renamed = record.clone();
+    name_other_simulator(&mut renamed);
+    renamed.save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    script_owned_metro(&mut mock);
+    let receipt = status(&mut mock, &repo, "borrowed1");
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    assert_eq!(receipt.outcomes["device_lease_held"], "fail");
+    assert_eq!(mock.remaining(), 0);
+    record.save(&repo).unwrap();
+
     // Custody moved on: the lease now names another run, so a visible app is not Ready.
     let lease = record.resources.lease.as_ref().unwrap();
     assert_eq!(
@@ -952,4 +973,140 @@ fn borrowed_ready_run_reports_ready_only_while_it_holds_the_lease_and_exact_targ
     assert_eq!(receipt.outcomes["app_probes"], "inconclusive");
     assert_eq!(mock.remaining(), 0);
     assert!(!mock.calls.iter().any(|c| c.rendered().contains("simctl")));
+}
+
+// Intent: a caller that finds a run cut off while it was prepared, or failed, learns whether the
+// run still holds the simulator it borrowed. The answer changes no result.
+#[test]
+fn a_borrowed_run_that_is_not_ready_says_whether_it_still_holds_the_simulator() {
+    let spoil_time = |holder: &str| {
+        let mut holder: serde_json::Value = serde_json::from_str(holder).unwrap();
+        assert!(holder.as_object_mut().unwrap().remove("at").is_some());
+        holder.to_string()
+    };
+    let rename_run = |holder: &str| holder.replace("borrowed2", "check-later");
+    for (phase, expected) in [
+        (Phase::Building, ReceiptResult::Working),
+        (Phase::Failed, ReceiptResult::Failed),
+    ] {
+        let repo = common::temp_repo();
+        let mut record = borrowed_ready_record(&repo, "borrowed2");
+        record.phase = phase;
+        let path = holder_path(&record);
+        let own = std::fs::read_to_string(&path).unwrap();
+        let as_is: fn(&mut RunRecord) = |_| {};
+        let of_another_run: fn(&mut RunRecord) =
+            |record| record.resources.lease.as_mut().unwrap().run_id = "check-later".to_string();
+        let cases = [
+            ("its own", own.clone(), as_is, "pass"),
+            ("no time in it", spoil_time(&own), as_is, "fail"),
+            ("held by another run", rename_run(&own), as_is, "fail"),
+            ("taken for another run", own.clone(), of_another_run, "fail"),
+            ("another simulator's", own, name_other_simulator, "fail"),
+        ];
+        for (what, holder, change, held) in cases {
+            std::fs::write(&path, holder).unwrap();
+            let mut record = record.clone();
+            change(&mut record);
+            record.save(&repo).unwrap();
+            let udid = record.resources.ios_simulator.unwrap().udid;
+            let mut mock = MockRunner::new();
+            if phase == Phase::Building {
+                mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:00:00 2026\n"));
+                mock.expect_run("ps", CmdOutput::success("S\n")); // not a zombie
+            }
+            let receipt = status(&mut mock, &repo, "borrowed2");
+            assert_eq!(receipt.result, expected, "{phase:?}, {what}");
+            assert_eq!(
+                receipt.outcomes["device_lease_held"], held,
+                "{phase:?}, {what}"
+            );
+            assert_eq!(receipt.device.unwrap().ios_udid, Some(udid));
+            assert_eq!(mock.remaining(), 0);
+        }
+    }
+}
+
+// Gives the lease to another run while the command `during` answers.
+struct LosesLease {
+    mock: MockRunner,
+    during: &'static str,
+    holder: std::path::PathBuf,
+}
+
+impl Runner for LosesLease {
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        if spec.rendered().contains(self.during) {
+            let own = std::fs::read_to_string(&self.holder).unwrap();
+            std::fs::write(&self.holder, own.replace("borrowed3", "check-later")).unwrap();
+        }
+        self.mock.execute(spec, interruptible)
+    }
+    fn spawn_group_unchecked(
+        &mut self,
+        spec: &CmdSpec,
+        log: &std::path::Path,
+    ) -> std::io::Result<Spawned> {
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(
+        &mut self,
+        spec: &CmdSpec,
+        log: &std::path::Path,
+    ) -> std::io::Result<PipedChild> {
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.mock.sleep(duration)
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.mock.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+}
+
+// Intent: `device_lease_held` is true of the simulator the answer names at the moment the answer is
+// given, because its reader may shut that simulator down.
+#[test]
+fn a_lease_lost_while_the_probes_run_is_not_reported_as_held() {
+    let booted = CmdOutput::success(&borrowed_inventory("Booted", "iOS-26-4"));
+    for (phase, during, expected) in [
+        (Phase::Ready, "launchctl", ReceiptResult::Failed),
+        (Phase::HandedOff, "simctl list", ReceiptResult::Failed),
+        (Phase::Building, "ps", ReceiptResult::Working),
+    ] {
+        let repo = common::temp_repo();
+        let mut record = borrowed_ready_record(&repo, "borrowed3");
+        record.phase = phase;
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        if phase == Phase::Building {
+            mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:00:00 2026\n"));
+            mock.expect_run("ps", CmdOutput::success("S\n")); // not a zombie
+        } else {
+            if phase == Phase::Ready {
+                script_owned_metro(&mut mock);
+            }
+            mock.expect_run("simctl list devices -j", booted.clone());
+        }
+        if phase == Phase::Ready {
+            mock.expect_run("simctl get_app_container", CmdOutput::success("/app\n"));
+            mock.expect_run(
+                "simctl spawn",
+                CmdOutput::success("512\t0\tUIKitApplication:com.rndevagent.testapp[abc]"),
+            );
+        }
+        let holder = holder_path(&record);
+        let mut runner = LosesLease {
+            mock,
+            during,
+            holder,
+        };
+        let receipt = status(&mut runner, &repo, "borrowed3");
+        assert_eq!(receipt.outcomes["device_lease_held"], "fail", "{phase:?}");
+        assert_eq!(receipt.result, expected, "{phase:?}");
+        assert_eq!(runner.mock.remaining(), 0, "{phase:?}");
+    }
 }

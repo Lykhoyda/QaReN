@@ -9,7 +9,9 @@ export interface Receipt {
   result: string;
   failure?: { code: string; phase: string };
   // Of a publish: the report's address, and `removed`, `absent` or `retained-head-changed`.
-  outcomes?: { comment?: string; label?: string };
+  // Of a status: `pass` while the run still holds the simulator that `device` names.
+  outcomes?: { comment?: string; label?: string; device_lease_held?: string };
+  device?: { ios_udid?: string };
 }
 
 // What the station reads from the CLI's run folder. The CLI writes it; the station never does.
@@ -125,21 +127,32 @@ export class Qaren {
     return (await this.#short(['status', runId, '--json']))?.result === 'cleaned';
   }
 
+  // Null when the CLI proves that the run still holds this simulator, otherwise what is missing.
+  async leaseProblem(runId: string, udid: string): Promise<string | null> {
+    const status = await this.#short(['status', runId, '--json']);
+    if (status?.failure?.phase === 'load') {
+      return 'its run.json is missing, damaged or of another run; put it back';
+    }
+    const held = status?.outcomes?.device_lease_held === 'pass' && status.device?.ios_udid === udid;
+    return held ? null : 'qaren status does not say that the run still holds it';
+  }
+
   async cleanup(runId: string): Promise<boolean> {
     return (await this.#short(['cleanup', runId, '--json'], 1800))?.result === 'cleaned';
   }
 
   // The run that was started with this plan. The plan's path is unique to one attempt, and the CLI
-  // records its own command line, so this also finds the run of a station that died.
+  // records its own command line, so this also finds the run of a station that died. A record that
+  // names another run by now still leaves this one, the folder's, to be cleaned up.
   findRun(folder: string, startedAt: string): string | null {
     const runs = join(this.#config.qarenHome, 'runs');
-    const plan = join(folder, 'plan.md');
+    // Up to the station's next option, because a longer path can begin like this one.
+    const plan = ` --plan-file ${join(folder, 'plan.md')} --config `;
     for (const name of foldersIn(runs)) {
       const path = join(runs, name);
       // A second of slack: file times can be coarser than the clock.
       if ((statOrNull(path)?.mtimeMs ?? 0) < Date.parse(startedAt) - 1000) continue;
-      const record = this.#record(name);
-      if (record?.prepare?.command.includes(plan)) return record.run_id;
+      if (String(this.#record(name)?.prepare?.command).includes(plan)) return name;
     }
     return null;
   }

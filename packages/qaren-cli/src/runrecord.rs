@@ -1223,10 +1223,17 @@ impl RunRecord {
         }
     }
 
+    // The lease must be of the simulator that the record names now, not of another one.
     pub(crate) fn holds_device_lease(&self) -> bool {
         self.resources.lease.as_ref().is_some_and(|lease| {
-            crate::buildplan::read_holder(&lease.lock_dir)
-                .is_some_and(|h| h.holder == lease.holder && h.run_id == self.run_id)
+            let of_simulator = self.resources.ios_simulator.as_ref().is_none_or(|sim| {
+                let name = crate::lease::lock_name(Platform::Ios, &sim.udid);
+                lease.lock_dir.file_name() == Some(name.as_ref())
+            });
+            of_simulator
+                && lease.run_id == self.run_id
+                && crate::buildplan::read_holder(&lease.lock_dir)
+                    .is_some_and(|h| h.holder == lease.holder && h.run_id == self.run_id)
         })
     }
 
