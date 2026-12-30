@@ -728,7 +728,8 @@ qaren check --platform android --plan-file plan.md --device emulator-5554 --json
 
 A run reads Git state only from a checkout: a main copy, a linked worktree or a
 submodule. It refuses an app folder that is itself a bare repository with
-`CANDIDATE_GIT_UNAVAILABLE`.
+`CANDIDATE_GIT_UNAVAILABLE`, before it creates the device lease and the run
+folder.
 
 `qaren check` reports progress on stderr. Metro readiness prints
 `✓ metro_ready` or `✗ metro_ready` with its duration; `▸ expo-start` only

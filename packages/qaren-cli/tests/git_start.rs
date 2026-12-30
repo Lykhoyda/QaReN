@@ -8,15 +8,26 @@ use std::time::{Duration, Instant};
 // Intent: QaReN asks Git about checkouts only, whichever way it starts the command.
 #[test]
 fn every_way_of_starting_git_tells_it_to_read_checkouts_only() {
-    let dir = common::temp_dir("qaren-git-start");
+    let owner = common::temp_dir("qaren-git-start");
+    let dir = std::fs::canonicalize(&*owner).unwrap();
     let seen = dir.join("seen");
+    // The stand-in writes only into the folder named in it, and stops if that folder or a file is a link.
+    let stand_in = format!(
+        r#"#!/bin/sh
+here='{}'
+[ "$(cd -P -- "$here" && pwd -P)" = "$here" ] && [ ! -L "$here/seen.new" ] && [ ! -L "$here/seen" ] || exit 97
+printf '%s\n' "$@" > "$here/seen.new" && /bin/mv "$here/seen.new" "$here/seen"
+"#,
+        dir.display()
+    );
     // A child writes the stand-in: a handle of this process could leak into another child and keep the file busy.
-    let write = r##"printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$SEEN.new" && /bin/mv "$SEEN.new" "$SEEN"\n' > "$0" && chmod 755 "$0""##;
-    let written = std::process::Command::new("/bin/sh").args(["-c", write]).arg(dir.join("git")).status();
+    let written = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#])
+        .arg(dir.join("git"))
+        .arg(stand_in)
+        .status();
     assert!(written.unwrap().success());
-    let spec = CmdSpec::new("git-probe", "git", &["status"], 20)
-        .env("PATH", dir.to_str().unwrap())
-        .env("SEEN", seen.to_str().unwrap());
+    let spec = CmdSpec::new("git-probe", "git", &["status"], 20).env("PATH", dir.to_str().unwrap());
     let mut runner = RealRunner::with_log_executable(PathBuf::from(env!("CARGO_BIN_EXE_qaren")));
     let log = dir.join("log");
     let arguments = |way: &str| {
@@ -30,6 +41,15 @@ fn every_way_of_starting_git_tells_it_to_read_checkouts_only() {
         arguments
     };
     let expected = "-c\nsafe.bareRepository=explicit\nstatus\n";
+
+    // Intent: a test stand-in never writes outside its own folder.
+    let elsewhere = common::temp_dir("qaren-git-start-elsewhere");
+    for name in ["seen.new", "seen"] {
+        std::os::unix::fs::symlink(elsewhere.join(name), dir.join(name)).unwrap();
+        assert_eq!(runner.run(&spec).exit_code, Some(97), "{name}");
+        assert!(!elsewhere.join(name).exists(), "{name}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
 
     runner.run(&spec);
     assert_eq!(arguments("run"), expected, "run");
