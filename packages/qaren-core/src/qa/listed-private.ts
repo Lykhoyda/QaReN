@@ -128,10 +128,6 @@ function fold(text: string): Folded {
   return folded;
 }
 
-// Whether the word at the character before this index goes on at it.
-const goesOn = ({ chars, words, gaps }: Folded, index: number): boolean =>
-  index > 0 && index < chars.length && words[index - 1] && words[index] && !gaps[index];
-
 interface Entry {
   chars: string[];
   words: boolean[];
@@ -170,9 +166,11 @@ export interface ListedSpan {
 // Up to four letters match as a whole word with an optional final "s"; longer texts match anywhere.
 export function listedSpans(text: string, listed: readonly string[]): ListedSpan[] {
   if (!listed.length || !text) return [];
-  const folded = fold(text);
-  const { chars, starts, ends } = folded;
+  const { chars, starts, ends, words, gaps } = fold(text);
   const joined = chars.join('');
+  // Whether the word at the character before this index goes on at it.
+  const goesOn = (index: number): boolean =>
+    index > 0 && index < chars.length && words[index - 1] && words[index] && !gaps[index];
   return listed.flatMap((value) => {
     const entry = entryOf(value);
     if (!joined.includes(entry.chars.join(''))) return [];
@@ -181,9 +179,9 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
       if (!entry.chars.every((char, i) => chars[from + i] === char)) continue;
       let to = from + entry.chars.length;
       if (entry.wholeWord) {
-        if (entry.words[0] && goesOn(folded, from)) continue;
-        if (entry.words.at(-1) && goesOn(folded, to)) {
-          if (chars[to] !== 's' || goesOn(folded, to + 1)) continue;
+        if (entry.words[0] && goesOn(from)) continue;
+        if (entry.words.at(-1) && goesOn(to)) {
+          if (chars[to] !== 's' || goesOn(to + 1)) continue;
           to += 1;
         }
       }
@@ -193,27 +191,20 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
   });
 }
 
-// Where the text ends with only the first words of a listed text. Up to four letters count only at the start of a word,
-// or "Al Moore" would hide the end of "critical". listed.rs holds the same rule.
-export function listedOpening(text: string, listed: readonly string[]): ListedSpan | undefined {
-  if (!listed.length) return undefined;
-  const folded = fold(text);
-  const { chars, starts, ends } = folded;
-  const end = chars.length - Number(chars.at(-1) === ' ');
-  const openings = listed.flatMap((value) => {
-    const entry = entryOf(value);
-    // Never zero characters: a text that starts with a lone accent folds to a space first, which opens nothing.
-    for (let at = entry.chars.length - 1; at > 0; at -= 1) {
-      if (entry.chars[at] !== ' ') continue;
-      const from = end - at;
-      const first = entry.chars.slice(0, at);
-      if (!first.every((char, i) => chars[from + i] === char)) continue;
-      if (goesOn(folded, from) && entryOf(first.join('')).wholeWord) continue;
-      return [{ start: starts[from], end: ends[end - 1], value }];
-    }
-    return [];
+// Where the first words of a listed text start when the text ends with them and no more of it; else the text's end.
+// open_start in listed.rs reads the end of a log line by the same rule.
+export function listedOpening(text: string, listed: readonly string[]): number {
+  const { chars, ends } = fold(text);
+  const seen = chars.join('').trimEnd();
+  const firsts = listed.flatMap((value) => {
+    const words = entryOf(value).chars.join('').split(' ');
+    return words
+      .map((_, at) => words.slice(0, at).join(' '))
+      .filter((first) => first && seen.endsWith(first));
   });
-  return openings.sort((a, b) => a.start - b.start)[0];
+  const last = ends.at(chars.at(-1) === ' ' ? -2 : -1);
+  const spans = listedSpans(text, firsts).filter(({ end }) => end === last);
+  return Math.min(text.length, ...spans.map(({ start }) => start));
 }
 
 // Every text the read reports for a view that has any part on screen. A view React alone reports has no position.

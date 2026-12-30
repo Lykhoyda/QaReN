@@ -1,7 +1,7 @@
 import { createWriteStream, mkdirSync, existsSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
-import { maskForStderr, redactApiKey } from './util/redact.js';
+import { redactApiKey } from './util/redact.js';
 
 type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -66,7 +66,7 @@ function shouldLog(level: LogLevel): boolean {
 
 function formatMessage(level: LogLevel, tag: string, msg: string): string {
   const ts = new Date().toISOString();
-  return `${ts} [${level.toUpperCase()}] [${tag}] ${msg}`;
+  return redactApiKey(`${ts} [${level.toUpperCase()}] [${tag}] ${msg}`);
 }
 
 function writeLog(level: LogLevel, tag: string, msg: string): void {
@@ -74,15 +74,15 @@ function writeLog(level: LogLevel, tag: string, msg: string): void {
   const formatted = formatMessage(level, tag, msg);
 
   if (level === 'error' || level === 'warn') {
-    console.error(maskForStderr(formatted));
+    console.error(formatted);
   } else if (configuredLevel === 'debug' || configuredLevel === 'info') {
-    console.error(maskForStderr(formatted));
+    console.error(formatted);
   }
 
   const stream = getLogStream();
   if (stream) {
     try {
-      stream.write(redactApiKey(formatted) + '\n');
+      stream.write(formatted + '\n');
     } catch {
       /* best-effort */
     }

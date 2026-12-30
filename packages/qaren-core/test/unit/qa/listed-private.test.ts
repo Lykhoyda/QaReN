@@ -6,7 +6,8 @@ import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
@@ -743,8 +744,8 @@ test('a phrase line sent to Jev before any device holds a mask in place of the l
 
 test('a long divider beside short listed texts is masked like any other line', () => {
   const privacy = new ObservedPrivacy();
-  privacy.listTexts(['-', '--', '---', '----', 'Robin Hood']);
-  assert.equal(privacy.logMask()(`${'-'.repeat(60 * 1024)} Robin\n`), '••• •••\n');
+  privacy.listTexts(['-', '--', '---', '----', '- Robin']);
+  assert.equal(privacy.logMask()(`${'-'.repeat(60 * 1024)} left\n`), '••• left\n');
 });
 
 // Nobody reads the error output before the result is there, as when the log step is behind: more waits in the reader
@@ -776,12 +777,18 @@ test('the reader ends only when its log has taken the last line', async (t) => {
   const script = `
     import { runWalkStdin } from ${JSON.stringify(new URL('../../../dist/qa/walk.js', import.meta.url))};
     await runWalkStdin(undefined, async () => {
-      process.stderr.write('a finished line\\n'.repeat(64 * 1024) + 'bye Robin');
+      process.stderr.write('a finished line\\n'.repeat(64 * 1024) + 'bye Robin Hood');
       throw new Error('no app');
     });
   `;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-    env: { ...process.env, TYPESAFE_API_KEY: '', QAREN_DEVICE_LEASE: lease },
+    env: {
+      ...process.env,
+      TYPESAFE_API_KEY: '',
+      QAREN_DEVICE_LEASE: lease,
+      QAREN_HOME: mkdtempSync(`${tmpdir()}/qaren-home-`),
+      LOG_LEVEL: 'warn',
+    },
     // A reader that waits for its log before it writes the result would wait forever: nobody reads that log yet.
     timeout: 20_000,
     killSignal: 'SIGKILL',

@@ -172,7 +172,7 @@ import {
 } from './timing.js';
 import { preflightPlan } from './preflight.js';
 import { summarizeJev } from './ledger.js';
-import { isSecretEnvName, maskForStderr, redactApiKey, setRedactionKey } from '../util/redact.js';
+import { isSecretEnvName, redactApiKey, setRedactionKey } from '../util/redact.js';
 import { createStop, watchOwnerPipe, watchParent } from './stop.js';
 import { prove } from './prove.js';
 import { firstScreenFacts, warmLaneRefusal } from './warm-lane.js';
@@ -235,9 +235,10 @@ import {
   requestFaultRefusal,
 } from './request-faults.js';
 
-export const log = (message: string): void => {
-  const mask = (text: string) => redactApiKey(currentInputs()?.redact(text) ?? text);
-  process.stderr.write(`qaren-core: ${maskForStderr(message, mask)}\n`);
+const log = (message: string): void => {
+  process.stderr.write(
+    `qaren-core: ${redactApiKey(currentInputs()?.redact(message) ?? message)}\n`,
+  );
 };
 
 export const makeRequestFaultSession = (
@@ -261,7 +262,7 @@ export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   const withheld = (): boolean => inputs.hasStrictInputs || withholdAll;
   // The core matcher also covers trimmed and Unicode-normalized forms the CLI redactor cannot.
   const masked = inputs.logMask();
-  const guard = ((chunk: unknown, ...args: unknown[]) => {
+  process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
     const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
     if (withheld()) {
       // What still waited is dropped.
@@ -276,7 +277,6 @@ export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
     const text = bytes.write(chunk);
     return write(masked(text.slice(0, cut)) + masked(text.slice(cut)), callback);
   }) as typeof process.stderr.write;
-  process.stderr.write = Object.assign(guard, { masksAll: true });
   drainCoreLog = (done) => {
     const rest = masked(bytes.end(), true);
     return write(rest && withheld() ? WITHHELD_WRITE : rest, done);
@@ -1027,7 +1027,7 @@ export async function openSession(
       event = { ...event, line: currentLine };
     if (currentInputs()?.hasInputs || keptWithoutInputs(event.stage, mock !== undefined))
       diagnostic({ kind: 'metric', ...event });
-    else process.stderr.write(maskForStderr(formatTimingEvent(event)));
+    else process.stderr.write(redactApiKey(formatTimingEvent(event)));
   });
   const cdp = new CDPClient(target.metroPort);
   const getClient = (): CDPClient => cdp;
