@@ -744,10 +744,7 @@ test('a phrase line sent to Jev before any device holds a mask in place of the l
 test('a long divider beside short listed texts is masked like any other line', () => {
   const privacy = new ObservedPrivacy();
   privacy.listTexts(['-', '--', '---', '----', 'Robin Hood']);
-  assert.deepEqual(privacy.redactPart(`${'-'.repeat(60 * 1024)} Robin\n`, ''), {
-    text: '••• •••\n',
-    open: 'Robin ',
-  });
+  assert.equal(privacy.logMask()(`${'-'.repeat(60 * 1024)} Robin\n`), '••• •••\n');
 });
 
 // Nobody reads the error output before the result is there, as when the log step is behind: more waits in the reader

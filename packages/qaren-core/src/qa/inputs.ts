@@ -181,8 +181,8 @@ export class RunInputs {
   redact(text: string): string {
     return this.#privacy.redact(text);
   }
-  redactPart(part: string, open: string): { text: string; open: string } {
-    return this.#privacy.redactPart(part, open);
+  logMask(): (piece: string, last?: boolean) => string {
+    return this.#privacy.logMask();
   }
   redactDeclared(text: string): string {
     const values = this.#maskedValues();

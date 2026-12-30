@@ -3681,14 +3681,15 @@ fn check_log_after_secure_promotion(later: &str) {
 
 // The core.log a reader leaves after these writes and then these lines of its own log. The session only writes: it stands
 // for the work on an app, which needs a device. The log helper is the real one, since a masked text must survive both
-// steps on its way to the saved file.
+// steps on its way to the saved file. The reader alone gets the model key, "demo", so its log must hide that by itself.
 fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]], lines: &[&str]) -> String {
     use qaren::exec::RealRunner;
     use qaren::redact::{with_input_scope, InputValues};
     use std::sync::Arc;
     let script = r#"
-        const { log, runWalkStdin } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
-        await runWalkStdin(undefined, async () => {
+        const { log, main } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
+        const { logger } = await import('file://' + process.argv[1] + '/dist/logger.js');
+        await main(async () => {
             for (const piece of JSON.parse(process.argv[2])) {
                 const chunk = typeof piece === 'string' ? piece : Buffer.from(piece);
                 const more = await new Promise((done) => {
@@ -3696,7 +3697,10 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]], lines: &[&
                 });
                 if (more !== true) process.exit(5);
             }
-            for (const line of JSON.parse(process.argv[3])) log(line);
+            for (const line of JSON.parse(process.argv[3])) {
+                log(line);
+                logger.warn('reader', line);
+            }
             process.exit(0);
         });
     "#;
@@ -3716,7 +3720,8 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]], lines: &[&
         &serde_json::to_string(lines).unwrap(),
     ];
     // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
-    let spec = CmdSpec::new("core fixture", "node", &args, 20)
+    let spec = CmdSpec::new("core-walk", "node", &args, 20)
+        .env("TYPESAFE_API_KEY", "demo")
         .env("QAREN_DEVICE_LEASE", &request().lease)
         .env("QAREN_HOME", repo.join("home").to_str().unwrap());
     let listed: Vec<String> = listed.iter().map(|text| text.to_string()).collect();
@@ -3800,6 +3805,12 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         "Hello •••\n••• left\n",
     )];
     let together: &[Cut] = &[(&[b"Saved Ann ", b"Lee Bo Wu today\n"], "Saved ••• today\n")];
+    let repeated: &[Cut] = &[
+        (&[b"Hello Robin Li ", b"Li Li today\n"], "Hello ••• today\n"),
+        (&[b"Hello Li ", b"Li Li today\n"], "Hello ••• today\n"),
+    ];
+    // Whatever a write shows as private by itself is hidden, also inside a word that the cut only made look whole.
+    let alone: &[Cut] = &[(&[b"by critic", b"al left\n"], "by critic••• left\n")];
     // Two texts hold a lone accent, which is read as a space before the word or the letter it stands for.
     let longer: &[&str] = &[
         "Robin Hood",
@@ -3822,6 +3833,8 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&["Jo Li\u{200b}"], &["Li Wang"], invisible),
         (&["Ann Lee", "Lee Bo Wu"], &["Robin Hood"], together),
         (&["Ann Lee", "Lee Bo Wu"], &[], together),
+        (&["Li Li"], &["Robin Li"], repeated),
+        (&["zebra-quartz-7741"], &["Al"], alone),
     ] {
         let between: &[u8] = b"--\n";
         let writes: Vec<_> = cuts.iter().map(|(writes, _)| writes.to_vec()).collect();
@@ -3868,16 +3881,34 @@ fn core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover()
 }
 
 #[test]
-fn core_log_hides_overlapping_inputs_together_in_the_readers_own_lines() {
-    assert_eq!(
-        saved_core_log(
-            &["Ann Lee", "Lee Bo Wu"],
-            &[],
-            &[],
-            &["Saved Ann Lee Bo Wu today"]
+fn core_log_hides_private_texts_that_share_words_together_in_the_readers_own_lines() {
+    for (inputs, listed, line) in [
+        (
+            &["Ann Lee", "Lee Bo Wu"] as &[&str],
+            &[] as &[&str],
+            "Saved Ann Lee Bo Wu today",
         ),
-        "qaren-core: Saved ••• today\n"
-    );
+        (&[], &["demo tenant"], "Saved demo tenant today"),
+        (
+            &["zebra-quartz-7741"],
+            &["Ann demo"],
+            "Saved Ann demo today",
+        ),
+        // The whole word goes with the part of the input it holds, although the key is that part.
+        (&["Bo demo"], &[], "Saved thedemo today"),
+        // The key ends inside the word, so only its own mask makes the rest of the word a listed text.
+        (&[], &["Ann de", "Al"], "Saved Ann demoAl today"),
+        (&["zebra-quartz-7741"], &[], "Saved demo today"),
+    ] {
+        let stored = saved_core_log(inputs, listed, &[], &[line]);
+        let lines: Vec<_> = stored.lines().collect();
+        assert_eq!(lines.len(), 2, "{stored}");
+        assert_eq!(lines[0], "qaren-core: Saved ••• today");
+        assert!(
+            lines[1].ends_with("[WARN] [reader] Saved ••• today"),
+            "{stored}"
+        );
+    }
 }
 
 #[test]

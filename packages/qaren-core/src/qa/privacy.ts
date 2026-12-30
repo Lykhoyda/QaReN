@@ -4,11 +4,11 @@ import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
   type ListedCause,
   listedOpening,
-  type ListedSpan,
   listedSpans,
   type ListedSummary,
   ListedTexts,
 } from './listed-private.js';
+import { keyForms } from '../util/redact.js';
 
 export const WITHHOLD_CAUSES = [
   'runtime-input',
@@ -62,6 +62,10 @@ export interface MediaLatch {
 }
 
 export const MASK = '•••';
+// One for each hidden character, so that a text keeps its length. Every rule here reads it as it reads the mask's own.
+const COVER = '\u2023';
+// The log step's own notice: at the words "private key" that step drops the whole log and all that follows.
+const KEY_WITHHELD = '[output withheld: contained private key material]\n';
 export const SCREEN_TEXT_WITHHELD = '[screen text withheld: a secure field is on screen]';
 export const INPUT_SCREEN_TEXT_WITHHELD =
   '[screen text withheld: the run holds secret runtime inputs]';
@@ -455,8 +459,9 @@ export interface PrivateValue {
 export interface PrivateSet {
   values: readonly PrivateValue[];
   fragments?: readonly string[];
-  // Set for the log only: where the listed texts stand, since one can begin or end outside the part being written.
-  spans?: readonly ListedSpan[];
+  // For the log only: hides character by character. 'every' also hides each copy of a value and all that overlaps, since
+  // the CLI's log step cannot find the rest of a text whose start is masked here.
+  cover?: 'own' | 'every';
 }
 
 // 'readable' decides whether a text on screen may be read from its pixels; it prints nothing.
@@ -587,12 +592,10 @@ export function matchPrivate(
   const fragments = (set.fragments ?? [])
     .flatMap(forms)
     .map((part) => (partsAnyCase ? foldCase(part).text : part));
-  const listed =
-    set.spans ??
-    listedSpans(
-      text,
-      set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
-    );
+  const listed = listedSpans(
+    text,
+    set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
+  );
   if (!rules.length && !fragments.length && !listed.length) return { text, hit: false };
   const sharesPart = (word: string): boolean => {
     const shown = partsAnyCase
@@ -615,19 +618,19 @@ export function matchPrivate(
     });
   };
   const folded = foldCase(rules.some((rule) => rule.anyCase) ? text : '');
-  const matches = rules
-    .flatMap((rule) =>
-      [...(rule.anyCase ? folded.text : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
-        (match) => {
-          const start = rule.anyCase ? folded.starts[match.index] : match.index;
-          const end = rule.anyCase
-            ? folded.ends[match.index + match[0].length - 1]
-            : match.index + match[0].length;
-          return { start, end, rule, exact: forms(rule.value).includes(text.slice(start, end)) };
-        },
-      ),
-    )
-    .map((match) => ({ ...match, listed: false }));
+  const every = set.cover === 'every';
+  const find = (everyCopy: boolean) =>
+    rules.flatMap((rule) => {
+      const pattern = new RegExp(everyCopy ? `(?=(${rule.pattern}))` : rule.pattern, 'gu');
+      return [...(rule.anyCase ? folded.text : text).matchAll(pattern)].map((match) => {
+        const last = match.index + (match[1] ?? match[0]).length;
+        const start = rule.anyCase ? folded.starts[match.index] : match.index;
+        const end = rule.anyCase ? folded.ends[last - 1] : last;
+        const exact = forms(rule.value).includes(text.slice(start, end));
+        return { start, end, rule, exact, listed: false };
+      });
+    });
+  const matches = find(false);
   type Match = (typeof matches)[number];
   const inOrder = (a: Match, b: Match): number =>
     a.start - b.start ||
@@ -654,6 +657,7 @@ export function matchPrivate(
   }
   const hidden = [
     ...matches,
+    ...(every ? find(true) : []),
     ...words,
     ...listed.map(({ start, end, value }) => ({
       start,
@@ -663,8 +667,7 @@ export function matchPrivate(
       listed: true,
     })),
   ].sort(inOrder);
-  // Private texts that overlap leave no part of any of them readable once one of them is listed. In the log they never
-  // do: the CLI's log step cannot find the rest of a text whose start is masked here.
+  // Private texts that overlap leave no part of any of them readable once one of them is listed.
   const stretches: { end: number; listed: boolean }[] = [];
   for (const match of hidden) {
     const last = stretches.at(-1);
@@ -681,10 +684,11 @@ export function matchPrivate(
   let offset = 0;
   for (const [index, { start, end, rule, exact }] of hidden.entries()) {
     if (start < offset) continue;
-    const upTo = set.spans || stretches[index].listed ? stretches[index].end : end;
+    const upTo = every || stretches[index].listed ? stretches[index].end : end;
     // A token stands for one value, so a mask that covers more than that value carries none.
     const named = policy === 'model' && (!rule.input || exact) && upTo === end;
-    projected += text.slice(offset, start) + ((named ? token?.(rule.value) : undefined) ?? MASK);
+    const mask = set.cover ? COVER.repeat(upTo - start) : MASK;
+    projected += text.slice(offset, start) + ((named ? token?.(rule.value) : undefined) ?? mask);
     offset = upTo;
   }
   return { text: projected + text.slice(offset), hit: hidden.length > 0 };
@@ -1577,14 +1581,8 @@ export class ObservedPrivacy {
     return matchPrivate(text, { values }, 'durable').text;
   }
 
-  redact(
-    text: string,
-    listed = true,
-    policy: 'durable' | 'readable' = 'durable',
-    spans?: readonly ListedSpan[],
-  ): string {
-    const set = { ...this.privateSet('durable', listed), spans };
-    const masked = matchPrivate(text, set, policy).text;
+  redact(text: string, listed = true, policy: 'durable' | 'readable' = 'durable'): string {
+    const masked = matchPrivate(text, this.privateSet('durable', listed), policy).text;
     if (!this.withheldFor || !this.storedIdentities.size) return masked;
     const stored = [...this.storedIdentities].map((text) => ({
       text,
@@ -1597,25 +1595,48 @@ export class ObservedPrivacy {
     );
   }
 
-  // The next finished lines of a text that comes in parts. `open` holds the first words of a listed text that ended the
-  // part before: they are masked there, and what follows is only known as private together with them.
-  redactPart(part: string, open: string): { text: string; open: string } {
-    const listed = this.listed?.texts ?? [];
-    const joined = open + part;
-    const opening = listedOpening(joined, listed);
-    const spans = [...listedSpans(joined, listed), ...(opening ? [opening] : [])].flatMap(
-      (span) => {
-        const end = span.end - open.length;
-        const hidden = part.slice(Math.max(0, span.start - open.length), Math.max(0, end));
-        // A mask that began in an earlier part keeps this part's own break and indent.
-        const start = end - hidden.trimStart().length;
-        return start < end ? [{ ...span, start, end }] : [];
-      },
-    );
-    return {
-      text: this.redact(part, true, 'durable', spans),
+  // Masks the log, which comes in pieces, and gives back its finished lines, since a piece can end inside a private text.
+  // Each line is read in several views of one length, and what any of them hides is hidden: a mask over one text would
+  // hide the words it shares with others from every later search.
+  logMask(): (piece: string, last?: boolean) => string {
+    const hide = (text: string, set: PrivateSet, cover: 'own' | 'every'): string =>
+      matchPrivate(text, { ...set, cover }, 'durable').text;
+    let lines: string[] = [];
+    let open = '';
+    return (piece, last = false) => {
+      const ids = this.withheldFor ? [...this.storedIdentities] : [];
+      // As in redact(), a stored identity too short to mask wherever it occurs is masked in quotes.
+      const named = ids.flatMap((id) => (chars(id) < SHORT ? [`"${id}"`, `“${id}”`] : [id]));
+      const more = [...named, ...keyForms()];
+      const own = this.privateSet();
+      const rest = { values: more.map((text) => ({ text, provenance: 'observed' as const })) };
+      // The text itself, then each piece masked alone: in a write, in a line of the logger and in one of the reader's own.
+      const views = [[], [own, rest], [rest, own], [own, rest, own]];
+      lines = views.map(
+        (sets, at) => (lines[at] ?? '') + sets.reduce((text, set) => hide(text, set, 'own'), piece),
+      );
+      const [line] = lines;
+      // Before anything is held or masked: a mask over one of the words would hide them from the log step.
+      if (/private key/i.test(line)) {
+        lines = [];
+        return KEY_WITHHELD;
+      }
+      const end = line.length - (last ? 0 : line.split(/[\n\r]/).at(-1)!.length);
+      const joined = open + line.slice(0, end);
+      const found = [...new Set(lines)].flatMap((view) =>
+        [own, rest].map((set) => hide(open + view.slice(0, end), set, 'every')),
+      );
+      const opening = listedOpening(joined, this.listed?.texts ?? []);
+      if (opening) found.push(joined.slice(0, opening.start).padEnd(opening.end, COVER));
+      // A mask that began on an earlier line keeps this line's break and indent.
+      const from = joined.length - line.slice(0, end).trimStart().length;
+      const shown = joined.replace(/[^]/g, (char, at) =>
+        at >= from && found.some((view) => view[at] === COVER) ? COVER : char,
+      );
+      lines = lines.map((view) => view.slice(end));
       // One space stands for the break, so blank lines do not add up.
-      open: opening ? `${joined.slice(opening.start, opening.end)} ` : '',
+      open = opening ? `${joined.slice(opening.start, opening.end)} ` : '';
+      return shown.slice(joined.length - end).replace(new RegExp(`${COVER}+`, 'g'), MASK);
     };
   }
 

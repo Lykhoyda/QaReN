@@ -172,7 +172,7 @@ import {
 } from './timing.js';
 import { preflightPlan } from './preflight.js';
 import { summarizeJev } from './ledger.js';
-import { isSecretEnvName, redactApiKey, setRedactionKey } from '../util/redact.js';
+import { isSecretEnvName, maskForStderr, redactApiKey, setRedactionKey } from '../util/redact.js';
 import { createStop, watchOwnerPipe, watchParent } from './stop.js';
 import { prove } from './prove.js';
 import { firstScreenFacts, warmLaneRefusal } from './warm-lane.js';
@@ -235,13 +235,9 @@ import {
   requestFaultRefusal,
 } from './request-faults.js';
 
-// The run whose output the log guard masks. A mask set before the guard would hide from it what it looks for.
-let guarded: RunInputs | undefined;
-
 export const log = (message: string): void => {
-  const inputs = currentInputs();
-  const text = inputs === guarded ? message : (inputs?.redact(message) ?? message);
-  process.stderr.write(`qaren-core: ${redactApiKey(text)}\n`);
+  const mask = (text: string) => redactApiKey(currentInputs()?.redact(text) ?? text);
+  process.stderr.write(`qaren-core: ${maskForStderr(message, mask)}\n`);
 };
 
 export const makeRequestFaultSession = (
@@ -251,8 +247,6 @@ export const makeRequestFaultSession = (
   new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
 
 const WITHHELD_WRITE = '[private output withheld]\n';
-// The log step's own notice: at the words "private key" that step drops the whole log and all that follows.
-const KEY_WITHHELD = '[output withheld: contained private key material]\n';
 
 // Writes what the log guard still holds, and calls back once the pipe has taken it and all output before it.
 let drainCoreLog = (done?: () => void): unknown => process.stderr.write('', done);
@@ -262,41 +256,30 @@ let drainCoreLog = (done?: () => void): unknown => process.stderr.write('', done
 // withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   if (!inputs.hasInputs && !inputs.hasListed && !withholdAll) return;
-  guarded = inputs;
   const write = process.stderr.write.bind(process.stderr);
   const bytes = new StringDecoder('utf8');
-  let line = '';
-  let open = '';
   const withheld = (): boolean => inputs.hasStrictInputs || withholdAll;
   // The core matcher also covers trimmed and Unicode-normalized forms the CLI redactor cannot.
-  const masked = (part: string): string => {
-    const kept = inputs.redactPart(part, open);
-    open = kept.open;
-    return kept.text;
-  };
-  process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
+  const masked = inputs.logMask();
+  const guard = ((chunk: unknown, ...args: unknown[]) => {
     const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
     if (withheld()) {
-      line = '';
+      // What still waited is dropped.
+      masked('', true);
       return write(WITHHELD_WRITE, callback);
     }
-    if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array))
+    if (typeof chunk === 'string') return write(masked(chunk), callback);
+    if (!(chunk instanceof Uint8Array))
       return Reflect.apply(write, process.stderr, [chunk, ...args]);
-    line += typeof chunk === 'string' ? chunk : bytes.write(chunk);
-    // Before anything is held or masked: a mask over one of the words would hide them from the log step.
-    if (/private key/i.test(line)) {
-      line = '';
-      return write(KEY_WITHHELD, callback);
-    }
-    const end = Math.max(line.lastIndexOf('\n'), line.lastIndexOf('\r')) + 1;
-    const part = line.slice(0, end);
-    line = line.slice(end);
-    return write(part && masked(part), callback);
+    // The end of a character that a write cut is a piece of its own, so what follows it is read as the start of a write.
+    const cut = (chunk[0] & 0xc0) === 0x80 ? 1 : 0;
+    const text = bytes.write(chunk);
+    return write(masked(text.slice(0, cut)) + masked(text.slice(cut)), callback);
   }) as typeof process.stderr.write;
+  process.stderr.write = Object.assign(guard, { masksAll: true });
   drainCoreLog = (done) => {
-    const rest = line + bytes.end();
-    line = '';
-    return write(rest && (withheld() ? WITHHELD_WRITE : masked(rest)), done);
+    const rest = masked(bytes.end(), true);
+    return write(rest && withheld() ? WITHHELD_WRITE : rest, done);
   };
   // For an end that waits for nothing, such as a stopped walk's deadline: the pipe takes what it has room for.
   process.once('exit', () => drainCoreLog());
@@ -1044,7 +1027,7 @@ export async function openSession(
       event = { ...event, line: currentLine };
     if (currentInputs()?.hasInputs || keptWithoutInputs(event.stage, mock !== undefined))
       diagnostic({ kind: 'metric', ...event });
-    else process.stderr.write(redactApiKey(formatTimingEvent(event)));
+    else process.stderr.write(maskForStderr(formatTimingEvent(event)));
   });
   const cdp = new CDPClient(target.metroPort);
   const getClient = (): CDPClient => cdp;
@@ -2151,7 +2134,7 @@ const interactionPolicy = (request: Pick<WireRequest, 'interaction'>): Interacti
 
 let privateRun = false;
 
-async function main(): Promise<void> {
+export async function main(open?: typeof openSession): Promise<void> {
   const apiKey = process.env.TYPESAFE_API_KEY;
   delete process.env.TYPESAFE_API_KEY;
   setRedactionKey(apiKey);
@@ -2172,7 +2155,7 @@ async function main(): Promise<void> {
   if (process.argv[2] === '--compile') return compileOnly(process.argv.slice(3));
   if (process.argv[2] === '--parse' || process.argv[2] === '--preflight')
     return parseOnly(process.argv[3] ?? '', process.argv[2] === '--preflight', apiKey);
-  return runWalkStdin(apiKey);
+  return runWalkStdin(apiKey, open);
 }
 
 export async function runWalkStdin(
