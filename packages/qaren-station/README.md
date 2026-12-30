@@ -271,7 +271,7 @@ It pauses, and takes no new job, when the Mac is not safe to use:
 | Cause in `status` | What lifts it |
 |---|---|
 | `preflight` | Fix what the detail names, such as a lost GitHub sign-in: checked again at every poll. `gh auth status` must pass for every account of this user. |
-| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; to see what is left, run `qaren cleanup <run-id> --json` with the station's `QAREN_HOME`. The detail also says why a simulator was not shut down. When it calls the run's `run.json` missing, damaged or of another run, put the original back in `runs/<run-id>/` there; when files cannot be read, make them readable. At the next poll the station shuts the simulator down and cleans up. When the run no longer holds the simulator, leave that simulator alone. |
+| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; to see what is left, run `qaren cleanup <run-id> --json` with the station's `QAREN_HOME`. The detail also says why a simulator was not shut down. When it calls the run's `run.json` missing, damaged or of another run, put the original back in `runs/<run-id>/` there; when files cannot be read, make them readable. At the next poll the station shuts the simulator down and cleans up. When the run has no valid lease of the simulator, leave that simulator alone. |
 | `device-busy` | Nothing to do here: the waiting job is tried at every poll and runs once the simulator is free. Reached after ten polls. |
 | `process-still-running` | Nothing to do: lifts when the earlier process ends. |
 

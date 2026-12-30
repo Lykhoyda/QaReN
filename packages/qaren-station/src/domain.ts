@@ -46,6 +46,8 @@ export interface Attempt {
   outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'signed-out' | 'refused';
   refusal: Refusal | null;
   cleanup: 'unknown' | 'cleaned' | 'unproven';
+  // Done once for a run that was cut off, however often its cleanup is tried after that.
+  simulatorShutDown: boolean;
   // The app was up and the walk began. Kept here too, because the CLI's record can get lost.
   appStarted: boolean;
   // `qaren publish` calls for this run, and those that the station's time limit ended.

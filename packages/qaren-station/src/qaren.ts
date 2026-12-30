@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { Config } from './config.ts';
+import { isSimulatorId, type Config } from './config.ts';
 import { run, runToFiles } from './processes.ts';
 
 export interface Receipt {
@@ -9,7 +9,8 @@ export interface Receipt {
   result: string;
   failure?: { code: string; phase: string };
   // Of a publish: the report's address, and `removed`, `absent` or `retained-head-changed`.
-  outcomes?: { comment?: string; label?: string };
+  // Of a status: whether a run that got as far as its walk still has its simulator.
+  outcomes?: { comment?: string; label?: string; device_lease_held?: string };
 }
 
 // What the station reads from the CLI's run folder. The CLI writes it; the station never does.
@@ -140,16 +141,15 @@ export class Qaren {
   }
 
   // The run that was started with this plan. The plan's path is unique to one attempt, and the CLI
-  // records its own command line, so this also finds the run of a station that died.
+  // records its own command line, so this also finds the run of a station that died. Its folder names
+  // it, also when the record in there names another run: then its cleanup is owed, not done.
   findRun(folder: string, startedAt: string): string | null {
     const runs = join(this.#config.qarenHome, 'runs');
-    const plan = join(folder, 'plan.md');
     for (const name of foldersIn(runs)) {
       const path = join(runs, name);
       // A second of slack: file times can be coarser than the clock.
       if ((statOrNull(path)?.mtimeMs ?? 0) < Date.parse(startedAt) - 1000) continue;
-      const record = this.#record(name);
-      if (record?.prepare?.command.includes(plan)) return name;
+      if (askedDevice(this.#read(name), folder)) return name;
     }
     return null;
   }
@@ -168,24 +168,28 @@ export class Qaren {
 
   // The simulator that the run of this attempt still holds, or why that is not proven. The config
   // can name another one since a restart, and a run can give its lease back before its cleanup is
-  // over. `qaren status` does not look at the lease of a run that was building.
-  heldSimulator(runId: string, folder: string): { udid: string } | { problem: string } {
+  // over. What `qaren status` refuses stays refused; it does not look at the lease of a run that was
+  // building, so the holder is read here as well.
+  async heldSimulator(
+    runId: string,
+    folder: string,
+  ): Promise<{ udid: string } | { problem: string }> {
+    const status = await this.#short(['status', runId, '--json']);
+    if (!status) return { problem: 'qaren status gave no answer' };
     try {
       const record = this.#record(runId);
-      const command = record?.prepare?.command ?? '';
       const udid = record?.resources?.ios_simulator?.udid;
-      const asked = / --device (\S+)/.exec(command)?.[1];
-      // The CLI records the UUID in capitals, however the config writes it.
-      if (!command.includes(join(folder, 'plan.md')) || !udid || asked?.toUpperCase() !== udid) {
+      if (status.failure?.phase === 'load' || !udid || askedDevice(record, folder) !== udid) {
         return { problem: 'its run.json is missing, damaged or of another run; put it back' };
       }
       const lease = record?.resources?.lease;
-      const held =
+      const holder =
+        status.outcomes?.device_lease_held !== 'fail' &&
         lease &&
         basename(lease.lock_dir).startsWith(`device-ios-${udid}-`) &&
-        parseOrNull<LeaseHolder>(readOrNull(join(lease.lock_dir, 'holder.json')));
-      if (held && held.run_id === runId && held.holder === lease.holder) return { udid };
-      return { problem: 'the run no longer holds it' };
+        holderIn(lease.lock_dir);
+      if (holder && holder.run_id === runId && holder.holder === lease.holder) return { udid };
+      return { problem: 'the run has no valid lease of it' };
     } catch (error) {
       return { problem: `its files cannot be read: ${(error as Error).message}` };
     }
@@ -193,10 +197,12 @@ export class Qaren {
 
   // Null for a record that names another run, which the CLI refuses as well.
   #record(runId: string): RunRecord | null {
-    const record = parseOrNull<RunRecord>(
-      readOrNull(join(this.#config.qarenHome, 'runs', runId, 'run.json')),
-    );
+    const record = this.#read(runId);
     return record?.run_id === runId ? record : null;
+  }
+
+  #read(name: string): RunRecord | null {
+    return parseOrNull(readOrNull(join(this.#config.qarenHome, 'runs', name, 'run.json')));
   }
 
   async #long(
@@ -222,6 +228,29 @@ export class Qaren {
     const answer = await run(this.#config.qaren, args, { cwd: this.#config.app, env, seconds });
     return parseOrNull<Receipt>(answer.stdout);
   }
+}
+
+// The simulator that a run was started for, when this attempt started it. The CLI keeps its command
+// line without quotes, so a path with spaces ends only where the station's next option begins.
+function askedDevice(record: RunRecord | null, folder: string): string | null {
+  const command: unknown = record?.prepare?.command;
+  if (typeof command !== 'string') return null;
+  const own = command.split(` --plan-file ${join(folder, 'plan.md')} --config `)[1] ?? '';
+  const device = / --device (\S+)/.exec(own)?.[1] ?? '';
+  // The CLI records the UUID in capitals, however the config writes it.
+  return isSimulatorId(device) ? device.toUpperCase() : null;
+}
+
+// The CLI trusts a lease only when nothing in it is a link and nobody else can write it. It also
+// refuses access lists that let others write, which Node cannot see.
+function holderIn(folder: string): LeaseHolder | null {
+  const path = join(folder, 'holder.json');
+  const claim = lstatSync(folder, { throwIfNoEntry: false });
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  const own = (entry: Stats) => entry.uid === process.getuid!() && (entry.mode & 0o022) === 0;
+  if (!claim?.isDirectory() || !own(claim)) return null;
+  if (!file?.isFile() || !own(file) || file.nlink !== 1) return null;
+  return parseOrNull(readOrNull(path));
 }
 
 // A killed CLI leaves an empty or cut file, which says as much as none.

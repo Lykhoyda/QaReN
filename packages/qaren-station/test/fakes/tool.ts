@@ -2,7 +2,15 @@
 // GitHub, the Mac and its simulator. Each behavior copies what the real tool does at the point the
 // station depends on; `world.ts` sets it up and reads it back.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { change, inside, note, push, read, type Behavior, type FakePullRequest } from './world.ts';
 
@@ -13,7 +21,8 @@ const fixture = (name: string) =>
   JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
 const option = (name: string) => args[args.indexOf(name) + 1]!;
 const runs = () => join(process.env.QAREN_HOME!, 'runs');
-const save = (path: string, text: string) => writeFileSync(inside(root, path), text);
+const save = (path: string, text: string, mode?: number) =>
+  writeFileSync(inside(root, path), text, { mode });
 // Answers only once the test raises `release`, and ends with its test: the folder goes when the
 // test does.
 const hold = () =>
@@ -180,6 +189,10 @@ function xcrun(): number {
     return 0;
   }
   note(root, `xcrun ${args.join(' ')}`);
+  if (existsSync(at('shutdown-fails'))) {
+    console.error(`Invalid device: ${args[2]}`);
+    return 148;
+  }
   // Its processes die with the simulator, the driver a killed walk left behind included.
   if (existsSync(at('driver')) && readFileSync(at('driver'), 'utf8') === args[2]) {
     rmSync(at('driver'));
@@ -192,12 +205,21 @@ const leaseFolder = (udid: string) => at(`locks/device-ios-${udid}-0123abcd`);
 
 function claim(runId: string, udid: string) {
   const lease = { run_id: runId, lock_dir: leaseFolder(udid), holder: `qaren-${runId}` };
-  mkdirSync(inside(root, lease.lock_dir), { recursive: true });
+  mkdirSync(inside(root, lease.lock_dir), { recursive: true, mode: 0o700 });
   save(
     join(lease.lock_dir, 'holder.json'),
     JSON.stringify({ holder: lease.holder, run_id: runId }),
+    0o600,
   );
   return lease;
+}
+
+// The CLI reads no holder through a link, or one that others can write.
+function holdsLease(record: any): boolean {
+  const path = join(record.resources.lease?.lock_dir ?? '', 'holder.json');
+  if (existsSync(at('lease-refused')) || !existsSync(path)) return false;
+  if (!lstatSync(path).isFile() || statSync(path).mode & 0o022) return false;
+  return JSON.parse(readFileSync(path, 'utf8')).run_id === record.run_id;
 }
 
 function giveBack(runId: string, record: any): void {
@@ -262,6 +284,7 @@ async function pr(): Promise<number> {
   record.resources.ios_simulator.udid = udid;
   record.resources.lease = claim(runId, udid);
   if (behavior.appStarted || !(behavior.refuse || behavior.hold === 'build')) {
+    record.phase = 'walking';
     record.history = [{ at: '2026-12-19T17:29:11Z', phase: 'walking', note: 'walking' }];
   }
   saveRun(runId, record);
@@ -458,6 +481,7 @@ async function qaren(): Promise<number> {
       try {
         record = JSON.parse(readFileSync(path, 'utf8'));
         if (record.run_id !== runId) throw new Error('the record of another run');
+        if (record.schema !== fixture('run.json').schema) throw new Error('another schema');
       } catch {
         const result = args[0] === 'cleanup' ? 'refused' : 'unknown';
         receipt(args[0], runId, result, { code: 'RUN_RECORD_INVALID', phase: 'load' });
@@ -472,10 +496,17 @@ async function qaren(): Promise<number> {
           saveRun(runId, record);
         }
       }
-      receipt(args[0], runId, cleaned ? 'cleaned' : 'failed', {
-        code: cleaned ? 'NONE' : 'CLEANUP_INCOMPLETE',
-        phase: 'cleanup',
-      });
+      const failure = { code: cleaned ? 'NONE' : 'CLEANUP_INCOMPLETE', phase: 'cleanup' };
+      // The CLI looks at the lease only once a run has reached its walk, and at a `status` only.
+      const looks = args[0] === 'status' && record.phase === 'walking';
+      const outcomes = { device_lease_held: holdsLease(record) ? 'pass' : 'fail' };
+      receipt(
+        args[0],
+        runId,
+        cleaned ? 'cleaned' : 'failed',
+        failure,
+        looks ? outcomes : undefined,
+      );
       return cleaned ? 0 : 1;
     }
     default:

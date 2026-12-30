@@ -391,6 +391,7 @@ export class Station {
       outcome: 'running',
       refusal: null,
       cleanup: 'unknown',
+      simulatorShutDown: false,
       appStarted: false,
       publishes: 0,
       publishTimeouts: 0,
@@ -534,14 +535,16 @@ export class Station {
     let kept = '';
     for (const job of this.#store.state.jobs) {
       const attempt = job.attempts.find((one) => one.runId === runId);
-      if (!attempt || !wasCutOff(attempt)) continue;
+      if (!attempt || !wasCutOff(attempt) || attempt.simulatorShutDown) continue;
       // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
-      // device as busy until the simulator is down. It answers an error when it already is.
-      // Without the run's lease, the simulator may be in somebody else's use.
-      const held = this.#qaren.heldSimulator(runId, this.#attemptFolder(job, attempt));
+      // device as busy until the simulator is down. Without the run's lease, the simulator may be in
+      // somebody else's use.
+      const held = await this.#qaren.heldSimulator(runId, this.#attemptFolder(job, attempt));
       if ('udid' in held) {
         const env = await this.#environment();
-        await run('xcrun', ['simctl', 'shutdown', held.udid], { env });
+        const { code } = await run('xcrun', ['simctl', 'shutdown', held.udid], { env });
+        attempt.simulatorShutDown = code === 0;
+        this.#store.save();
       } else kept = `; its simulator was not shut down: ${held.problem}`;
     }
     if (await this.#qaren.cleanup(runId)) return null;

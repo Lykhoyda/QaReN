@@ -57,6 +57,9 @@ export function loadConfig(path: string): Config {
   return parseConfig(parsed);
 }
 
+export const isSimulatorId = (text: string): boolean =>
+  /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(text);
+
 export function parseConfig(input: unknown): Config {
   const fail = (message: string): never => {
     throw new ConfigError(message);
@@ -77,7 +80,7 @@ export function parseConfig(input: unknown): Config {
   if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(raw.repository as string)) {
     fail('repository must be owner/name on github.com');
   }
-  if (!/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(raw.device as string)) {
+  if (!isSimulatorId(raw.device as string)) {
     fail('device must be the UUID of a simulator that only this station uses');
   }
   // The CLI's own rule for QAREN_MACHINE_NAME, which would refuse every run.
