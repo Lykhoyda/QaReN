@@ -65,7 +65,7 @@ jobs:
         run: bash scripts/test/release-notes-from-changelog.test.sh
 
       - name: A source install marks only its own clone
-        run: bash scripts/test/source-install-mark.test.sh
+        run: node --test scripts/test/source-install-mark.test.ts
 
       # Postpublication readiness of the release trust root: a checkout that
       # advertises a plugin version must already have that version's exact

@@ -240,17 +240,12 @@ fn verbose_adds_the_build_output_to_stderr_and_keeps_its_log() {
     assert!(err.contains(&log.display().to_string()), "{err}");
 }
 
-// Intent of the three tests below: update runs the installer script only for a clone whose own
-// Git settings hold qaren.sourceInstall.
-fn nothing_ran(c: &Checkout, cwd: &Path, why: &str) {
-    let mut command = update_command(c, &[]);
-    let done = command
-        .current_dir(cwd)
-        .env("QAREN_OFFLINE", "1")
-        .output()
-        .unwrap();
+// Intent of the tests from here to the bare layout: update runs the installer script only for a
+// clone whose own Git settings hold qaren.sourceInstall.
+fn nothing_ran(c: &Checkout, mut command: Command, exit: i32, why: &str) {
+    let done = command.env("QAREN_OFFLINE", "1").output().unwrap();
     let (out, err) = (text(&done.stdout), text(&done.stderr));
-    assert_eq!(done.status.code(), Some(2), "{err}");
+    assert_eq!(done.status.code(), Some(exit), "{err}");
     assert!(err.contains("release install"), "{err}");
     assert!(err.contains(why), "{err}");
     assert!(err.contains("qaren-cli/README.md#update"), "{err}");
@@ -261,15 +256,52 @@ fn nothing_ran(c: &Checkout, cwd: &Path, why: &str) {
     assert!(!c.home.join("runtime").exists(), "the installer ran");
 }
 
+const UNMARKED: &str = "this clone is not marked as a QaReN source install; nothing in it was run";
+const UNREADABLE: &str = "Git could not read this clone's settings; nothing in it was run";
+
+fn copy_installer(c: &Checkout, folder: &Path) {
+    std::fs::create_dir_all(folder.join("scripts")).unwrap();
+    std::fs::copy(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        folder.join("scripts/install-qaren-from-source.sh"),
+    )
+    .unwrap();
+}
+
 #[test]
 fn an_unmarked_clone_runs_nothing_from_the_folder() {
     let c = checkout();
     git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
-    nothing_ran(
-        &c,
-        &c.work,
-        "this clone is not marked as a QaReN source install; nothing in it was run",
-    );
+    nothing_ran(&c, update_command(&c, &[]), 2, UNMARKED);
+}
+
+#[test]
+fn check_in_an_unmarked_clone_exits_0_with_the_notice() {
+    let c = checkout();
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    nothing_ran(&c, update_command(&c, &["--check"]), 0, UNMARKED);
+}
+
+#[test]
+fn a_mark_on_the_repository_around_the_folder_does_not_count() {
+    let c = checkout();
+    let folder = c.work.join("vendored");
+    copy_installer(&c, &folder);
+    let mut command = update_command(&c, &[]);
+    command.current_dir(&folder);
+    nothing_ran(&c, command, 2, UNREADABLE);
+}
+
+#[test]
+fn an_inherited_git_dir_does_not_lend_its_mark() {
+    let c = checkout();
+    let marked = c.root.join("marked");
+    git(&c.root, &["init", "-q", marked.to_str().unwrap()]);
+    git(&marked, &["config", "qaren.sourceInstall", "true"]);
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    let mut command = update_command(&c, &[]);
+    command.env("GIT_DIR", marked.join(".git"));
+    nothing_ran(&c, command, 2, UNMARKED);
 }
 
 #[test]
@@ -307,18 +339,11 @@ fn a_marked_bare_repository_layout_does_not_stand_in_for_a_clone() {
     let folder = c.root.join("bare");
     git(&c.root, &["init", "-q", "--bare", folder.to_str().unwrap()]);
     git(&folder, &["config", "qaren.sourceInstall", "true"]);
-    std::fs::create_dir_all(folder.join("scripts")).unwrap();
+    copy_installer(&c, &folder);
     std::fs::create_dir_all(folder.join(".git")).unwrap();
-    std::fs::copy(
-        c.work.join("scripts/install-qaren-from-source.sh"),
-        folder.join("scripts/install-qaren-from-source.sh"),
-    )
-    .unwrap();
-    nothing_ran(
-        &c,
-        &folder,
-        "Git could not read this clone's settings; nothing in it was run",
-    );
+    let mut command = update_command(&c, &[]);
+    command.current_dir(&folder);
+    nothing_ran(&c, command, 2, UNREADABLE);
 }
 
 #[test]
@@ -461,6 +486,42 @@ fn sigint_during_the_release_check_answers_cancelled() {
     let value: serde_json::Value = serde_json::from_slice(&done.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
     assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+}
+
+// Intent: a stop is reported with the step it interrupted (packages/qaren-cli/README.md, Update).
+#[test]
+fn sigint_during_the_mark_question_names_that_step() {
+    let c = checkout();
+    let bin = c.user.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ready = c.user.join("asked");
+    let stand_in = bin.join("git");
+    std::fs::write(
+        &stand_in,
+        format!(
+            "#!/bin/sh\necho asked > '{}'\nsleep 60 & wait\n",
+            ready.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &stand_in,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let (done, stopped) = interrupt_once_started(&c, &c.work, Some(&bin), &[&ready]);
+    assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stdout));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+    assert!(
+        value["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("during git config"),
+        "{value}"
+    );
 }
 
 #[test]

@@ -50,4 +50,4 @@ bash "$OUT/plugin/scripts/ensure-qaren.sh" --install --from-file "$TARBALL" ${LI
 # qaren update builds only from a clone with this mark. The explicit .git keeps a copy without its
 # own .git from marking the repository around it.
 git --git-dir=.git config --local qaren.sourceInstall true ||
-  echo "install-qaren-from-source: could not mark this clone, so qaren update will not build from it" >&2
+  echo "install-qaren-from-source: could not write the source-install mark (qaren.sourceInstall) that qaren update needs" >&2

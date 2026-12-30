@@ -1,4 +1,4 @@
-//! `qaren update`: in a QaReN checkout, preflight → pull → build → verify → install → link;
+//! `qaren update`: in a marked QaReN source install, preflight → pull → build → verify → install → link;
 //! anywhere else, a read-only comparison with the latest release and how to update.
 
 pub mod domain;
@@ -58,7 +58,7 @@ pub(crate) fn dev_version(release: &str, commit: &str) -> String {
 /// What `qaren update` reads from its surroundings, so tests answer without a network or a PATH.
 pub struct Environment<'a> {
     pub release: &'a dyn ReleasePort,
-    /// This binary's version, compared with the latest release outside a checkout.
+    /// This binary's version, compared with the latest release outside a source install.
     pub current_version: &'a str,
     pub current_binary: Option<PathBuf>,
     /// QAREN_OFFLINE=1: the latest release is not read.
@@ -96,15 +96,17 @@ pub(crate) fn source_mark(exit_code: Option<i32>, stdout: &str) -> SourceMark {
 }
 
 /// The mode, and why a folder that holds the installer script is still not updated from it.
-fn mode_of(cwd: &Path) -> (UpdateMode, Option<&'static str>) {
+/// Err is the reason of a stop that cut the question short, which answers nothing about the folder.
+fn mode_of(cwd: &Path) -> Result<(UpdateMode, Option<&'static str>), String> {
     if !cwd.join(INSTALLER).is_file() {
-        return (UpdateMode::Release, None);
+        return Ok((UpdateMode::Release, None));
     }
     let mark = match git(cwd, &SOURCE_MARK_QUESTION, LOCAL_GIT_DEADLINE) {
         Ok(done) => source_mark(done.code, &done.stdout),
+        Err(RunError::Cancelled(reason)) => return Err(reason),
         Err(_) => SourceMark::Unreadable,
     };
-    match mark {
+    Ok(match mark {
         SourceMark::Set => (UpdateMode::Source, None),
         SourceMark::Unset => (
             UpdateMode::Release,
@@ -114,12 +116,15 @@ fn mode_of(cwd: &Path) -> (UpdateMode, Option<&'static str>) {
             UpdateMode::Release,
             Some("Git could not read this clone's settings; nothing in it was run"),
         ),
-    }
+    })
 }
 
 /// The report for a QaReN home that cannot be used, so `--json` still answers with one document.
 pub fn home_refusal(cwd: &Path, home: PathBuf, detail: &str) -> UpdateReport {
-    let mut report = UpdateReport::new(mode_of(cwd).0, home);
+    let mut report = UpdateReport::new(
+        mode_of(cwd).map_or(UpdateMode::Release, |(mode, _)| mode),
+        home,
+    );
     report.outcome = UpdateOutcome::Refused;
     report.error = Some(UpdateError::new(
         ErrorKind::HomeUnavailable,
@@ -138,7 +143,10 @@ pub fn update(
     out: &mut dyn Write,
 ) -> UpdateReport {
     let began = Instant::now();
-    let (mode, unmarked) = mode_of(cwd);
+    let asked = mode_of(cwd);
+    let mode = asked
+        .as_ref()
+        .map_or(UpdateMode::Release, |(mode, _)| *mode);
     let mut run = Run {
         report: UpdateReport::new(mode, home.to_path_buf()),
         out,
@@ -147,9 +155,10 @@ pub fn update(
         home,
         env,
     };
-    let result = match mode {
-        UpdateMode::Source => run.source(),
-        UpdateMode::Release => run.release(unmarked),
+    let result = match asked {
+        Err(reason) => Err(cancelled("git config", &reason)),
+        Ok((UpdateMode::Source, _)) => run.source(),
+        Ok((UpdateMode::Release, unmarked)) => run.release(unmarked),
     };
     if let Err(error) = result {
         run.report.outcome = if error.kind.exit_code() == 1 {

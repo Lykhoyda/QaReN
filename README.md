@@ -288,7 +288,7 @@ Ask your agent to run QaReN's doctor and to update QaReN; the commands are in th
 To update a released install, update the plugin in your host (in Claude Code,
 `claude plugin marketplace update qaren` then `claude plugin update qaren@qaren`). Claude
 Code's next session prints the command that installs the matching `qaren`; running setup
-again installs it too. Outside a checkout, `qaren update` lists the commands for each host.
+again installs it too. Outside a marked source install, `qaren update` lists the commands for each host.
 
 <a id="prebuilt-runners"></a>
 

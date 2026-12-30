@@ -27,7 +27,7 @@ pub struct UpdateOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateMode {
-    /// Run from a QaReN source checkout: pull, build, install.
+    /// Run from a marked QaReN source install: pull, build, install.
     Source,
     /// Run anywhere else: compare this binary with the latest release and say how to update.
     Release,
@@ -50,9 +50,9 @@ pub enum UpdateOutcome {
     UpToDate,
     /// `--check`: the branch has commits its upstream lacks and nothing to pull.
     Ahead,
-    /// `--check` outside a checkout: the latest release could not be read, so nothing was compared.
+    /// `--check` outside a source install: the latest release could not be read, so nothing was compared.
     Unknown,
-    /// Outside a checkout without `--check`: facts and how to update, nothing changed.
+    /// Outside a source install without `--check`: facts and how to update, nothing changed.
     Guidance,
     Refused,
     Failed,
@@ -277,7 +277,7 @@ impl UpdateReport {
     pub fn exit_code(&self) -> u8 {
         match (&self.error, self.outcome) {
             (Some(error), _) => error.kind.exit_code(),
-            // Outside a checkout without --check nothing could be updated here.
+            // Outside a source install without --check nothing could be updated here.
             (None, UpdateOutcome::Guidance) => 2,
             _ => 0,
         }

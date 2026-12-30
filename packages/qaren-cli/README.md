@@ -504,7 +504,7 @@ document on stdout with `mode`, `outcome`, `before`, `after`, `upstream`, `chang
 `artifact`, `link`, `release`, `stages`, `error` (`kind`, `detail`, `tail`, `log`, `next`)
 and `elapsed_ms`.
 
-`--check` changes nothing. In a checkout it compares HEAD with the upstream branch through
+`--check` changes nothing. In a marked source install it compares HEAD with the upstream branch through
 `git ls-remote`, without fetching, and says whether the commit's runtime is installed (`installed` in `--json`). A tip
 already fetched is compared both ways: `up-to-date`, `update-available` with the commits it
 would pull, `ahead` when the branch has commits its upstream lacks, or a `diverged` refusal. A

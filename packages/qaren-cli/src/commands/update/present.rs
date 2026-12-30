@@ -48,7 +48,7 @@ pub fn size(bytes: u64) -> String {
 pub fn header(report: &UpdateReport) -> String {
     let title = match report.mode {
         UpdateMode::Source => "qaren update (source checkout)",
-        UpdateMode::Release => "qaren update (release install · outside a QaReN checkout)",
+        UpdateMode::Release => "qaren update (release install · not a marked source install)",
     };
     let mut out = format!("{title}\n");
     if let Some(before) = &report.before {
@@ -278,7 +278,7 @@ fn release_block(release: &ReleaseCheck, steps: bool) -> String {
         out.push_str(&format!(
             "    update the bundle in Claude Code, then install the CLI\n    {ONE_COMMAND_INSTALL}\n"
         ));
-        out.push_str("  QaReN source checkout\n    run qaren update from the root of the clone you installed from\n");
+        out.push_str("  QaReN source install\n    run qaren update from the root of the clone you installed from\n");
     }
     out
 }
@@ -304,7 +304,7 @@ pub fn error_block(error: &UpdateError) -> String {
 
 /// The note for a release-mode run without --check, which changes nothing and exits 2.
 pub fn guidance_note() -> &'static str {
-    "\nqaren update installs nothing outside a QaReN checkout; follow the steps above, or pass --check to only compare versions.\n"
+    "\nqaren update installs nothing outside a marked source install; follow the steps above, or pass --check to only compare versions.\n"
 }
 
 pub fn json(report: &UpdateReport) -> String {
