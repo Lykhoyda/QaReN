@@ -4,6 +4,8 @@ import '../../helpers/private-tmp.ts';
 // failing step's picture back, and the text is masked wherever QaReN writes it or asks Jev. The verdict, the step
 // pictures, the proof of a Tap and what a check finds stay the same as without the list.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
@@ -12,7 +14,7 @@ import { RunInputs } from '../../../dist/qa/inputs.js';
 import { createJev } from '../../../dist/qa/jev.js';
 import type { WalkResult } from '../../../dist/qa/ledger.js';
 import { parsePrivateOnScreen } from '../../../dist/qa/listed-private.js';
-import { parsePlan } from '../../../dist/qa/plan.js';
+import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import { matchPrivate, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Judge } from '../../../dist/qa/questions.js';
 import { type NativeNode, join, type Screen } from '../../../dist/qa/screen.js';
@@ -737,4 +739,68 @@ test('a phrase line sent to Jev before any device holds a mask in place of the l
   const masked = await sent({ texts: ['Robin'] });
   assert.match(masked, /Visit the tile of /);
   assert.doesNotMatch(masked, /robin/i);
+});
+
+test('a long divider beside short listed texts is masked like any other line', () => {
+  const privacy = new ObservedPrivacy();
+  privacy.listTexts(['-', '--', '---', '----', 'Robin Hood']);
+  assert.deepEqual(privacy.redactPart(`${'-'.repeat(60 * 1024)} Robin\n`, ''), {
+    text: '••• •••\n',
+    open: 'Robin ',
+  });
+});
+
+// Nobody reads the error output before the result is there, as when the log step is behind: more waits in the reader
+// than the pipe holds.
+test('the reader ends only when its log has taken the last line', async (t) => {
+  const plan = '1. Tap "Tasks"';
+  const lease = 'synthetic-lease';
+  const payload = {
+    runId: 'synthetic-last-line',
+    t0: Date.now(),
+    walkBudgetMs: 10_000,
+    attachBudgetMs: 10_000,
+    plan,
+    prepared: preparePlan(plan, parsePlan(plan).blocks!),
+    platform: 'ios',
+    appId: 'com.example.synthetic',
+    appRoot: '/synthetic',
+    runDir: '/synthetic',
+    lease,
+    target: {
+      deviceId: 'synthetic',
+      deviceName: 'Synthetic',
+      metroPort: 8081,
+      metroUrlForDevice: 'http://127.0.0.1:8081',
+      worktree: '/synthetic',
+    },
+    privateOnScreen: { texts: ['Robin Hood'] },
+  };
+  const script = `
+    import { runWalkStdin } from ${JSON.stringify(new URL('../../../dist/qa/walk.js', import.meta.url))};
+    await runWalkStdin(undefined, async () => {
+      process.stderr.write('a finished line\\n'.repeat(64 * 1024) + 'bye Robin');
+      throw new Error('no app');
+    });
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TYPESAFE_API_KEY: '', QAREN_DEVICE_LEASE: lease },
+  });
+  t.after(() => child.kill('SIGKILL'));
+  let wire = '';
+  let log = '';
+  child.stderr.setEncoding('utf8');
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    wire += text;
+    if (wire.includes('"type":"result"') && !child.stderr.listenerCount('data'))
+      child.stderr.on('data', (piece) => (log += piece));
+  });
+  child.stdout.on('end', () => child.stderr.resume());
+  child.stdin.end(
+    `${JSON.stringify({ v: 1, runId: payload.runId, seq: 1, type: 'request', payload })}\n`,
+  );
+  const [code] = await once(child, 'close');
+  assert.equal(code, 4, wire + log);
+  assert.equal(log.length, 'a finished line\n'.length * 64 * 1024 + 'bye •••'.length);
+  assert.ok(log.endsWith('a finished line\nbye •••'), log.slice(-60));
 });

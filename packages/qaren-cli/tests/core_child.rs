@@ -3679,11 +3679,9 @@ fn check_log_after_secure_promotion(later: &str) {
     std::fs::remove_dir_all(repo).unwrap();
 }
 
-// Source: AI-799. core.log keeps no readable part of a listed text, however the screen reader's output is cut and also
-// when another listed text or a TEST input begins it. The CLI's private line, the core's entry and the log step are
-// real; the session that would open an app only writes.
-#[test]
-fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input() {
+// The core.log a reader leaves after these writes. The session only writes: it stands for the work on an app, which needs
+// a device. The log helper is the real one, since a masked text must survive both steps on its way to the saved file.
+fn saved_core_log(input: Option<&str>, listed: &[&str], writes: &[&[u8]]) -> String {
     use qaren::exec::RealRunner;
     use qaren::redact::{with_input_scope, InputValues};
     use std::sync::Arc;
@@ -3701,7 +3699,59 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         });
     "#;
     let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
-    // The writes, and what the log keeps of them.
+    let repo = common::temp_repo();
+    let pieces: Vec<serde_json::Value> = writes
+        .iter()
+        .map(|piece| std::str::from_utf8(piece).map_or_else(|_| (*piece).into(), Into::into))
+        .collect();
+    let pieces = serde_json::to_string(&pieces).unwrap();
+    let args = [
+        "--input-type=module",
+        "-e",
+        script,
+        core.to_str().unwrap(),
+        &pieces,
+    ];
+    // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+    let spec = CmdSpec::new("core fixture", "node", &args, 20)
+        .env("QAREN_DEVICE_LEASE", &request().lease)
+        .env("QAREN_HOME", repo.join("home").to_str().unwrap());
+    let listed: Vec<String> = listed.iter().map(|text| text.to_string()).collect();
+    let names: Vec<String> = input.iter().map(|_| "CODE".to_string()).collect();
+    let request = prepared_request(if input.is_some() {
+        "1. Fill \"code\" with input CODE (test-pii)\n"
+    } else {
+        "1. Tap \"Tasks\"\n"
+    });
+    let entries = input.map(|value| ("QAREN_INPUT_CODE".into(), value.into()));
+    let scope = Arc::new(InputValues::from_entries(entries).with_listed(listed.clone()));
+    let log = repo.join("core.log");
+    with_input_scope(scope.clone(), || {
+        let resolved = scope.admit(&names).unwrap();
+        resolved.declare_test_pii(&names);
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let child = core::spawn_private(
+            &mut runner,
+            &spec,
+            &log,
+            &request,
+            Some(&resolved),
+            None,
+            None,
+            &listed,
+        )
+        .unwrap();
+        let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
+        assert_eq!(outcome.exit, Some(0), "{:?}", outcome.verdict);
+        runner.flush_logs().unwrap();
+    });
+    let stored = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_dir_all(repo).unwrap();
+    stored
+}
+
+#[test]
+fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input() {
     type Cut = (&'static [&'static [u8]], &'static str);
     let cuts: &[Cut] = &[
         (&[b"Hello Robin", b" Hood left\n"], "Hello ••• left\n"),
@@ -3726,7 +3776,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
             &[b"by critical\n", b"Moore left\n"],
             "by critical\nMoore left\n",
         ),
-        (&[b"by Lady Bo\n", b"left\n"], "•••\nleft\n"),
+        (&[b"ok\nby Lady Bo\n", b"left\n"], "ok\nby •••\nleft\n"),
         (&[b"by Robin\n", b"\n", b"left\n"], "by •••\n\nleft\n"),
         (&[b"Hello Robin Hood left\n"], "Hello ••• left\n"),
         (&[b"Hello Robin\nHood left\n"], "Hello ••• left\n"),
@@ -3734,6 +3784,11 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[b"bye Robin", b" Hood"], "bye •••"),
     ];
     let overlapped: &[Cut] = &[(&[b"by Lady Robin\n", b"Hood left\n"], "by •••\n••• left\n")];
+    // The input ends in a zero-width space.
+    let invisible: &[Cut] = &[(
+        &[b"Hello Jo Li\xe2\x80\x8b\n", b"Wang left\n"],
+        "Hello •••\n••• left\n",
+    )];
     // Two texts hold a lone accent, which is read as a space before the word or the letter it stands for.
     let longer: &[&str] = &[
         "Robin Hood",
@@ -3753,61 +3808,12 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (Some("zebra-quartz-7741"), several, cuts),
         (Some("Robin"), longer, cuts),
         (Some("Lady Rob"), &["Robin Hood"], overlapped),
+        (Some("Jo Li\u{200b}"), &["Li Wang"], invisible),
     ] {
-        let repo = common::temp_repo();
         let between: &[u8] = b"--\n";
-        let pieces: Vec<serde_json::Value> = cuts
-            .iter()
-            .map(|(writes, _)| writes.to_vec())
-            .collect::<Vec<_>>()
-            .join(&between)
-            .into_iter()
-            .map(|piece| std::str::from_utf8(piece).map_or_else(|_| piece.into(), Into::into))
-            .collect();
-        let pieces = serde_json::to_string(&pieces).unwrap();
-        let args = [
-            "--input-type=module",
-            "-e",
-            script,
-            core.to_str().unwrap(),
-            &pieces,
-        ];
-        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
-        let spec = CmdSpec::new("core fixture", "node", &args, 20)
-            .env("QAREN_DEVICE_LEASE", &request().lease)
-            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
-        let listed: Vec<String> = listed.iter().map(|text| text.to_string()).collect();
-        let names: Vec<String> = input.iter().map(|_| "CODE".to_string()).collect();
-        let request = prepared_request(if input.is_some() {
-            "1. Fill \"code\" with input CODE (test-pii)\n"
-        } else {
-            "1. Tap \"Tasks\"\n"
-        });
-        let entries = input.map(|value| ("QAREN_INPUT_CODE".into(), value.into()));
-        let scope = Arc::new(InputValues::from_entries(entries).with_listed(listed.clone()));
-        let log = repo.join("core.log");
-        with_input_scope(scope.clone(), || {
-            let resolved = scope.admit(&names).unwrap();
-            resolved.declare_test_pii(&names);
-            let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
-            let child = core::spawn_private(
-                &mut runner,
-                &spec,
-                &log,
-                &request,
-                Some(&resolved),
-                None,
-                None,
-                &listed,
-            )
-            .unwrap();
-            let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
-            assert_eq!(outcome.exit, Some(0), "{:?}", outcome.verdict);
-            runner.flush_logs().unwrap();
-        });
+        let writes: Vec<_> = cuts.iter().map(|(writes, _)| writes.to_vec()).collect();
         // Which of the two steps hid a text does not matter here.
-        let stored = std::fs::read_to_string(&log)
-            .unwrap()
+        let stored = saved_core_log(input, listed, &writes.join(&between))
             .replace("[REDACTED_INPUT]", "•••");
         let kept: Vec<&str> = stored.split("--\n").collect();
         assert_eq!(kept.len(), cuts.len(), "{input:?}: {stored}");
@@ -3822,9 +3828,21 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
                 ));
             }
         }
-        std::fs::remove_dir_all(repo).unwrap();
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A word of the mention is private too: it begins a listed text, or it is an input.
+#[test]
+fn core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover() {
+    let whole: &[&[u8]] = &[b"an earlier line\n", b"a private key\n", b"a later line\n"];
+    let cut: &[&[u8]] = &[b"an earlier line\n", b"a private k", b"ey\na later line\n"];
+    for (input, writes) in [(None, whole), (Some("key"), cut)] {
+        assert_eq!(
+            saved_core_log(input, &["Key West"], writes),
+            format!("{}\n", qaren::redact::PRIVATE_KEY_WITHHELD)
+        );
+    }
 }
 
 #[test]

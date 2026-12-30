@@ -248,6 +248,11 @@ export const makeRequestFaultSession = (
   new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
 
 const WITHHELD_WRITE = '[private output withheld]\n';
+// The log step's own notice: at the words "private key" that step drops the whole log and all that follows.
+const KEY_WITHHELD = '[output withheld: contained private key material]\n';
+
+// Writes what the log guard still holds, and calls back once the pipe has taken it and all output before it.
+let drainCoreLog = (done?: () => void): unknown => process.stderr.write('', done);
 
 // Masks by whole lines, since a write can end inside a private text. An unfinished line waits here for its end or the
 // process's; the log step saves none earlier either.
@@ -274,15 +279,23 @@ export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
     if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array))
       return Reflect.apply(write, process.stderr, [chunk, ...args]);
     line += typeof chunk === 'string' ? chunk : bytes.write(chunk);
+    // Before anything is held or masked: a mask over one of the words would hide them from the log step.
+    if (/private key/i.test(line)) {
+      line = '';
+      return write(KEY_WITHHELD, callback);
+    }
     const end = Math.max(line.lastIndexOf('\n'), line.lastIndexOf('\r')) + 1;
     const part = line.slice(0, end);
     line = line.slice(end);
     return write(part && masked(part), callback);
   }) as typeof process.stderr.write;
-  process.once('exit', () => {
-    line += bytes.end();
-    if (line) write(withheld() ? WITHHELD_WRITE : masked(line));
-  });
+  drainCoreLog = (done) => {
+    const rest = line + bytes.end();
+    line = '';
+    return write(rest && (withheld() ? WITHHELD_WRITE : masked(rest)), done);
+  };
+  // For an end that waits for nothing, such as a stopped walk's deadline: the pipe takes what it has room for.
+  process.once('exit', () => drainCoreLog());
 }
 
 export async function reactFocused(client: CDPClient | null, testID: string): Promise<boolean> {
@@ -312,10 +325,11 @@ export function scrollArgs(
   };
 }
 
-// stdout is a pipe: wait for it to drain before the process exits.
+// stdout and stderr are pipes: wait for both to drain before the process exits. The CLI ends a reader whose log stays
+// blocked, and keeps its result.
 function exitAfterDrain(code: number): Promise<never> {
   return new Promise(() => {
-    process.stdout.write('', () => process.exit(code));
+    process.stdout.write('', () => drainCoreLog(() => process.exit(code)));
   });
 }
 
@@ -2624,6 +2638,6 @@ if (
   main().catch((error) => {
     const detail = privateRun ? 'runtime request refused' : describeError(error).message;
     log(`fatal before the wire was established: ${detail}`);
-    process.exit(1);
+    return exitAfterDrain(1);
   });
 }

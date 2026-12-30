@@ -4,6 +4,7 @@ import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
   type ListedCause,
   listedOpening,
+  type ListedSpan,
   listedSpans,
   type ListedSummary,
   ListedTexts,
@@ -454,6 +455,8 @@ export interface PrivateValue {
 export interface PrivateSet {
   values: readonly PrivateValue[];
   fragments?: readonly string[];
+  // Where the listed texts stand, when the text alone does not show it: one can begin or end outside it.
+  spans?: readonly ListedSpan[];
 }
 
 // 'readable' decides whether a text on screen may be read from its pixels; it prints nothing.
@@ -584,10 +587,12 @@ export function matchPrivate(
   const fragments = (set.fragments ?? [])
     .flatMap(forms)
     .map((part) => (partsAnyCase ? foldCase(part).text : part));
-  const listed = listedSpans(
-    text,
-    set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
-  );
+  const listed =
+    set.spans ??
+    listedSpans(
+      text,
+      set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
+    );
   if (!rules.length && !fragments.length && !listed.length) return { text, hit: false };
   const sharesPart = (word: string): boolean => {
     const shown = partsAnyCase
@@ -1571,8 +1576,14 @@ export class ObservedPrivacy {
     return matchPrivate(text, { values }, 'durable').text;
   }
 
-  redact(text: string, listed = true, policy: 'durable' | 'readable' = 'durable'): string {
-    const masked = matchPrivate(text, this.privateSet('durable', listed), policy).text;
+  redact(
+    text: string,
+    listed = true,
+    policy: 'durable' | 'readable' = 'durable',
+    spans?: readonly ListedSpan[],
+  ): string {
+    const set = { ...this.privateSet('durable', listed), spans };
+    const masked = matchPrivate(text, set, policy).text;
     if (!this.withheldFor || !this.storedIdentities.size) return masked;
     const stored = [...this.storedIdentities].map((text) => ({
       text,
@@ -1591,25 +1602,19 @@ export class ObservedPrivacy {
     const listed = this.listed?.texts ?? [];
     const joined = open + part;
     const opening = listedOpening(joined, listed);
-    if (opening && opening.end <= open.length) return { text: part, open };
-    // Completed, so that a private value which overlaps the first words is masked with them.
-    const full = opening ? joined.slice(0, opening.end) + opening.rest : joined;
-    const spans = open || opening ? listedSpans(full, listed) : [];
-    const from = Math.min(
-      open.length,
-      opening?.start ?? open.length,
-      ...spans.filter(({ end }) => end > open.length).map(({ start }) => start),
+    const spans = [...listedSpans(joined, listed), ...(opening ? [opening] : [])].flatMap(
+      (span) => {
+        const end = span.end - open.length;
+        const hidden = part.slice(Math.max(0, span.start - open.length), Math.max(0, end));
+        // A mask that began in an earlier part keeps this part's own break and indent.
+        const start = end - hidden.trimStart().length;
+        return start < end ? [{ ...span, start, end }] : [];
+      },
     );
-    // A mask that began in an earlier part keeps this part's own break and indent.
-    const blanks = from < open.length ? part.slice(0, part.length - part.trimStart().length) : '';
-    if (!opening) return { text: blanks + this.redact(full.slice(from)), open: '' };
-    // The added words are never printed. An accent on its own can fold to other spaces beside them; then the end is not
-    // one listed text, and all of it gets one mask, since a cut before the first words could part another private text.
-    const whole = spans.some(({ start, end }) => start <= opening.start && end === full.length);
     return {
-      text: blanks + (whole ? this.redact(full.slice(from)) : MASK) + joined.slice(opening.end),
+      text: this.redact(part, true, 'durable', spans),
       // One space stands for the break, so blank lines do not add up.
-      open: `${joined.slice(opening.start, opening.end)} `,
+      open: opening ? `${joined.slice(opening.start, opening.end)} ` : '',
     };
   }
 

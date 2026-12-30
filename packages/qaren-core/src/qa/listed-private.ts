@@ -193,13 +193,9 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
   });
 }
 
-// Where the text's end breaks off a listed text at one of its spaces, and what that text goes on with. First words of up
-// to four letters count only at the start of a word, or "Al Moore" would hide the end of "critical". listed.rs holds the
-// same rule.
-export function listedOpening(
-  text: string,
-  listed: readonly string[],
-): { start: number; end: number; rest: string } | undefined {
+// Where the text ends with only the first words of a listed text. Up to four letters count only at the start of a word,
+// or "Al Moore" would hide the end of "critical". listed.rs holds the same rule.
+export function listedOpening(text: string, listed: readonly string[]): ListedSpan | undefined {
   if (!listed.length) return undefined;
   const folded = fold(text);
   const { chars, starts, ends } = folded;
@@ -213,7 +209,7 @@ export function listedOpening(
       const first = entry.chars.slice(0, at);
       if (!first.every((char, i) => chars[from + i] === char)) continue;
       if (goesOn(folded, from) && entryOf(first.join('')).wholeWord) continue;
-      return [{ start: starts[from], end: ends[end - 1], rest: entry.chars.slice(at).join('') }];
+      return [{ start: starts[from], end: ends[end - 1], value }];
     }
     return [];
   });
