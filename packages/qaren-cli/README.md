@@ -97,7 +97,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
 | `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block; warns when a login block is configured and this checkout's saved blocks are not used |
-| `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy; warns when Git tracks that link, because QaReN then does not use it |
+| `saved-blocks` | Skips an app folder that is not in a checkout; reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy; warns when Git tracks that link, because QaReN then does not use it |
 | `recovery-fixture` | Only when present: warns about recovery test settings without showing their values. Unset `QAREN_RECOVERY_FIXTURE`, `QAREN_RECOVERY_LEDGER` and names starting with `RN_QAREN_FIXTURE` or `TEST_RUNNER_RN_QAREN_FIXTURE` before a normal check. |
 | `ios-lane` | Only with `--device <simulator-UUID>`: read-only check of that simulator against the [warm-lane contract](#warm-lane) |
 | `ios-simulator-log` | Reports the [simulator system-log policy](#ios-admission-and-cleanup); this policy row does not inspect or clear a log |
@@ -725,6 +725,10 @@ From the app's directory, supply `.qaren/config.yaml` and a Markdown plan:
 qaren check --plan-file plan.md --device <simulator-UUID> --json
 qaren check --platform android --plan-file plan.md --device emulator-5554 --json
 ```
+
+A run reads Git state only from a checkout: a main copy, a linked worktree or a
+submodule. It refuses an app folder that is itself a bare repository with
+`CANDIDATE_GIT_UNAVAILABLE`.
 
 `qaren check` reports progress on stderr. Metro readiness prints
 `✓ metro_ready` or `✗ metro_ready` with its duration; `▸ expo-start` only

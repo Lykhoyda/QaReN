@@ -91,6 +91,30 @@ for (const scenario of ['accepted', 'other-clone', 'bare'] as const) {
   });
 }
 
+// Intent: QaReN reads an app's Git state only from a checkout.
+test('every Git question about a main-copy link reads checkouts only', (t) => {
+  const { root, mainApp, linkedApp } = repository(t);
+  symlinkSync(join(mainApp, '.qaren', 'actions'), join(linkedApp, '.qaren', 'actions'));
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = join(root, 'bin');
+  const log = join(root, 'git.log');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`, {
+    mode: 0o755,
+  });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+
+  assert.equal(resolveReadableActionCorpus(linkedApp).status, 'owned-directory');
+
+  const calls = readFileSync(log, 'utf8').trimEnd().split('\n');
+  assert.ok(calls.length >= 5, calls.join('\n'));
+  for (const call of calls) assert.match(call, /^-c safe\.bareRepository=explicit /);
+});
+
 test('saving a block refuses a main-copy link replaced during lock acquisition', (t) => {
   const { mainApp, linkedApp } = repository(t);
   const mainActions = join(mainApp, '.qaren', 'actions');

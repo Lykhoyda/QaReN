@@ -5029,6 +5029,22 @@ mod tests {
         assert!(check.fix.is_none());
     }
 
+    // Intent: QaReN reads an app's Git state only from a checkout.
+    #[test]
+    fn a_saved_block_row_skips_an_app_folder_that_is_itself_a_bare_repository() {
+        let scratch = crate::test_tmp::TestDir::new("doctor-bare-app");
+        let app = scratch.join("app");
+        for dir in ["objects", "refs"] {
+            std::fs::create_dir_all(app.join(dir)).unwrap();
+        }
+        std::fs::write(app.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut runner = crate::exec::RealRunner::new();
+        let init = runner.run(&CmdSpec::new("test-git", "git", &["init", "--template="], 10).cwd(&scratch));
+        assert!(init.ok(), "{}", init.stderr);
+        let check = saved_blocks_check(&mut runner, &app, true);
+        assert_eq!((check.status, check.detail.as_str()), (Status::Skip, "not a Git checkout"));
+    }
+
     #[test]
     fn saved_blocks_check_leaves_a_refreshable_linked_index_unchanged() {
         let scratch = crate::test_tmp::TestDir::new("doctor-linked-index");

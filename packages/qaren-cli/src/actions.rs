@@ -273,11 +273,15 @@ pub fn corpus_location(runner: &mut dyn crate::exec::Runner, app_root: &Path) ->
         ],
         10,
     );
-    let mut paths = output.stdout.lines();
-    let (Some(dir), Some(common)) = (paths.next(), paths.next()) else {
+    // Split on the line feed only: a path can end in a carriage return. U+FFFD stands for bytes that could not be read.
+    let answer = output.stdout.strip_suffix('\n').unwrap_or(&output.stdout);
+    let [dir, common] = answer.split('\n').collect::<Vec<_>>()[..] else {
         return CorpusLocation::NotGit;
     };
-    if !output.ok() {
+    if !output.ok()
+        || answer.contains('\u{fffd}')
+        || crate::worktree::within_git_folder(app_root, Path::new(dir))
+    {
         return CorpusLocation::NotGit;
     }
     if Path::new(dir) == Path::new(common) {
@@ -649,6 +653,24 @@ pub fn render(actions: &[ActionEntry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Intent: QaReN reads an app's Git state only from a checkout.
+    #[test]
+    fn corpus_location_accepts_only_two_paths_of_a_checkout() {
+        let scratch = crate::test_tmp::TestDir::new("qaren-corpus-location");
+        let root = scratch.canonicalize().unwrap();
+        let app = root.join("app");
+        std::fs::create_dir(&app).unwrap();
+        let answers = |stdout: String| {
+            let mut runner = crate::exec::MockRunner::new();
+            runner.expect_run("--git-common-dir", crate::exec::CmdOutput::success(&stdout));
+            corpus_location(&mut runner, &app)
+        };
+        let app = app.display();
+        assert_eq!(answers(format!("{app}\n{app}\n")), CorpusLocation::NotGit);
+        let beside = root.join("beside");
+        assert_eq!(answers(format!("{}\nx\n{app}\n", beside.display())), CorpusLocation::NotGit);
+    }
 
     fn block(commands: &str) -> String {
         format!("appId: com.example.app\n---\n# id: sign-in\n# intent: Sign in\n# appId: com.example.app\n# platform: ios\n\n{commands}")

@@ -265,6 +265,16 @@ fn a_start_is_changed_once_and_still_reads_as_the_plain_command() {
     }
 }
 
+// Intent: a Git command is given its setting once, and a dry run and every log show the command without it.
+#[test]
+fn a_git_command_is_told_to_read_checkouts_only_once_and_still_reads_as_written() {
+    let spec = CmdSpec::new("git-head", "git", &["rev-parse", "HEAD"], 10);
+    let started = spec.started();
+    assert_eq!(started.args, ["-c", "safe.bareRepository=explicit", "rev-parse", "HEAD"]);
+    assert_eq!(started.started().args, started.args);
+    assert_eq!(spec.rendered(), "git rev-parse HEAD");
+}
+
 fn unusable(app: &App, why: &str, case: &str) {
     match read(&app.root()) {
         NodePin::Unusable(said) => assert_eq!(said, why, "{case}"),

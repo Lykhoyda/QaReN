@@ -57,7 +57,24 @@ pub struct CmdSpec {
     pub timeout_seconds: u64,
 }
 
+// QaReN asks Git about checkouts only, never about a bare repository.
+const CHECKOUTS_ONLY: [&str; 2] = ["-c", "safe.bareRepository=explicit"];
+
 impl CmdSpec {
+    // The command as it starts. Everything that shows a command to a person uses the spec itself.
+    pub fn started(&self) -> CmdSpec {
+        let mut spec = self.clone();
+        if let Some(argv) = self.app_start.as_ref().and_then(|start| start.command(&self.program, &self.args)) {
+            let mut argv = argv.into_iter();
+            spec.program = argv.next().expect("a program");
+            spec.args = argv.collect();
+        }
+        if spec.program == "git" && !spec.args.iter().take(2).eq(CHECKOUTS_ONLY) {
+            spec.args.splice(0..0, CHECKOUTS_ONLY.map(String::from));
+        }
+        spec
+    }
+
     pub fn new(label: &str, program: &str, args: &[&str], timeout_seconds: u64) -> Self {
         CmdSpec {
             core_log: false,

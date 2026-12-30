@@ -24,6 +24,18 @@ pub(crate) fn git(
     runner.run(&CmdSpec::new(label, "git", args, timeout).cwd(cwd))
 }
 
+// A Git folder that is the asked folder or above it is not a checkout's, unless a .git entry leads to it. Git does
+// not always refuse such a folder itself.
+pub(crate) fn within_git_folder(asked: &Path, git_dir: &Path) -> bool {
+    asked.canonicalize().is_ok_and(|asked| {
+        asked.starts_with(git_dir)
+            && !asked
+                .ancestors()
+                .take_while(|dir| dir.starts_with(git_dir))
+                .any(|dir| dir.join(".git").symlink_metadata().is_ok())
+    })
+}
+
 // A Git command that looks at every worktree, tried again while another command is at work on one. `adding` is the
 // folder of a new worktree. Git deletes it when the add itself fails, so when it is there only a post-checkout hook
 // failed, whose own Git commands can meet the same errors, and a second add would hide the hook's words behind
@@ -556,6 +568,55 @@ pub fn copy_blocks(app_root: &Path, slugs: &[String], dest: &Path) -> (Vec<Strin
 mod tests {
     use super::*;
     use crate::exec::{CmdOutput, MockRunner};
+
+    // Intent: QaReN reads an app's Git state only from a checkout. Git is asked without any setting that would answer
+    // for it, so the rule is seen on real answers.
+    #[test]
+    fn a_git_folder_at_or_above_the_app_folder_counts_only_when_a_git_entry_leads_to_it() {
+        let scratch = crate::test_tmp::TestDir::new("qaren-within-git-folder");
+        let root = scratch.canonicalize().unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let within = |asked: &Path| {
+            let git_dir = git(asked, &["rev-parse", "--absolute-git-dir"]);
+            within_git_folder(asked, Path::new(git_dir.trim_end_matches('\n')))
+        };
+
+        git(&root, &["init", "--template=", "main"]);
+        let bare = root.join("main/app");
+        for dir in ["objects", "refs", "below"] {
+            std::fs::create_dir_all(bare.join(dir)).unwrap();
+        }
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(within(&bare), "a bare repository");
+        assert!(within(&bare.join("below")), "a folder below a bare repository");
+
+        let main = root.join("main");
+        git(&main, &["commit", "--allow-empty", "-m", "initial"]);
+        git(&main, &["worktree", "add", "--detach", "../linked"]);
+        let monorepo_app = root.join("linked/apps/example");
+        std::fs::create_dir_all(&monorepo_app).unwrap();
+        assert!(!within(&monorepo_app), "a linked worktree of a monorepo");
+
+        git(&root, &["init", "--template=", "--separate-git-dir", "hub", "hub/work"]);
+        assert!(!within(&root.join("hub/work")), "a separate Git folder that holds its own work tree");
+
+        git(&root, &["init", "--template=", "--bare", "linking"]);
+        let below = root.join("linking/work");
+        std::fs::create_dir(&below).unwrap();
+        std::os::unix::fs::symlink("..", below.join(".git")).unwrap();
+        assert!(!within(&below), "a .git that links to the folder above");
+    }
 
     fn pr() -> PrInfo {
         PrInfo {
