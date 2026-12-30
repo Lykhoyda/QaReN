@@ -237,8 +237,9 @@ tailscale serve status
 The station can be killed at any moment and started again. It writes each stage to
 disk before it starts it, and a restart continues there:
 
-- A run that was cut off is cleaned up (the station's simulator is shut down if that
+- A run that was cut off is cleaned up (the simulator it used is shut down if that
   run still held it, then `qaren cleanup <run-id>`) and tried once more, whatever it was doing.
+  That simulator is the one in the run's `run.json`, also when `device` names another by now.
 - A run that failed is tried once more only when the app had started. Before that,
   in preparing, building or installing, it ends in a note at once. The same holds
   for a run that `lastResortSeconds` ended. Two attempts are the limit. The station

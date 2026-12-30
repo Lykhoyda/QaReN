@@ -17,6 +17,14 @@
     "git_sha": "fdaff093690cd932e0c7dc3b9021fa78bc2bede6",
     "git_dirty": false
   },
+  "resources": {
+    "ios_simulator": {
+      "udid": "00000000-0000-4000-8000-000000000001",
+      "name": "qaren-check",
+      "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+    }
+  },
   "prepare": {
     "pid": 54618,
     "started_at": "Mon Oct 12 20:25:16 2026",

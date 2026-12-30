@@ -474,8 +474,9 @@ export class Station {
       // device as busy until the simulator is down. It answers an error when it already is.
       // Only for a run that is not cleaned: the CLI records a run once it has the simulator's lease
       // and keeps the lease until then. Without one, the simulator may be in somebody else's use.
-      if (interrupted) {
-        await run('xcrun', ['simctl', 'shutdown', this.#config.device], {
+      const { device } = this.#qaren.facts(runId);
+      if (interrupted && device) {
+        await run('xcrun', ['simctl', 'shutdown', device], {
           env: await this.#environment(),
         });
       }

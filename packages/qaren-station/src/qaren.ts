@@ -16,6 +16,7 @@ export interface Receipt {
 interface RunRecord {
   run_id: string;
   prepare?: { command: string };
+  resources?: { ios_simulator?: { udid: string } };
   terminal?: { verdict: string; cancelled: boolean };
   history?: { note: string }[];
 }
@@ -25,6 +26,8 @@ export interface RunFacts {
   walked: boolean;
   appStarted: boolean;
   verdict: string | null;
+  // The simulator the run used. The config can name another one since a restart.
+  device: string | null;
 }
 
 export class Qaren {
@@ -153,6 +156,7 @@ export class Qaren {
       // Not `phase`, which cleanup overwrites. The CLI adds this once the app is launched and ready.
       appStarted: Boolean(record?.history?.some((entry) => entry.note === 'walking')),
       verdict: record?.terminal?.verdict ?? null,
+      device: record?.resources?.ios_simulator?.udid ?? null,
     };
   }
 

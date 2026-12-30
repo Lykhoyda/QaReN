@@ -97,6 +97,11 @@ export class Mac {
     );
   }
 
+  configure(changes: Record<string, unknown>): void {
+    const config = JSON.parse(readFileSync(this.config, 'utf8'));
+    writeFileSync(this.config, JSON.stringify({ ...config, ...changes }));
+  }
+
   start(): void {
     const station = spawn(process.execPath, [MAIN, 'run', '--config', this.config], {
       env: {

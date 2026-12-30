@@ -180,7 +180,9 @@ function xcrun(): number {
   }
   note(root, `xcrun ${args.join(' ')}`);
   // Its processes die with the simulator, the driver a killed walk left behind included.
-  rmSync(at('driver'), { force: true });
+  if (existsSync(at('driver')) && readFileSync(at('driver'), 'utf8') === args[2]) {
+    rmSync(at('driver'));
+  }
   return 0;
 }
 
@@ -229,6 +231,7 @@ async function pr(): Promise<number> {
   const record = { ...fixture('run.json'), run_id: runId, phase: 'building', terminal: undefined };
   record.candidate.git_sha = tested;
   record.prepare = { ...record.prepare, pid: process.pid, command: commandLine };
+  record.resources.ios_simulator.udid = option('--device');
   if (behavior.appStarted || !(behavior.refuse || behavior.hold === 'build')) {
     record.history = [{ at: '2026-12-19T17:29:11Z', phase: 'walking', note: 'walking' }];
   }
@@ -255,7 +258,7 @@ async function pr(): Promise<number> {
   setInterval(() => process.ppid !== parent && cancelled(), 50).unref();
 
   if (behavior.hold && behavior.hold !== 'saved') {
-    if (behavior.hold === 'walk') writeFileSync(at('driver'), runId);
+    if (behavior.hold === 'walk') writeFileSync(at('driver'), option('--device'));
     note(root, `${behavior.hold} ${number}`);
     await hold();
   }

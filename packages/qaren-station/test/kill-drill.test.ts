@@ -1,6 +1,7 @@
 // Intent: a station and its run killed at any moment end in exactly one report or note after a
 // restart, with nobody touching the Mac.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { head, Mac } from './harness.ts';
 
@@ -55,6 +56,35 @@ for (const phase of ['build', 'walk'] as const) {
     ]);
   });
 }
+
+test('killed, then started with another simulator: the one its run used is shut down', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'walk' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('walk 12');
+  await mac.killBoth();
+  mac.configure({ device: '00000000-0000-4000-8000-000000000002' });
+  await oneReportAfterRestart(mac);
+  assert.deepEqual(mac.events('xcrun'), [
+    'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
+  ]);
+  assert.match(mac.events('qaren pr').at(-1)!, / --device 00000000-0000-4000-8000-000000000002 /);
+});
+
+test('killed, and the record of its run is damaged: no simulator is shut down', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'walk' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.until('the run id on disk', () => Boolean(mac.jobs(12)[0]?.attempts[0]?.runId));
+  await mac.killBoth();
+  writeFileSync(`${mac.root}/home/runs/check-20261219T000001Z/run.json`, '{"run_id":');
+  mac.configure({ device: '00000000-0000-4000-8000-000000000002' });
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  assert.deepEqual(mac.events('xcrun'), []);
+});
 
 test('killed before its run held the simulator, which is left alone', async (t) => {
   const mac = new Mac(t);
