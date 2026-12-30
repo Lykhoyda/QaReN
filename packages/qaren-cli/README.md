@@ -2960,8 +2960,9 @@ The receipt's `outcomes` gains these keys:
   own screenshot, and this line names the plan line, or says that QaReN could not
   add the picture. The two pictures are compared by brightness; the Dynamic Island
   is left out, because only the video shows it. A line without a kept screenshot,
-  because it was withheld or never taken, is not compared, and no earlier line's
-  screenshot is used instead; so a receipt without `video_end_picture` does not
+  because it was withheld or never taken, is not compared, and neither is a failing
+  line whose picture a [listed text](#private-texts-on-screen) keeps back. No earlier
+  line's screenshot is used instead; so a receipt without `video_end_picture` does not
   prove how the copy ends.
 - `video_late_start`: only after such a login replay, or a listed text from before the
   plan; for that text, read admission for the end of the replay here and in the next
@@ -2980,7 +2981,8 @@ The receipt's `outcomes` gains these keys:
   own screenshot
   that was taken wholly after the replay, and this line names the plan line. A
   screenshot is used only when the run's [video verdict](#video-publication) is
-  eligible and the row's timing proves when it was taken. Without one, the status is
+  eligible, the row's timing proves when it was taken and no listed text keeps it back.
+  Without one, the status is
   `unavailable` with `videoReason` `no-frame-after-login`, or `no-admitted-frame` for a
   listed text. When QaReN could not read
   the recording's frame times, this line says so, no screenshot is used and the reason
@@ -11405,8 +11407,9 @@ What a listed text does in a run:
 - Android stops reporting a toast before it has faded out. So a toast from before the plan's
   first line, or from before a saved login ended, still counts when the clip starts within
   half a second after QaReN's first read without it.
-- Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
-  failing step out of the pull request too.
+- Seen anywhere in the run or before the plan, or with any unfinished read, it keeps the
+  picture of the failing step out of the pull request too. The clip does not show that
+  picture either.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
   the questions sent to Jev. When a word or value around it is also private because of a
   runtime input or a typed password, that word or value is masked whole.

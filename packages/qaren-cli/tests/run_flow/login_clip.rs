@@ -12,11 +12,19 @@ const GREEN: [u8; 3] = [0, 127, 0];
 const BLUE: [u8; 3] = [0, 0, 254];
 
 // What the recording showed before the clip may start.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Earlier {
     Login,
     Listed,
+    // The login replay showed a listed text.
+    ListedLogin,
     Nothing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Line2 {
+    Passes,
+    Fails,
 }
 
 struct Clip {
@@ -49,7 +57,7 @@ fn recording(rate: u32, frames: &str, green_from: f64, raw: &Path) {
 }
 
 // `lines` is when line 1 started, when it ended and when line 2 ended, for a walk whose lines keep a picture.
-fn walk(admitted: u64, login_ended: Option<u64>, lines: Option<[u64; 3]>) -> String {
+fn walk(admitted: u64, login_ended: Option<u64>, lines: Option<[u64; 3]>, line_2: Line2) -> String {
     let last_row = lines.map_or(LAST_ROW, |[_, _, last]| last);
     let stdout = recorded_check_stdout(admitted).replace("\"t\":33526", &format!("\"t\":{last_row}"));
     let mut messages: Vec<serde_json::Value> = stdout
@@ -71,6 +79,15 @@ fn walk(admitted: u64, login_ended: Option<u64>, lines: Option<[u64; 3]>) -> Str
             messages[ledger]["payload"]["steps"][index]["t"] = end.into();
             messages[ledger]["payload"]["steps"][index]["timing"] = timing;
         }
+    }
+    if line_2 == Line2::Fails {
+        let ledger = messages.len() - 1;
+        messages[2]["payload"]["outcome"] = "fail".into();
+        let ledger = &mut messages[ledger]["payload"];
+        ledger["verdict"] = "FAIL".into();
+        ledger["blocks"][0]["outcome"] = "fail".into();
+        ledger["steps"][1]["outcome"] = "fail".into();
+        ledger["failure"] = serde_json::json!({"step": 2, "seen": "no Tasks", "screenshot": "screenshots/02.png"});
     }
     messages.insert(
         0,
@@ -94,9 +111,19 @@ fn checked(
     platform: Platform,
     earlier: Earlier,
     lines: Option<[u64; 3]>,
+    line_2: Line2,
 ) -> (Receipt, common::TempRepo) {
     let (repo, app) = app_repo();
-    if earlier == Earlier::Listed {
+    let listed = match earlier {
+        Earlier::Listed => Some(r#"{"texts":1,"before":true}"#),
+        Earlier::ListedLogin => Some(r#"{"texts":1,"seen":{"source":"listed-text","line":1}}"#),
+        Earlier::Login | Earlier::Nothing => None,
+    };
+    let (exit, result) = match line_2 {
+        Line2::Passes => (0, ReceiptResult::Pass),
+        Line2::Fails => (1, ReceiptResult::Fail),
+    };
+    if listed.is_some() {
         let config = app.join(".qaren").join("config.yaml");
         let yaml = std::fs::read_to_string(&config).unwrap();
         std::fs::write(&config, format!("{yaml}video: strict\nprivateOnScreen:\n  texts: [Robin]\n")).unwrap();
@@ -107,14 +134,15 @@ fn checked(
         Platform::Android => 4_100,
     };
     let stdout = |admitted: u64| {
-        let login_ended = (earlier == Earlier::Login).then_some(admitted - lead + LOGIN_ENDED);
-        let stdout = walk(admitted, login_ended, lines);
-        if earlier != Earlier::Listed {
+        let login_ended = matches!(earlier, Earlier::Login | Earlier::ListedLogin)
+            .then_some(admitted - lead + LOGIN_ENDED);
+        let stdout = walk(admitted, login_ended, lines, line_2);
+        let Some(listed) = listed else {
             return stdout;
-        }
+        };
         stdout.replace(
             r#""videoPublication":"withheld-privacy""#,
-            r#""listed":{"texts":1,"before":true},"videoPublication":"eligible""#,
+            &format!(r#""listed":{listed},"videoPublication":"eligible""#),
         )
     };
     let (mut runner, mut req) = match platform {
@@ -130,20 +158,22 @@ fn checked(
             script_drift_status(mock);
             script_recorder_start(mock);
             script_host_probe(mock, UDID, hosts_absent());
-            mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+            mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
             script_core_identity(mock);
             script_recorded_check_teardown(mock);
             (runner, request(&repo, &app, 30))
         }
         Platform::Android => {
             let mut runner = RecordedCheck(android_mock(), false, false, Some(raw.to_path_buf()));
-            script_recorded_android_check(&mut runner.0, &repo, 34, 0, stdout);
+            script_recorded_android_check(&mut runner.0, &repo, 34, exit, stdout);
             (runner, android_request(&repo, &app))
         }
     };
     req.record = true;
+    // A failed check otherwise keeps the device, which takes another teardown.
+    req.hold = Some(false);
     let receipt = run(&mut runner, &req);
-    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(receipt.result, result, "{:?}", receipt.failure);
     assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
     (receipt, repo)
 }
@@ -253,7 +283,7 @@ fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
             recording(rate, &frames, green_from, &raw);
 
             let earlier = if login { Earlier::Login } else { Earlier::Nothing };
-            let (receipt, repo) = checked(&raw, platform, earlier, None);
+            let (receipt, repo) = checked(&raw, platform, earlier, None, Line2::Passes);
 
             let name = format!("{name}, {platform:?}");
             let media = repo.join("runs").join(run_id()).join("media");
@@ -315,7 +345,7 @@ fn a_login_followed_by_no_recorded_frame_is_shown_by_the_first_lines_picture() {
         recording(60, "lt(abs(t),0.001)+lt(abs(t-2),0.001)+between(t,6,6.04)", 10.0, &raw);
         pictures(&dir);
 
-        let (receipt, repo) = checked(&raw, platform, Earlier::Login, Some(lines));
+        let (receipt, repo) = checked(&raw, platform, Earlier::Login, Some(lines), Line2::Passes);
 
         assert_eq!(receipt.outcomes["video"], "available", "{platform:?}: {:?}", receipt.outcomes.get("video_frame_not_held"));
         assert_eq!(
@@ -362,7 +392,7 @@ fn a_clip_never_shows_a_listed_text_from_before_admission() {
             let raw = dir.join(raw);
             recording(60, &frames, green_from, &raw);
 
-            let (receipt, repo) = checked(&raw, platform, Earlier::Listed, with_pictures.then_some(lines));
+            let (receipt, repo) = checked(&raw, platform, Earlier::Listed, with_pictures.then_some(lines), Line2::Passes);
 
             let name = format!("{name}, {platform:?}");
             let media = repo.join("runs").join(run_id()).join("media");
@@ -391,6 +421,58 @@ fn a_clip_never_shows_a_listed_text_from_before_admission() {
             assert_eq!(outcome("video_frame_not_held"), with_pictures.then_some(shown.as_str()), "{name}");
             let late = format!("the recorder wrote no frame between {admitted} ms, when the app was admitted, and 9000 ms; the clip starts there, because an earlier frame can still show a listed text or a toast QaReN could not read");
             assert_eq!(outcome("video_late_start"), name.starts_with("late").then_some(late.as_str()), "{name}");
+        }
+    }
+}
+
+// Intent: QaReN's README, "Private texts on screen": once a listed text or a toast QaReN could not read showed anywhere in
+// the run, the picture of the failing step stays out of the pull request, so the clip may not show it either. Line 2 fails.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_clip_never_shows_a_failing_picture_that_is_kept_back() {
+    let still = "lt(abs(t),0.001)+lt(abs(t-2),0.001)";
+    let fresh = "lt(abs(t),0.001)+lt(abs(t-2),0.001)+between(t,9,9.2)";
+    for (platform, raw) in [(Platform::Ios, "raw.mov"), (Platform::Android, "raw.mp4")] {
+        // Only an iOS clip closes with the last line's picture.
+        let closed: &[[u8; 3]] = if platform == Platform::Ios { &[GREEN, BLUE] } else { &[GREEN] };
+        // (what showed earlier, the moments with a frame, whether line 1 kept a picture, the screens of the clip)
+        for (earlier, frames, line_1, screens) in [
+            (Earlier::Listed, still, false, &[][..]),
+            (Earlier::Listed, still, true, &[GREEN][..]),
+            (Earlier::Listed, fresh, true, &[GREEN][..]),
+            (Earlier::ListedLogin, still, false, &[][..]),
+            (Earlier::ListedLogin, still, true, &[GREEN][..]),
+            (Earlier::ListedLogin, fresh, true, &[GREEN][..]),
+            // Nothing listed: the picture of a failing step stays usable.
+            (Earlier::Login, still, false, &[BLUE][..]),
+            (Earlier::Login, fresh, true, closed),
+        ] {
+            let dir = common::temp_repo();
+            pictures(&dir);
+            if !line_1 {
+                std::fs::remove_file(dir.join("01.png")).unwrap();
+            }
+            let raw = dir.join(raw);
+            recording(60, frames, 9.0, &raw);
+
+            let lines = Some([7_100, 8_000, LAST_ROW]);
+            let (receipt, repo) = checked(&raw, platform, earlier, lines, Line2::Fails);
+
+            let name = format!("{platform:?}, {earlier:?}, {frames}, line 1's picture: {line_1}");
+            let published = repo.join("runs").join(run_id()).join("media/video-published.mp4");
+            if screens.is_empty() {
+                assert!(!published.exists(), "{name}: {:?}", common::frame_colours(&published));
+                let reason = if earlier == Earlier::Listed { "no-admitted-frame" } else { "no-frame-after-login" };
+                assert_eq!(receipt.outcomes["videoReason"], reason, "{name}");
+                continue;
+            }
+            assert_eq!(receipt.outcomes["video"], "available", "{name}");
+            let mut colours = common::frame_colours(&published);
+            colours.dedup_by(|a, b| near(a, b));
+            assert_eq!(colours.len(), screens.len(), "{name}: {colours:?}");
+            for (colour, screen) in colours.iter().zip(screens) {
+                assert!(near(colour, screen), "{name}: {colours:?}");
+            }
         }
     }
 }

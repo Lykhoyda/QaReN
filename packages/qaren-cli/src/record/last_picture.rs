@@ -2,7 +2,7 @@ use super::continuity::{plan_screenshot, publishable, screenshot_path, video_dim
 use super::{
     encode_published, media_dir, published_video_path, video_path, VideoReason, VideoStatus,
 };
-use crate::core::Ledger;
+use crate::core::{Ledger, ListedReads, Row};
 use crate::exec::{CmdSpec, Runner};
 use std::path::Path;
 
@@ -15,6 +15,17 @@ const SAME_SCREEN: f64 = 12.0;
 // with 4.4, those ten runs' complete videos read 18 or 19. The middle of the top edge is left out, because the
 // video draws the Dynamic Island there and a screenshot does not.
 const COMPARED: &str = "scale=480:960:flags=area:out_color_matrix=bt709:out_range=tv,format=yuv420p,drawbox=x=iw/3:y=0:w=iw/3:h=ih/14:color=black:t=fill";
+
+// A failing step's picture that is kept back as an attachment stays out of the clip too. A list the core did not confirm
+// needs no rule here: it leaves no clip.
+fn may_show(row: &Row, ledger: &Ledger) -> bool {
+    plan_screenshot(row, ledger)
+        && !(row.outcome == "fail"
+            && ledger
+                .listed
+                .as_ref()
+                .is_some_and(ListedReads::holds_failing_picture))
+}
 
 /// Closes the published copy with the last plan line's own picture unless the copy already ends on that
 /// screen: the simulator's recorder drops frames on a busy computer, and the copy ends slightly before the
@@ -32,7 +43,7 @@ pub fn end_on_last_picture(
         .steps
         .iter()
         .rfind(|row| row.line > 0 && ledger.blocks.iter().any(|b| b.key == row.block))
-        .filter(|row| plan_screenshot(row, ledger))?;
+        .filter(|row| may_show(row, ledger))?;
     let picture = screenshot_path(run_dir, row.screenshot.as_deref()?)?;
     if largest_difference(runner, &published_video_path(run_dir), &picture)
         .is_some_and(|difference| difference < SAME_SCREEN)
@@ -63,7 +74,7 @@ pub fn show_first_picture_after(
     let (line, picture) = ledger
         .steps
         .iter()
-        .filter(|row| plan_screenshot(row, ledger))
+        .filter(|row| may_show(row, ledger))
         .filter(|row| {
             row.timing
                 .as_ref()
@@ -167,12 +178,19 @@ mod tests {
     use crate::exec::{CmdOutput, MockRunner};
     use crate::record::VideoPublication;
 
+    // Line 8 fails after a listed text or an unreadable toast showed during setup.
+    fn fail_after_a_listed_setup(ledger: &mut Ledger) {
+        ledger.steps[1].outcome = "fail".into();
+        ledger.listed = serde_json::from_str(r#"{"texts":1,"before":true}"#).unwrap();
+    }
+
     // Source: the video of a passing run ends on the final step's own picture, and withheld pictures never
     // reach a published file. The fixture's line 7 keeps a picture in every case.
     #[test]
     fn no_other_picture_stands_in_for_a_last_line_without_a_kept_one() {
         type Change = fn(&mut Ledger);
-        let cases: [(&str, Change); 5] = [
+        let cases: [(&str, Change); 6] = [
+            ("failing picture kept back", fail_after_a_listed_setup),
             ("withheld picture", |ledger| {
                 ledger.steps[1].screenshot_withheld = Some(WithholdCause::RuntimeInput)
             }),
@@ -220,6 +238,24 @@ mod tests {
                 "start unknown",
                 6_000,
                 |ledger| ledger.steps[0].timing = None,
+                Some(8),
+            ),
+            (
+                "only a failing picture that is kept back",
+                6_501,
+                fail_after_a_listed_setup,
+                None,
+            ),
+            (
+                "passing picture before one that is kept back",
+                6_500,
+                fail_after_a_listed_setup,
+                Some(7),
+            ),
+            (
+                "failing picture and nothing listed",
+                6_501,
+                |ledger| ledger.steps[1].outcome = "fail".into(),
                 Some(8),
             ),
             (

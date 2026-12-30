@@ -350,6 +350,14 @@ pub struct ListedReads {
     pub unread: Option<ListedUnread>,
 }
 
+impl ListedReads {
+    // The failing step's picture is taken after its last read, so one sighting or one unfinished read anywhere in the
+    // run or its setup keeps it out of the pull request.
+    pub fn holds_failing_picture(&self) -> bool {
+        self.before || self.seen.is_some() || self.unread.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ListedSeen {
@@ -2075,13 +2083,11 @@ impl Ledger {
         }
     }
 
-    // The failing step's picture is taken after its last read, so one sighting or one unfinished read anywhere in the
-    // run keeps it out of the pull request.
     pub fn holds_failing_picture(&self, texts: usize) -> bool {
         texts > 0
             && self
                 .applied_list(texts)
-                .is_none_or(|listed| listed.seen.is_some() || listed.unread.is_some())
+                .is_none_or(ListedReads::holds_failing_picture)
     }
 
     pub fn refused_step(&self) -> Option<u64> {
