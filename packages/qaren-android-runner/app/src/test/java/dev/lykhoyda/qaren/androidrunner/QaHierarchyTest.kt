@@ -391,6 +391,24 @@ class QaHierarchyTest {
         assertEquals(List(3) { true } + List(7) { false }, out.nodes.drop(3).map { it.textHandle })
     }
 
+    // Intent: a label two password fields share must not pass for the testID of either one.
+    @Test fun anIdentifierThatIsOnlyTheContentDescriptionSaysSo() {
+        val tree = node(
+            "android.widget.FrameLayout",
+            children = listOf(
+                node("android.widget.EditText", desc = "Password", password = true),
+                node("android.widget.EditText", viewId = "login_password", desc = "Password", password = true),
+                node("android.widget.EditText", viewId = "$app:id/", desc = "Password", password = true),
+                node("android.widget.EditText", text = "Password", password = true),
+            ),
+        )
+        val out = QaHierarchy.assemble(listOf(appWindow(tree)), app, display)
+        val inputs = out.nodes.drop(3)
+
+        assertEquals(listOf("Password", "login_password", "Password", ""), inputs.map { it.identifier })
+        assertEquals(listOf(true, false, true, false), inputs.map { it.identifierIsLabel })
+    }
+
     private fun appAlert(
         panelOwner: String = app,
         buttonId: String = "android:id/button2",

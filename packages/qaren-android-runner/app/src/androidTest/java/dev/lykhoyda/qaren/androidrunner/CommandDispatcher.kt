@@ -1300,6 +1300,7 @@ class CommandDispatcher(
         if (node.heading) json.put("heading", true)
         if (node.focused) json.put("focused", true)
         if (node.textHandle) json.put("textHandle", true)
+        if (node.identifierIsLabel) json.put("identifierIsLabel", true)
         node.drawingOrder?.let { json.put("drawingOrder", it) }
         return json
     }

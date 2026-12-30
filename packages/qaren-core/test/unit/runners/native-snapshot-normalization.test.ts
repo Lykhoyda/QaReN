@@ -241,7 +241,7 @@ test('runIOS snapshot keeps the selected state a selection-only control reports'
   assert.equal(Object.hasOwn(nodes.find((n) => n.label === 'Female')!, 'selected'), false);
 });
 
-test('runAndroid QA snapshot keeps only explicit heading, scrollability and clickability evidence', async (t) => {
+test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickability and label evidence', async (t) => {
   clearRefMap();
   _setAndroidRunnerStateForTest({
     hostPort: 22089,
@@ -281,6 +281,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
             heading: true,
             scrollable: true,
             clickable: true,
+            identifierIsLabel: true,
             drawingOrder: 2,
             rect,
           },
@@ -302,6 +303,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
             parentIndex: 0,
             type: 'android.view.View',
             clickable: 'false',
+            identifierIsLabel: 'false',
             drawingOrder: '3',
             rect,
           },
@@ -328,6 +330,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
         heading?: boolean;
         scrollable?: boolean;
         clickable?: boolean;
+        identifierIsLabel?: boolean;
         drawingOrder?: number;
       }[];
     }
@@ -342,6 +345,11 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
     [undefined, true, false, undefined],
   );
   assert.equal(Object.hasOwn(nodes[0], 'clickable'), false);
+  // Without this fact the core would take a label that several fields share for the testID of one.
+  assert.deepEqual(
+    nodes.map((n) => n.identifierIsLabel),
+    [undefined, true, undefined, undefined],
+  );
   assert.deepEqual(
     nodes.map((n) => n.drawingOrder),
     [undefined, 2, 0, undefined],
