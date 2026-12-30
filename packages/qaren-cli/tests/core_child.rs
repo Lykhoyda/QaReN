@@ -3705,16 +3705,22 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String 
     use qaren::redact::{with_input_scope, InputValues};
     use std::sync::Arc;
     let script = r#"
+        const { writeFileSync } = await import('node:fs');
         const { main } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
         await main(async () => {
             for (const piece of JSON.parse(process.argv[2])) {
                 const chunk = typeof piece === 'string'
                     ? piece.replace(/\\u(\w{4})/g, (_, half) => String.fromCharCode(`0x${half}`))
                     : Buffer.from(piece);
-                const more = await new Promise((done) => {
-                    const answer = process.stderr.write(chunk, () => done(answer));
+                // Only an error means that the log step is gone. The answer of a write is no sign of it: a long line waits
+                // for room where the system's sockets are small, as on macOS.
+                await new Promise((done) => {
+                    process.stderr.write(chunk, (error) => {
+                        if (!error) return done();
+                        writeFileSync(process.argv[3], String(error));
+                        process.exit(5);
+                    });
                 });
-                if (more !== true) process.exit(5);
             }
             process.exit(0);
         });
@@ -3726,12 +3732,14 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String 
         .map(|piece| std::str::from_utf8(piece).map_or_else(|_| (*piece).into(), Into::into))
         .collect();
     let pieces = serde_json::to_string(&pieces).unwrap();
+    let write_error = repo.join("write-error");
     let args = [
         "--input-type=module",
         "-e",
         script,
         core.to_str().unwrap(),
         &pieces,
+        write_error.to_str().unwrap(),
     ];
     let key = std::env::var("TYPESAFE_API_KEY").unwrap();
     // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
@@ -3774,7 +3782,8 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String 
         )
         .unwrap();
         let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
-        assert_eq!(outcome.exit, Some(0), "{:?}", outcome.verdict);
+        let error = std::fs::read_to_string(&write_error).unwrap_or_default();
+        assert_eq!(outcome.exit, Some(0), "{:?} {error}", outcome.verdict);
         runner.flush_logs().unwrap();
     });
     let stored = std::fs::read_to_string(&log).unwrap();
