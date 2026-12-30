@@ -27,7 +27,7 @@ import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { inMock } from './judgment-fixtures.ts';
 import { layout, reading, recorded } from './paint-cover-fixtures.ts';
-import type { HostFact, Recorded } from './paint-cover-fixtures.ts';
+import type { HostFact, Recorded, RowFact } from './paint-cover-fixtures.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
 type ProjectedNode = Omit<NativeNode, 'ref' | 'index'>;
@@ -1227,6 +1227,41 @@ test('a pad blocked by the keyboard and something else says so in its subreason,
     assert.equal(result.kind === 'refuse' ? result.subreason : 'no refusal', subreason);
     assert.equal(f.sent.length, 0);
   }
+});
+
+// Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, and else a refusal that
+// names what else is in the way. On a stack page of an iPhone 17 the views iOS lists for its keyboard counted as views
+// of their own: the keyboard alone never got its reason, and they filled the three names, so a Clear button went unsaid.
+test('the views iOS lists for its keyboard count as the keyboard, on a page whose layout React proves', async () => {
+  const under: Recorded['app'] = [16, 610, 370, 180];
+  const keys = KEYBOARD_READ.slice(1, 45);
+  const withKeys = (cleared: boolean) =>
+    pageOf('draw-plain', (page) => {
+      page.rows[page.rows.findIndex(([, , id]) => id === 'flat-pad')]![3] = under;
+      page.hosts[hostOf(page, 'flat-pad')]![3] = under;
+      if (cleared) {
+        page.rows.push([9, 'Button', 'clear', under]);
+        later(page, [contentOf(page), 'RCTView', 'clear', under, { order: 3 }]);
+      }
+      // iOS lists the keyboard's windows before the app's page.
+      const moved = page.rows
+        .slice(1)
+        .map(([at, ...row]): RowFact => [at ? at + keys.length : 0, ...row]);
+      const listed = keys.map(({ parentIndex, type, identifier, rect }): RowFact => {
+        const { x, y, width, height } = rect!;
+        return [parentIndex!, type!, identifier ?? null, [x, y, width, height]];
+      });
+      page.rows = [page.rows[0]!, ...listed, ...moved];
+    });
+  const alone = await drawOn(await withKeys(false));
+  assert.deepEqual(alone.refused, ['DRAW_AREA_TOO_SMALL', 'keyboard', 0], alone.message);
+  const both = await drawOn(await withKeys(true));
+  assert.deepEqual(both.refused, ['DRAW_AREA_TOO_SMALL', 'keyboard-and-others', 0]);
+  assert.equal(
+    both.message.split('; blocked by ')[1],
+    'the keyboard; button id=clear frame=16,610,370,180 native (a control overlapping the area); ' +
+      'view id=clear frame=16,610,370,180 (drawn over the area)',
+  );
 });
 
 // Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, also where the Toolbar's
