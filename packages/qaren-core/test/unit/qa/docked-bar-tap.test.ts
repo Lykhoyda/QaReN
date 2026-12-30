@@ -21,8 +21,7 @@ import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import type { Frame, HostFact } from './paint-cover-fixtures.ts';
 
 const PHONES = ['iphone-17', 'iphone-se'] as const;
-const PRESSED = (testID: string) =>
-  `press ${testID}, live hit required, never closing the keyboard, keyboard up`;
+const PRESSED = (testID: string) => `press ${testID}, never closing the keyboard, keyboard up`;
 
 interface App {
   // The runner's answer to a press it does not send.
@@ -265,6 +264,38 @@ test('a Tap names a raised view over the one button of a narrow bar, and sends n
   assert.equal(got.outcome, 'fail');
   assert.deepEqual(got.cover?.frame, { x: 170, y: 529, width: 60, height: 44 });
 });
+
+// Not recorded: Expo's floating button, in a window of its own, comes up beside the bar while the plan runs.
+const withFloatingButton = (bar: BarScreen): BarScreen =>
+  eachReading(bar, (rows) => [
+    ...rows,
+    [0, 'Window', null, null, [0, 0, 402, 874], true],
+    [rows.length, 'Image', null, null, [328, 650, 44, 44], true],
+  ]);
+
+for (const [what, testID, bar] of [
+  [
+    'a raised view covers',
+    'bar-done',
+    withRaised([170, 0, 60, 44], withNarrowButton(), 'bar-done'),
+  ],
+  ['the first touch is unknown for', 'bar-done', withNarrowButton('unknown')],
+  [
+    'the first touch is unknown for',
+    'bar-finish',
+    withButton(recordedTools(), 'bar-finish', 'unknown'),
+  ],
+] as const)
+  test(`a Tap on a docked bar sends nothing while the floating button is in front, where ${what} ${testID}`, async () => {
+    const got = await run(`1. Tap "${testID}"`, withFloatingButton(bar), { touchTaken: true });
+    assert.deepEqual(got.sent, []);
+    assert.equal(got.outcome, 'fail');
+    assert.match(
+      got.reason,
+      /was not pressed: the development floating button was in front of the app/,
+    );
+    assert.match(got.reason, /the keyboard was left open and no tap was performed/);
+  });
 
 for (const [refusal, said] of [
   [

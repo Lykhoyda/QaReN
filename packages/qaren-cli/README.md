@@ -4419,9 +4419,12 @@ the button with the keyboard open, even when part of the button reaches the keys
 must first prove the button hittable; when it cannot, the step fails, says so and leaves the
 keyboard open. In a development build, a
 [raised view](#ios-raised-covers) of the bar over the middle of the button also ends the step,
-and the failure names it. QaReN knows the bar by the view iOS docks it in. When the
-ordinary reading does not list that view, QaReN takes the one native-presence recapture first.
-By the same view, QaReN tells a bar that shows one small button from Expo's floating button.
+and the failure names it. When anything else is in front of the app, such as Expo's floating
+button, the step fails, names it and sends nothing: QaReN could not tell what the press did.
+QaReN knows the bar by the view iOS docks it in. When the ordinary reading does not list that
+view, QaReN takes the one native-presence recapture first. A bar that shows one small button is
+not taken for Expo's floating button, because the view iOS docks its keyboard on stands in the
+same window.
 A button whose middle stands above the margin, as on a tall bar, is pressed like any other
 button. **Known limits:**
 

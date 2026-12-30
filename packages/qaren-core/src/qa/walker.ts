@@ -592,7 +592,7 @@ export interface WalkerDeps {
     everyView(budgetMs?: number): Promise<Screen>;
   };
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
-  // keepKeyboard: iOS only, the keyboard is never closed for this press.
+  // keepKeyboard: iOS only, such a strict press for which the keyboard is never closed either.
   press(
     ref: string,
     context: QaDispatchContext,
@@ -1402,7 +1402,7 @@ const NEAR_MISS: Record<LiteralNearMiss, string> = {
     ' (not-literal-kind: a node with this text exists but is not counted as literal text)',
 };
 
-// Fixed words for what ended a literal check's wait in front of the app.
+// Fixed words for what is in front of the app: it ends a literal check's wait, and a press on a docked bar is not sent.
 const SETTLE_ENDED_BY: Record<Exclude<Screen['front'], 'app'>, string> = {
   dialog: 'a system dialog',
   'dev-menu': 'the development menu',
@@ -9822,7 +9822,6 @@ async function walkBlockScoped(
                   centreDiagnostic = facts;
                 });
               const overlay = centreIsCovered ? inferredOverlay(centreDiagnostic) : undefined;
-              // Such a press goes out live-hit-strict: only the runner can tell what takes the touch on the bar.
               const onDockedBar =
                 centreIsCovered &&
                 element !== undefined &&
@@ -10366,7 +10365,19 @@ async function walkBlockScoped(
                 );
                 break;
               }
-              const send: typeof mutate = over && !looksFirst ? async () => RAISED_OVER : mutate;
+              // Only the runner can tell what takes the touch on a docked bar, so a press there is live-hit-strict too.
+              const strictFor = onDockedBar ? centreDiagnostic : liveHit;
+              const strict = onDockedBar
+                ? { keepKeyboard: true as const }
+                : { requireLiveHit: true as const };
+              // With anything else in front, no raised cover is looked for on the bar and the first touch is not judged.
+              const inFront = onDockedBar && before.screen.front !== 'app' && before.screen.front;
+              const unsent: ActResult | undefined = inFront
+                ? { ...RAISED_OVER, error: `${SETTLE_ENDED_BY[inFront]} was in front of the app` }
+                : over && !looksFirst
+                  ? RAISED_OVER
+                  : undefined;
+              const send: typeof mutate = unsent ? async () => unsent : mutate;
               act = await send(
                 item,
                 before,
@@ -10393,21 +10404,15 @@ async function walkBlockScoped(
                         ...gesture,
                       });
                     }
-                    if (onDockedBar)
-                      return deps.press(ref!, context, {
-                        requireLiveHit: true,
-                        keepKeyboard: true,
-                        ...gesture,
-                      });
                     if (navigating)
                       return deps.press(ref!, context, {
-                        requireLiveHit: true,
+                        ...strict,
                         ...(deps.platform === 'ios' && deps.dismissKeyboard
                           ? { deferKeyboardDismissal: true as const }
                           : {}),
                       });
-                    return liveHit || alertAction
-                      ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })
+                    return strictFor || alertAction
+                      ? deps.press(ref!, context, { ...strict, ...gesture })
                       : item.target.quoted !== undefined &&
                           deps.platform === 'ios' &&
                           deps.dismissKeyboard
@@ -10566,35 +10571,23 @@ async function walkBlockScoped(
                 });
                 break;
               }
-              // It ends here: a scroll moves only the page behind the bar, and closing the keyboard takes the bar away.
-              if (onDockedBar && item.kind === 'press' && !act.ok && act.mutation === 'none') {
-                const why = over
-                  ? act.error
-                  : `the live hit read refused the press (${liveHitRefusal(act.error)})`;
+              // Not hittable, unavailable, ambiguous, expired or moved: the inferred overlay refuses. A press on a docked
+              // bar ends here whatever refused it: a scroll moves only the page behind the bar, and closing the keyboard
+              // takes the bar away.
+              if (
+                strictFor &&
+                (onDockedBar || !over) &&
+                item.kind === 'press' &&
+                !act.ok &&
+                act.mutation === 'none'
+              ) {
+                const refused = `the live hit read refused the press (${liveHitRefusal(act.error)})`;
                 outcome = failed(
                   item,
                   attempt,
-                  `"${item.target.phrase}" on the app's bar above the keyboard was not pressed: ${why}${await coverText(item)}; the keyboard was left open and no tap was performed`,
-                  before.screen,
-                  await shoot(item),
-                  ref,
-                  false,
-                  'TARGET_NOT_FOUND',
-                );
-                coverDecision(item, before, {
-                  predicate: centreDiagnostic,
-                  scrollOrigin,
-                  requestedDirection: scrollDirection,
-                  targetCentreChanged: centreChanged(element),
-                });
-                break;
-              }
-              // Not hittable, unavailable, ambiguous, expired or moved: the inferred overlay refuses.
-              if (liveHit && !over && item.kind === 'press' && !act.ok && act.mutation === 'none') {
-                outcome = failed(
-                  item,
-                  attempt,
-                  `${scrollError ? `${scrollError}; ` : ''}${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${keyboardClearedOnStep && !scrolled ? 'stayed covered after keyboard clearance' : OFF_SCREEN_AFTER_SCROLL}`}${await coverText(item)}${cutterText(liveHit)}; the live hit read refused the press (${liveHitRefusal(act.error)}); no tap was performed`,
+                  onDockedBar
+                    ? `"${item.target.phrase}" on the app's bar above the keyboard was not pressed: ${unsent ? act.error : refused}${await coverText(item)}; the keyboard was left open and no tap was performed`
+                    : `${scrollError ? `${scrollError}; ` : ''}${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${keyboardClearedOnStep && !scrolled ? 'stayed covered after keyboard clearance' : OFF_SCREEN_AFTER_SCROLL}`}${await coverText(item)}${cutterText(strictFor)}; ${refused}; no tap was performed`,
                   before.screen,
                   await shoot(item),
                   ref,
@@ -10610,7 +10603,7 @@ async function walkBlockScoped(
                   undefined,
                   undefined,
                   {
-                    predicate: liveHit,
+                    predicate: strictFor,
                     scrollOrigin,
                     requestedDirection: scrollDirection,
                     targetCentreChanged: centreChanged(element),

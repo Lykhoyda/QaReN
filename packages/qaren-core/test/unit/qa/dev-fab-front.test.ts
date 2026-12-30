@@ -102,6 +102,18 @@ test('the window iOS docks an app bar in is never the dev-menu button, whose own
   }
 });
 
+test('a view an app names like the layer of the iOS keyboard hides no dev-menu button', async () => {
+  const named = { type: 'Other', identifier: 'inputView', rect: rect(314, 700, 72, 94), parent: 1 };
+  assert.equal(frontFromSurface(undefined, tree(appContent, [...fabPill, named])), 'dev-fab');
+  const bar = recordedBar('tools');
+  bar.short.push(
+    [0, 'Window', null, null, [0, 0, 402, 874], true],
+    [bar.short.length, 'Other', 'inputView', null, [314, 650, 72, 94], true],
+    [bar.short.length, 'Image', null, null, [328, 658, 44, 44], true],
+  );
+  assert.equal((await barReading(bar, 'short')).front, 'dev-fab');
+});
+
 test('a second window with an input or wide content is not the dev-menu button', () => {
   assert.equal(
     frontFromSurface(

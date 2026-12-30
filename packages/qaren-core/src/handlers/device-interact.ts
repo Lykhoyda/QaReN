@@ -917,7 +917,7 @@ interface PressArgs {
   retryIfNoChange?: boolean;
   // iOS: tap only when the runner's live hit read proves the target hittable.
   requireLiveHit?: boolean;
-  // iOS: the runner leaves the keyboard open for this press.
+  // iOS: the runner leaves the keyboard open for this press, which only its live hit read then guards.
   keepKeyboard?: boolean;
   // QA walker owns the settled dismissal/rebind after a proven uninvoked press.
   deferKeyboardDismissal?: boolean;
@@ -1060,7 +1060,7 @@ export function createDevicePressHandler(
     if (args.doubleTap) flags.push('--double-tap');
     if (args.count && args.count > 1) flags.push('--count', String(args.count));
     if (args.holdMs && args.holdMs > 0) flags.push('--hold-ms', String(args.holdMs));
-    if (args.requireLiveHit) flags.push(REQUIRE_LIVE_HIT_FLAG);
+    if (args.requireLiveHit || args.keepKeyboard) flags.push(REQUIRE_LIVE_HIT_FLAG);
     if (args.keepKeyboard) flags.push(KEEP_KEYBOARD_FLAG);
     const identity = target ? getCachedSignature(target) : null;
     const tap = async (ref = target): Promise<ToolResult> =>

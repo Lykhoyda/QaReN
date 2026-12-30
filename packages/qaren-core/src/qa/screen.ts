@@ -2638,17 +2638,13 @@ function devFabWindow(nodes: NativeNode[]): boolean {
   if (windows.size < 2) return false;
   const content = new Map<number, { x0: number; y0: number; x1: number; y1: number } | null>();
   nodes.forEach((node) => {
-    // iOS docks its keyboard, and an app's bar with it, on a layer of this name. The window it stands in is not Expo's,
-    // however little the bar shows.
-    const docksKeyboard = node.identifier === 'inputView';
-    if (node.type === 'Window' || (node.type === 'Other' && !docksKeyboard)) return;
+    if (node.type === 'Window' || node.type === 'Other') return;
     let window = node.parentIndex;
     for (let hops = 0; window !== undefined && !windows.has(window) && hops < nodes.length; hops++)
       window = nodes[window]?.parentIndex;
     if (window === undefined || !windows.has(window) || content.get(window) === null) return;
     const r = node.rect;
-    if (docksKeyboard || NOT_DEV_FAB_CONTENT.has(node.type ?? '') || !r)
-      return void content.set(window, null);
+    if (NOT_DEV_FAB_CONTENT.has(node.type ?? '') || !r) return void content.set(window, null);
     if (!(r.width > 0) || !(r.height > 0)) return;
     const box = content.get(window);
     content.set(window, {
@@ -2658,9 +2654,15 @@ function devFabWindow(nodes: NativeNode[]): boolean {
       y1: Math.max(box?.y1 ?? r.y + r.height, r.y + r.height),
     });
   });
-  return [...content.values()].some(
-    (box) => !!box && box.x1 - box.x0 <= DEV_FAB_MAX_PT && box.y1 - box.y0 <= DEV_FAB_MAX_PT,
+  const small = [...content].filter(
+    ([, box]) => !!box && box.x1 - box.x0 <= DEV_FAB_MAX_PT && box.y1 - box.y0 <= DEV_FAB_MAX_PT,
   );
+  if (!small.length) return false;
+  // An app's bar docked on the keyboard can show as little as that button does. The window of the layer iOS docks it on
+  // is not Expo's, and only join proves that layer.
+  const layer = join(nodes, []).elements.find(isKeyboardLayer);
+  const dock = layer && ancestorsOf(layer).find(isWindow);
+  return !dock || small.some(([window]) => nodes[window].ref !== dock.ref);
 }
 
 const ANDROID_DEV_FAB_HOST = 'androidx.compose.ui.platform.ComposeView';
