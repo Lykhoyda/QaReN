@@ -59,6 +59,15 @@ async function beginOn(
   absent: string | undefined,
   ...roots: Fiber[]
 ) {
+  return capture('', platform, absent, roots);
+}
+// `before` runs in the app's own context, ahead of the read.
+async function capture(
+  before: string,
+  platform: string | undefined,
+  absent: string | undefined,
+  roots: Fiber[],
+) {
   const current = roots.map((root) => ({ current: root }));
   const sandbox = createSandbox();
   Object.assign(sandbox, {
@@ -69,6 +78,7 @@ async function beginOn(
   });
   const args = absent === undefined ? 'true' : `true, ${absentWordsRequest(absent, platform)}`;
   const { default: vm } = await import('node:vm');
+  vm.runInContext(before, sandbox);
   const started = vm.runInContext(`__QAREN.beginQaCapture(${args})`, sandbox);
   await new Promise((r) => setTimeout(r, 5));
   const reply =
@@ -78,9 +88,9 @@ async function beginOn(
   assert.equal(reply.state, 'ready');
   return { tree: JSON.parse(reply.tree), wire: reply.tree as string };
 }
-// Intent: the app may answer for a field, a native header, tab or refresh control, or a switch in plain sight only on iOS
-// and only on a screen with a view that has a testID and no size, and never with the view's words.
-test('the app answers for shown views with words of their own only on iOS beside a view without a size, and with a code', async () => {
+// Intent: the app may answer for a view in plain sight only on iOS, only on a screen with a view that has a testID and no
+// size, and only with a code: it holds the words, it does not, or no answer where the app cannot read it.
+test('the app answers for shown views only on iOS beside a view without a size, and with a code', async () => {
   const shown = () => [
     host('RCTSinglelineTextInputView', { placeholder: 'Card declined', text: '', value: '' }),
     host('RCTMultilineTextInputView', { text: 'Dear Sam', value: 'Dear Sam' }),
@@ -89,6 +99,10 @@ test('the app answers for shown views with words of their own only on iOS beside
     host('RCTSwitch', { accessibilityValue: { text: 'Paused' } }),
     host('RCTRefreshControl', { title: 'Loading' }),
     host('RCTView', { accessibilityLabel: 'Card declined' }),
+    host('RCTView', { accessibilityLabel: 'Card' }),
+    host('RCTView', { accessibilityValue: { text: { id: 1 } } }),
+    host('RCTText', {}, [raw('Copper '), host('RCTVirtualText', {}, [raw('total')])]),
+    text('Copper total', { adjustsFontSizeToFit: true }),
   ];
   const flat = (type: string) => {
     const node = host(type, { testID: 'flat' });
@@ -99,13 +113,14 @@ test('the app answers for shown views with words of their own only on iOS beside
     const { tree, wire } = await beginOn(
       platform,
       'Card declined',
-      host('RCTView', {}, [...shown(), ...beside]),
+      host('RCTView', {}, [...beside, ...shown()]),
     );
     for (const words of ['Card declined', 'Dear Sam', 'My cards', 'Paused', 'Loading'])
       assert.equal(wire.includes(words), false, words);
-    return tree.hostEvidence.hosts.slice(1, 8).map((h: Props) => h.words);
+    // Past the wrapper and the view beside which the rule holds; hosts come level by level, so a nested text is last.
+    return tree.hostEvidence.hosts.slice(1 + beside.length).map((h: Props) => h.words);
   };
-  const none = Array(7).fill(undefined);
+  const none = Array(12).fill(undefined);
   assert.deepEqual(await sent('ios', flat('RCTRefreshControl')), [
     'match',
     'unread',
@@ -113,11 +128,99 @@ test('the app answers for shown views with words of their own only on iOS beside
     'match',
     'clear',
     'clear',
+    'match',
+    'clear',
+    // What the app cannot read gets no answer, and a nested text's words are its owner's.
+    undefined,
+    'clear',
+    undefined,
     undefined,
   ]);
   assert.deepEqual(await sent('ios'), none);
   assert.deepEqual(await sent('ios', flat('RCTText')), none);
   assert.deepEqual(await sent('android', flat('RCTRefreshControl')), none);
+});
+
+// A reply without what may differ from a read that asked nothing: the answers and the timing.
+const unanswered = (tree: any) => {
+  for (const h of tree.hostEvidence.hosts) delete h.words;
+  tree.hostEvidence.typography.durationMs = 0;
+  delete tree.verdict?.ageMs;
+  return tree;
+};
+
+const flatView = () => {
+  const node = host('RCTView', { testID: 'flat' });
+  node.stateNode = { measureInWindow: (cb: (...r: number[]) => void) => cb(10, 20, 374, 0) };
+  return node;
+};
+
+// Intent: a text the app joins inside itself answers with one of two codes or not at all, and adds nothing else to
+// the reply.
+test('a text on an animated page answers only a code or nothing, joined or unreadable alike', async () => {
+  const unreadableStyle = () =>
+    host('RCTText', {
+      children: 'Walnut deal',
+      get fontSizeMultiplier(): number {
+        throw new Error('unreadable');
+      },
+    });
+  const pages: Array<[string, Fiber[], unknown[]]> = [
+    ['read alone', [text('Pewter total'), text('Report saved')], ['clear', 'match']],
+    ['split over two texts', [text('Report'), text('saved')], [undefined, undefined]],
+    ['a style that throws', [unreadableStyle()], [undefined]],
+  ];
+  for (const [name, under, expected] of pages)
+    for (const platform of ['ios', 'android']) {
+      for (const beside of [[flatView()], []]) {
+        const { tree, wire } = await beginOn(
+          platform,
+          'Report saved',
+          host('RCTView', {}, [...beside, wrap({ entering: {} }, host('RCTView', {}, under))]),
+        );
+        // Past the outer view, the flat one and the animated view that holds the texts.
+        const answers = tree.hostEvidence.hosts.slice(2 + beside.length).map((h: Props) => h.words);
+        const unasked = await beginOn(
+          platform,
+          undefined,
+          host('RCTView', {}, [...beside, wrap({ entering: {} }, host('RCTView', {}, under))]),
+        );
+        const asked = platform === 'ios' && beside.length > 0;
+        assert.deepEqual(answers, asked ? expected : under.map(() => undefined), name);
+        for (const words of ['Pewter', 'Walnut', 'Report saved', '"content":'])
+          assert.equal(wire.includes(words), false, `${name}: ${words}`);
+        // Nothing but the codes sets this reply apart from a read that asked nothing.
+        assert.deepEqual(unanswered(tree), unanswered(unasked.tree), name);
+      }
+    }
+});
+
+// Intent: the app tries a text again only for an animation around it, not to get past the limit on one read.
+test('a fifth long text that no animation reaches gets no answer', async () => {
+  const long = Array.from({ length: 5 }, () => text('x'.repeat(4000)));
+  const { tree } = await beginOn('ios', 'Report saved', host('RCTView', {}, [flatView(), ...long]));
+  assert.equal(tree.hostEvidence.hosts.at(-1).words, undefined);
+});
+
+// Intent: comparing joined texts stays inside the time one read has, and a comparison cut short passes nothing.
+test('joined texts that the read has no time left to compare get no clear', async () => {
+  // The sandbox starts with this process's own Date, so each late clock replaces it rather than changing it.
+  const spreadRunsLate = (reads: number) => `const real = Date; let reads = 0;
+    Date = { now: () => real.now() + (new Error().stack.includes('at spread') && ++reads > ${reads} ? 1e9 : 0) };`;
+  const page = () =>
+    host('RCTView', {}, [
+      flatView(),
+      wrap({ entering: {} }, host('RCTView', {}, [text('Pewter')])),
+    ]);
+  for (const [before, expected] of [
+    ['', 'clear'],
+    // One text holds letters and the words have ten places to split, so the first scan reads the clock ten times. The
+    // eleventh reading is the last scan's, and neither scan alone reads it that often.
+    [spreadRunsLate(10), undefined],
+  ] as const) {
+    const { tree } = await capture(before, 'ios', 'Report saved', [page()]);
+    assert.equal(tree.hostEvidence.hosts.at(-1).words, expected);
+  }
 });
 
 const codes = async (absent: string, ...under: Fiber[]) => {
@@ -390,13 +493,7 @@ test('only an absence read answers, only for hidden hosts and unreadable text on
   );
   for (const secret of ['Balance', '4,210', 'Private note', 'Report saved'])
     assert.equal(asked.wire.includes(secret), false, secret);
-  const strip = (tree: any) => {
-    for (const h of tree.hostEvidence.hosts) delete h.words;
-    tree.hostEvidence.typography.durationMs = 0;
-    delete tree.verdict?.ageMs;
-    return tree;
-  };
-  assert.deepEqual(strip(asked.tree).hostEvidence, strip(today.tree).hostEvidence);
+  assert.deepEqual(unanswered(asked.tree), unanswered(today.tree));
 });
 
 // Hermes answers "Invalid UTF-8 code point" to a request that holds a raw emoji, and the check then ends unsure.

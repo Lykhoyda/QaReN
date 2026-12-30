@@ -1433,6 +1433,7 @@ function absenceUnsure(
   evidence: AbsenceEvidence | undefined,
   front: Screen['front'],
   anchor: (AbsenceAnchor & { line: number }) | undefined,
+  privacy: ObservedPrivacy,
 ): string {
   const opening = `CHECK_UNSURE: the absence of "${text}" was not proven`;
   const allowance = `the check's ${WAIT_BUDGET_MS / 1000} s allowance`;
@@ -1442,6 +1443,12 @@ function absenceUnsure(
   // Reached only when a read stalled after the target was seen with time left for a pass.
   if (evidence.verdict === 'present')
     return `${opening}: it was on the last read that finished, and the next read did not finish within ${allowance}`;
+  // The view the app's developer can give a size to; the stricter rule beside it holds until then.
+  const ids = 'sizeless' in evidence ? (evidence.sizeless ?? []) : [];
+  const beside =
+    ids.length === 0
+      ? ''
+      : `; the screen also holds ${ids.length === 1 ? 'a view' : `${ids.length} views`} with a testID and no width or height (${buttonId(ids[0], privacy)}${ids.length > 1 ? ' and others' : ''}), beside which QaReN doubts every view the phone may leave out`;
   switch (evidence.cause) {
     case 'front':
       return `${opening}: ${front === 'app' ? 'something other than the app' : SETTLE_ENDED_BY[front]} was in front of the app on the last read`;
@@ -1453,10 +1460,10 @@ function absenceUnsure(
       const names = evidence.types.map((type) => /^\w{1,60}/.exec(type)?.[0] ?? 'unnamed');
       const kinds = names.length > 3 ? [...names.slice(0, 3), 'and others'] : names;
       const one = evidence.views === 1;
-      return `${opening}: the screen was read completely, but QaReN cannot read all words of ${evidence.views} ${one ? 'view that is hidden, has' : 'views that are hidden, have'} no size or may be missing from the phone's list (${kinds.join(', ')}), so it may be there; check for what replaced it instead`;
+      return `${opening}: the screen was read completely, but QaReN cannot read all words of ${evidence.views} ${one ? 'view that is hidden, has' : 'views that are hidden, have'} no size or may be missing from the phone's list (${kinds.join(', ')}), so it may be there; check for what replaced it instead${beside}`;
     }
     case 'mounted':
-      return `${opening}: a view carrying it is still mounted, so it is not proven gone (it may be outside the visible area, under the keyboard, hidden, behind a modal, spoken under another label or otherwise missing from the phone's list); close what covers it, scroll to it, or check after it is removed`;
+      return `${opening}: a view carrying it is still mounted, so it is not proven gone (it may be outside the visible area, under the keyboard, hidden, behind a modal, spoken under another label or otherwise missing from the phone's list); close what covers it, scroll to it, or check after it is removed${beside}`;
     case 'anchor': {
       const name = anchor?.kind === 'wait' ? anchor.quoted : anchor?.text;
       return `${opening}: "${name}" from line ${anchor?.line}, the screen it is checked on, was not on the last read; add a Wait for the screen the check is meant for`;
@@ -6172,7 +6179,8 @@ async function walkBlockScoped(
         ),
         screen,
       );
-    return failed(item, 1, absenceUnsure(item.text, evidence, screen.front, anchor), screen, shot);
+    const why = absenceUnsure(item.text, evidence, screen.front, anchor, privacy);
+    return failed(item, 1, why, screen, shot);
   };
   // Whether the shown keyboard alone explains a finished miss, by the last admitted read. It makes no
   // capture, judgment or runner call, and is asked only once the verdict stands.

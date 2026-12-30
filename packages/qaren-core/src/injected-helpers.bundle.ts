@@ -483,7 +483,7 @@ export const INJECTED_HELPERS = `
     var hostRecords = [];
     var totalChars = 0;
     var textVisits = 0;
-    var plain, flat;
+    var plain, flat, own, read = [];
     var styleVisits = 0;
     var ownershipVisits = 0;
     var rendererExport;
@@ -756,7 +756,7 @@ export const INJECTED_HELPERS = `
         || flattened.fontSizeMultiplier != null || flattened.dynamicTypeRamp != null
         || flattened.allowFontScaling != null || flattened.maxFontSizeMultiplier != null
         || (flattened.textTransform != null && flattened.textTransform !== 'none')
-        || (flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;
+        || (!own && flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;
       var size = flattened.fontSize == null ? inherited.fontSize : flattened.fontSize;
       var allow = props.allowFontScaling == null ? inherited.allowFontScaling : props.allowFontScaling;
       var max = props.maxFontSizeMultiplier == null ? inherited.maxFontSizeMultiplier : props.maxFontSizeMultiplier;
@@ -766,9 +766,15 @@ export const INJECTED_HELPERS = `
       return { fontSize: size, allowFontScaling: allow, maxFontSizeMultiplier: max };
     }
 
+    // With \`own\` set, only an animation of the text itself counts: on it, or on a wrapper up to the view around it.
+    function moves(record) {
+      for (var f = record.fiber; own && f && (f === record.fiber || !isHostFiber(f) || f.type === 'RCTText'); f = f.return) if (animatedTypographyOwner(f) || ownData(f.memoizedProps, 'animatedProps') != null) return true;
+      return !own && record.animated;
+    }
+
     function blockText(owner, all) {
       var unread = { kind: 'unsupported' };
-      if (owner.animated && !plain) return unread;
+      if (!plain && moves(owner)) return unread;
       // RN TextAttributes::defaultTextAttributes uses 14 points before scaling.
       var base = textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });
       if (!base) return unread;
@@ -781,7 +787,7 @@ export const INJECTED_HELPERS = `
         if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return unread;
         var entry = stack.pop();
         var record = records.get(entry.fiber);
-        if (!record || record.animated && !plain || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;
+        if (!record || !plain && moves(record) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;
         seen.add(entry.fiber);
         if (record.sibling) stack.push({ fiber: record.sibling, style: entry.style });
         var style = entry.style;
@@ -811,16 +817,36 @@ export const INJECTED_HELPERS = `
       return { kind: 'block', content: content, runs: runs, scaling: { allowFontScaling: base.allowFontScaling, maxFontSizeMultiplier: base.maxFontSizeMultiplier } };
     }
 
+    // Whether texts may show the words together: the end of one, whole ones, then the start of another.
+    function spread(apart) {
+      var bare = function(t) { return t.replace(asked.unseen, '').replace(/\\s+/g, ''); };
+      var words = bare(asked.words), ends = [];
+      var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); }).filter(Boolean);
+      // Out of time, the split is not ruled out: both scans then answer that a part matches.
+      for (var at = 1; at < words.length; at++)
+        if (parts.some(function(p) { return Date.now() >= deadline || p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);
+      return parts.some(function(p) { return Date.now() >= deadline || ends.some(function(at) { return p.startsWith(words.slice(at)); }); });
+    }
+
     // Only a code leaves.
     function compare(record, index) {
-      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control;
+      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, path = {};
       host.words = 'unread';
+      var apart;
       try {
         if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;
-        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
-          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;
-          if (!control) return delete host.words;
+        var inSight = !(host.hidden || record.flat || flat && asked.kinds.test(said));
+        if (inSight && /^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;
+        // An animated view around a text, such as an animated scroll view, moves it and cannot change its words.
+        if ((inSight || host.hidden) && flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {
+          plain = false;
+          own = 1;
+          totalChars = 0;
+          try { apart = blockText(record); } catch (_) {}
+          own = 0;
+          if (apart && apart.kind === 'block') plainView = inSight && !control; else apart = null;
         }
+        if (inSight && !apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
         do {
           paths.forEach(function(path) {
             var v = path.reduce(ownData, fiber.memoizedProps);
@@ -830,11 +856,19 @@ export const INJECTED_HELPERS = `
         } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));
         plain = true;
         totalChars = 0;
-        var text = (control ? (control.all = control.all || blockText(control, 1)).content
+        var text = (control ? (control.all = control.all || blockText(control, 1)).content : apart ? apart.content
           : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');
         host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
+        // Behind a window, 'clear' on a shown text React does not hold as plain says the app read that text's own content.
+        if (apart) read.push({ content: apart.content, host: host });
+        // A window in front, as the evidence reads one: shown, not around this text, and a closed sheet holds no view.
+        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear' && (!control || hostRecords.some(function(r, at) {
+          return !path[at] && !this[at].hidden && asked.windows.test(r.hostType) && (r.hostType !== 'TrueSheetView' || hostRecords.some(function(c) { return c.node.parentHostIndex === at; }));
+        }, this))) delete host.words;
       } catch (_) {}
+      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.
+      if (plainView && host.words === 'unread') delete host.words;
     }
 
     function findRendererExport() {
@@ -959,6 +993,8 @@ export const INJECTED_HELPERS = `
           var stable = false;
           try { stable = unchanged(roots); } catch (_) {}
           if (asked) hostRecords.forEach(compare, out.hostEvidence.hosts);
+          // QaReN cannot join a text it has no content of to the others, so the app does it once.
+          if (read.length && spread(read)) read.forEach(function(t) { if (t.host.words === 'clear') delete t.host.words; });
           roots = [];
           tasks = [];
           if (privateInputs) capture.accepted = privateInputs.complete && stable && !timedOut && Date.now() < deadline;

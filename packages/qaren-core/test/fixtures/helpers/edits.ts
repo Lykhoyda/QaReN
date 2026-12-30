@@ -226,7 +226,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 120;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 122;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -342,7 +342,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: '    var textVisits = 0;\n',
-      to: '    var textVisits = 0;\n' + '    var plain, flat;\n',
+      to: '    var textVisits = 0;\n' + '    var plain, flat, own, read = [];\n',
       count: 1,
     },
     {
@@ -350,14 +350,26 @@ export const DECLARED_EDITS: EditList = {
       to: '    function textStyle(props, inherited) {\n' + '      if (plain) return inherited;\n',
       count: 1,
     },
+    // A transform moves a text and cannot change its words, so the retry for them reads past it.
+    {
+      from: '        || (flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;\n',
+      to: '        || (!own && flattened.transform != null && (!Array.isArray(flattened.transform) || flattened.transform.length !== 0))) return null;\n',
+      count: 1,
+    },
     {
       from:
         '    function blockText(owner) {\n' +
         "      if (owner.animated) return { kind: 'unsupported' };\n",
       to:
+        '    // With `own` set, only an animation of the text itself counts: on it, or on a wrapper up to the view around it.\n' +
+        '    function moves(record) {\n' +
+        "      for (var f = record.fiber; own && f && (f === record.fiber || !isHostFiber(f) || f.type === 'RCTText'); f = f.return) if (animatedTypographyOwner(f) || ownData(f.memoizedProps, 'animatedProps') != null) return true;\n" +
+        '      return !own && record.animated;\n' +
+        '    }\n' +
+        '\n' +
         '    function blockText(owner, all) {\n' +
         "      var unread = { kind: 'unsupported' };\n" +
-        '      if (owner.animated && !plain) return unread;\n',
+        '      if (!plain && moves(owner)) return unread;\n',
       count: 1,
     },
     {
@@ -372,7 +384,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: "        if (!record || record.animated || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };\n",
-      to: '        if (!record || record.animated && !plain || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;\n',
+      to: '        if (!record || !plain && moves(record) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;\n',
       count: 1,
     },
     {
@@ -408,16 +420,36 @@ export const DECLARED_EDITS: EditList = {
     {
       from: '    function findRendererExport() {\n',
       to:
+        '    // Whether texts may show the words together: the end of one, whole ones, then the start of another.\n' +
+        '    function spread(apart) {\n' +
+        "      var bare = function(t) { return t.replace(asked.unseen, '').replace(/\\s+/g, ''); };\n" +
+        '      var words = bare(asked.words), ends = [];\n' +
+        "      var parts = apart.concat(hostRecords.map(function(r) { return r.node.text; })).map(function(t) { return bare(t.content || ''); }).filter(Boolean);\n" +
+        '      // Out of time, the split is not ruled out: both scans then answer that a part matches.\n' +
+        '      for (var at = 1; at < words.length; at++)\n' +
+        '        if (parts.some(function(p) { return Date.now() >= deadline || p.endsWith(words.slice(0, at)) || ends.some(function(f) { return words.slice(f, at) === p; }); })) ends.push(at);\n' +
+        '      return parts.some(function(p) { return Date.now() >= deadline || ends.some(function(at) { return p.startsWith(words.slice(at)); }); });\n' +
+        '    }\n' +
+        '\n' +
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control;\n' +
+        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, path = {};\n' +
         "      host.words = 'unread';\n" +
+        '      var apart;\n' +
         '      try {\n' +
         '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
-        '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
-        '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;\n' +
-        '          if (!control) return delete host.words;\n' +
+        '        var inSight = !(host.hidden || record.flat || flat && asked.kinds.test(said));\n' +
+        '        if (inSight && /^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (path[at] = 1, this[at].capabilities.press) control = r;\n' +
+        '        // An animated view around a text, such as an animated scroll view, moves it and cannot change its words.\n' +
+        '        if ((inSight || host.hidden) && flat && asked.join && record.animated && /^u.*TT/.test(record.node.text.kind + said)) {\n' +
+        '          plain = false;\n' +
+        '          own = 1;\n' +
+        '          totalChars = 0;\n' +
+        '          try { apart = blockText(record); } catch (_) {}\n' +
+        '          own = 0;\n' +
+        "          if (apart && apart.kind === 'block') plainView = inSight && !control; else apart = null;\n" +
         '        }\n' +
+        '        if (inSight && !apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +
         '            var v = path.reduce(ownData, fiber.memoizedProps);\n' +
@@ -427,11 +459,19 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        '        var text = (control ? (control.all = control.all || blockText(control, 1)).content\n' +
+        '        var text = (control ? (control.all = control.all || blockText(control, 1)).content : apart ? apart.content\n' +
         "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');\n" +
         "        host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
+        "        // Behind a window, 'clear' on a shown text React does not hold as plain says the app read that text's own content.\n" +
+        '        if (apart) read.push({ content: apart.content, host: host });\n' +
+        '        // A window in front, as the evidence reads one: shown, not around this text, and a closed sheet holds no view.\n' +
+        "        else if (flat && asked.join && !host.hidden && !record.flat && /^u.*TT/.test(record.node.text.kind + said) && host.words === 'clear' && (!control || hostRecords.some(function(r, at) {\n" +
+        "          return !path[at] && !this[at].hidden && asked.windows.test(r.hostType) && (r.hostType !== 'TrueSheetView' || hostRecords.some(function(c) { return c.node.parentHostIndex === at; }));\n" +
+        '        }, this))) delete host.words;\n' +
         '      } catch (_) {}\n' +
+        "      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.\n" +
+        "      if (plainView && host.words === 'unread') delete host.words;\n" +
         '    }\n' +
         '\n' +
         '    function findRendererExport() {\n',
@@ -444,6 +484,8 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       to:
         '          if (asked) hostRecords.forEach(compare, out.hostEvidence.hosts);\n' +
+        '          // QaReN cannot join a text it has no content of to the others, so the app does it once.\n' +
+        "          if (read.length && spread(read)) read.forEach(function(t) { if (t.host.words === 'clear') delete t.host.words; });\n" +
         '          roots = [];\n' +
         '          tasks = [];\n' +
         '          if (privateInputs) capture.accepted',
