@@ -1674,7 +1674,7 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
     }
 }
 
-// Intent: a developer can dry-run a project they do not trust yet: no program its config names is started. An ordinary
+// Intent: nodePath comes from the project under test, so a dry run never starts the program it names. An ordinary
 // check still starts the configured Node, which also shows that the marker would be seen.
 #[test]
 fn a_check_dry_run_never_starts_the_node_the_config_names() {

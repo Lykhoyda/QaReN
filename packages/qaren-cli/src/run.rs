@@ -715,7 +715,7 @@ fn run_inner(
         }
     }
     let configured_node = config.node_path.as_ref().filter(|_| req.node.is_none());
-    // A dry run is also for a project nobody trusts yet, so it never starts a program that project names.
+    // nodePath comes from the project under test, so a dry run never starts the program it names.
     let node = req
         .node
         .clone()
