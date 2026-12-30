@@ -1247,6 +1247,69 @@ fn a_continued_check_whose_kept_app_is_replaced_during_readiness_records_it_lost
     assert!(!mock.calls.iter().any(|call| call.label.contains("walk")));
 }
 
+// A failed session-open read loses the continuation even if teardown sees the same live app again.
+#[test]
+fn a_continued_ios_check_says_when_the_core_could_not_tell_the_kept_process() {
+    use qaren::continuation::{Reason, State};
+    let cause = "QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): the app's processes could not be read";
+    for message in [cause, "[private output withheld]"] {
+        let unread = serde_json::json!({
+            "verdict": "REFUSED", "code": "CONTINUATION_UNPROVEN",
+            "message": message, "continuation": "app_identity_unknown"
+        });
+        let stdout = envelope(2, "result", &unread.to_string()) + "\n";
+        let (_repo, req, mock, receipt) = continued_walk_until(
+            &stdout,
+            4,
+            false,
+            |_, _| {},
+            |mock| {
+                script_drift_status(mock);
+                script_final_verification(mock);
+                script_kept_app(mock, 512);
+                script_teardown_resources_unrecorded(
+                    mock,
+                    CmdOutput::success("1 1 S\n6000 6000 S\n"),
+                    false,
+                    UDID,
+                    Some(hosts_absent()),
+                );
+            },
+        );
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Refused,
+            "{:?}",
+            receipt.failure
+        );
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::ContinuationUnproven);
+        assert!(
+            failure.detail.as_str().contains("(app_identity_unknown)"),
+            "{failure:?}"
+        );
+        assert!(
+            failure
+                .evidence
+                .iter()
+                .any(|seen| seen.as_str().ends_with(message)),
+            "{failure:?}"
+        );
+        assert!(
+            !failure.next_action.contains("--relaunch-if-unproven"),
+            "{failure:?}"
+        );
+        let continuation = receipt.continuation.as_ref().unwrap();
+        assert_eq!(continuation.state, State::Lost);
+        assert_eq!(continuation.reason, Some(Reason::AppIdentityUnknown));
+        assert!(!continuation.lost_in_walk);
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert_eq!(record.continuation.as_ref(), Some(continuation));
+        assert_eq!(record.app_process.unwrap().identity.pid(), Some(512));
+    }
+}
+
 // The opt-in relaunch still masks what the source run typed, though this plan types none of it: the relaunched
 // app can show values that run persisted. The core accepts them without a kept process to continue on.
 #[test]

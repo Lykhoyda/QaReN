@@ -424,10 +424,7 @@ export function createDeviceSnapshotHandler(
   const isAppRunningFn =
     deps.isAppRunning ??
     ((platform: string, appId: string, deviceId: string) =>
-      isAppRunning(platform, appId, undefined, deviceId).catch((error: unknown) => {
-        if (isAbort(error) || platform === 'android') throw error;
-        return false;
-      }));
+      isAppRunning(platform, appId, undefined, deviceId));
   const startAndroidRunnerFn =
     deps.startAndroidRunner ??
     ((deviceId: string, appId: string) =>
@@ -520,17 +517,17 @@ export function createDeviceSnapshotHandler(
         );
       }
 
-      // B112 (D641): attachOnly mode — skip the app launch when the user knows
-      // the app is already running. Avoids the unconditional relaunch that
-      // invalidates CDP sessions and can race Metro bundle loading.
-      // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
-      if (args.attachOnly && !physical) {
-        const running = await interruptible(() =>
+      // An unread process list cannot prove the app stopped. Only an ordinary open may fall back to a full start.
+      const readRunning = () =>
+        interruptible(() =>
           isAppRunningFn(platform, appId, deviceId).catch((error: unknown) => {
-            if (isAbort(error) || platform !== 'android') throw error;
+            if (isAbort(error)) throw error;
             return undefined;
           }),
         );
+      // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
+      if (args.attachOnly && !physical) {
+        const running = await readRunning();
         if (running === undefined) {
           return failResult(
             `attachOnly=true but QaReN could not tell whether ${appId} is running on ${platform}: ${APP_PROCESSES_UNREAD}.`,
@@ -578,7 +575,7 @@ export function createDeviceSnapshotHandler(
             'short-deadline' | 'app-not-running' | undefined
           > => {
             if (!roomForTwoStarts()) return 'short-deadline';
-            const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
+            const running = await readRunning();
             if (!running) return 'app-not-running';
             // The read itself takes time from the start's deadline.
             return roomForTwoStarts() ? undefined : 'short-deadline';

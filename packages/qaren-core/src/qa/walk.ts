@@ -1170,9 +1170,8 @@ export async function openSession(
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
     }).catch((error: unknown) => {
-      // An attach-only Android open answers NOT_CONNECTED only for what its process read found. The iOS probe
-      // also calls a failed read "not running", so its answer names no reason.
-      const lost = continued && platform === 'android' && error instanceof HandlerError;
+      // An attach-only open answers NOT_CONNECTED only for what its process read found.
+      const lost = continued && error instanceof HandlerError;
       if (!lost || error.code !== 'NOT_CONNECTED') throw error;
       throw error.meta?.reason === 'app-processes-unread'
         ? keptAppUnread(APP_PROCESSES_UNREAD)

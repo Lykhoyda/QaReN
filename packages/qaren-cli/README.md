@@ -2562,8 +2562,8 @@ QaReN waits for it to be ready, while the session opens or at the first screen,
 refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running`
 when nothing runs the app any more) and records the continuation as lost. If
 QaReN cannot tell which process runs the kept app at the foreground, once the app
-is ready, at the first screen or, on Android, while the session opens, the reason
-is `app_identity_unknown` and `failure.evidence` says what it could not read;
+is ready, while the session opens or at the first screen, the reason is
+`app_identity_unknown` and `failure.evidence` says what it could not read;
 while it waits, it asks again instead. A process change later in the walk ends
 the continuation as lost at the first line where the app left the kept process,
 whatever the verdict. The step at that line, a Wait or a check included, fails
