@@ -1,19 +1,18 @@
 //! What `qaren check` says about its video. The receipt's outcomes and `report.md` are both written from one
 //! `CheckVideo`, which holds the state, its reason and the next step, so they cannot disagree.
 use crate::core::Ledger;
-use crate::record::{self, VideoPublication, VideoReason, VideoStatus};
+use crate::record::{self, RawCapture, VideoPublication, VideoReason, VideoStatus};
 use crate::report::{self, Interruption};
 use std::path::Path;
 
-const UNFINALIZED: &str =
-    "recording started; the run ended before it was finalized; the raw capture is kept in media/";
+const UNFINALIZED: &str = "recording started; the run ended before it was finalized";
 const PLANNED_RESTART: &str = "to get a video, record a check whose plan does not restart the app";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckVideo {
     InstalledApp,
     NotRequested,
-    Unfinalized,
+    Unfinalized(RawCapture),
     Unavailable {
         status: VideoStatus,
         // The event behind an interruption, for `report.md` only.
@@ -40,7 +39,8 @@ impl CheckVideo {
                 cause: None,
                 next_step: record::video_next_step(status).map(str::to_string),
             },
-            None if record => Self::Unfinalized,
+            // Provisional: the run's end reads where the recording is and replaces it.
+            None if record => Self::Unfinalized(RawCapture::NotWritten),
             None => Self::NotRequested,
         }
     }
@@ -77,7 +77,7 @@ impl CheckVideo {
             Self::NotRequested => {
                 "not recorded; pass --record to qaren check to record this walk".into()
             }
-            Self::Unfinalized => format!("unavailable({UNFINALIZED})"),
+            Self::Unfinalized(capture) => format!("unavailable({})", unfinalized(*capture)),
             Self::Unavailable { status, .. } => status.to_string(),
             Self::Available { .. } => VideoStatus::Available.to_string(),
         }
@@ -124,7 +124,7 @@ impl CheckVideo {
             }
             Self::InstalledApp
             | Self::NotRequested
-            | Self::Unfinalized
+            | Self::Unfinalized(_)
             | Self::Available { file: None, .. } => {}
         }
     }
@@ -133,7 +133,7 @@ impl CheckVideo {
     pub fn report_line(&self) -> String {
         match self {
             Self::InstalledApp | Self::NotRequested => format!("Video {}", self.statement()),
-            Self::Unfinalized => format!("Video unavailable: {UNFINALIZED}"),
+            Self::Unfinalized(capture) => format!("Video unavailable: {}", unfinalized(*capture)),
             Self::Unavailable {
                 status,
                 cause,
@@ -167,6 +167,17 @@ impl CheckVideo {
             }
         }
     }
+}
+
+fn unfinalized(capture: RawCapture) -> String {
+    let place = match capture {
+        RawCapture::InMedia => "the raw capture is kept in media/",
+        RawCapture::OnDevice => {
+            "the recording can still be on the device; see cleanup.recorder in the receipt"
+        }
+        RawCapture::NotWritten => "no raw capture was kept",
+    };
+    format!("{UNFINALIZED}; {place}")
 }
 
 fn next_step(

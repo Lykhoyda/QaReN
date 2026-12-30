@@ -228,6 +228,7 @@ impl Fixture {
             host_wait_ms: 0,
             continuation: None,
             mock_launch: None,
+            check_video: None,
         }
     }
 

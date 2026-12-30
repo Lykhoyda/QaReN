@@ -2854,6 +2854,11 @@ The receipt's `outcomes` gains these keys:
 - `video`: the final status, `available`, `too-large` or `unavailable(<reason>)`.
   A check that ends after the recorder started, before the video was finalized,
   carries `unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)`.
+  When an Android recording was not copied yet, the end reads `the recording can still be on the device; see cleanup.recorder in the receipt`,
+  and without any recording it reads `no raw capture was kept`.
+  A walk that was refused after the app was admitted gets no video, whatever became of its recording: the status
+  names that refusal (`videoReason` `walk-refused`), or the interruption when the app's process also changed. A run
+  cancelled while the video was made names the cancellation (`cancelled`).
   On iOS the recorder counts as started once it prints its start line, which the
   log drain notes even when the run's runtime inputs withhold `logs/recorder.log`.
   A recorder that exits first, or stays silent for 10 s, is stopped and started
@@ -2907,7 +2912,8 @@ The receipt's `outcomes` gains these keys:
   plan, install ffmpeg and ffprobe, record runs with runtime inputs (this requires non-strict rules, a TEST-PII-only
   inventory, and private output mode off; a standard run uses non-strict rules with
   no video key or with video: non-strict; keep real secrets classified as SECRET), use an API 34+ emulator, add a step
-  after the login that changes the screen, or run the check again. When the privacy
+  after the login that changes the screen, or run the check again. A refused walk
+  (`walk-refused`) has no such step, because another refused walk gets no video either. When the privacy
   verdict would keep a video of such a login run local, it names that cause first. When the
   app's process changed or could not be read (`videoReason` `interrupted`), it follows from
   what happened: read the app's crash log, record a plan that does not restart the app, or
@@ -10720,13 +10726,16 @@ unavailable, capture cannot start, or finalization fails, the walk can still
 complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
 video also carries a closed `videoReason` code (`not-recorded`,
-`recorder-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
-`cancelled`, `runtime-input-withheld`, `request-fixture-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
+`recorder-failed`, `copy-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
+`cancelled`, `runtime-input-withheld`, `request-fixture-withheld`, `private-history-withheld`, `interrupted`, `walk-refused`, `no-admitted-frame`,
 `no-window`, `no-frame-after-login`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
 `other`) in the receipt and `pr.json`, keeping the detail text unchanged; a
 too-large recording is its own outcome, and unrecognized detail text in older
 `pr.json` files loads as `other`. `qaren publish` stores the reason it published
-in `publication.json` and the receipt's `publicationVideoReason`. For withheld video, QaReN reports the selected policy's withholding reason. For
+in `publication.json` and the receipt's `publicationVideoReason`. For withheld video, QaReN reports the selected policy's withholding reason, except when an
+interruption, the refusal of a recorded walk after the app was admitted, or a cancellation left no video to withhold: then
+the receipt, the report and the comment all give that reason. An interrupted run that made no recording, because of its runtime inputs, request
+fixtures or inherited private history, gives that cause instead. For
 unavailable video, the local report and run receipt can include recorder detail.
 Newly rendered public text and the publish receipt use fixed wording for the
 closed reason, with structured continuity information when available. A kept video can also have
@@ -11032,12 +11041,16 @@ completion, rather than the start of runner frames or a position in the trimmed
 video. Android's process events are the exception: their offset marks the first
 capture or action after which the app's process was no longer proven.
 
-For `withheld-privacy`, the pull request comment adds only the closed cause code,
-for example `(generic-value)`; it omits line numbers, qualifiers and counts. For
-`listed-private` and `listed-unread` it also names the plan line.
+For a video withheld as `withheld-privacy`, the pull request comment adds only the
+closed cause code, for example `(generic-value)`; it omits line numbers, qualifiers
+and counts. For `listed-private` and `listed-unread` it also names the plan line.
 
 Missing, unknown or unreadable eligibility also withholds the video; the comment
 explains why, without changing the run verdict.
+
+After an interruption, or the refusal of a recorded walk after the app was admitted,
+there is no video to withhold, so the comment gives that reason, or what kept an
+interrupted run from recording, and neither a privacy code nor missing eligibility.
 
 Local recordings contain raw pixels. Transient prefilled
 values between captures remain a limitation for 2.1; there is no continuous privacy

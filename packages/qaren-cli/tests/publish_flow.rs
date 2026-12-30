@@ -3807,6 +3807,51 @@ fn persisted_non_strict_video_contract_never_relaxes_saved_blocks() {
     }
 }
 
+// A crash or a refusal leaves no video to withhold, so the run's own reason is published whatever privacy verdict its
+// record holds. A crashed run that made no recording publishes what withheld it.
+#[test]
+fn a_video_that_the_run_ruled_out_is_published_with_that_reason_whatever_the_privacy_verdict() {
+    let interrupted = "app continuity was interrupted after admission";
+    let refused = "the walk was refused, and a refused walk gets no video";
+    let inputs = "runtime inputs withhold recording";
+    let fixtures = "request fixtures withhold recording";
+    for (detail, reason, verdict, crashed) in [
+        (interrupted, "interrupted", "withheld-privacy", true),
+        (refused, "walk-refused", "withheld-fill", false),
+        (refused, "walk-refused", "unknown", false),
+        (inputs, "runtime-input-withheld", "withheld-privacy", true),
+        (fixtures, "request-fixture-withheld", "withheld-privacy", true),
+    ] {
+        let (_repo, runs, dir) = run_dir(false);
+        let ledger = dir.join("ledger.json");
+        let mut walked: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+        walked["publicationInterrupted"] = crashed.into();
+        std::fs::write(&ledger, walked.to_string()).unwrap();
+        describe_pr(&dir, |pr| {
+            pr["video"] = format!("unavailable({detail})").into();
+            pr["videoReason"] = reason.into();
+            pr["videoPublication"] = verdict.into();
+            pr["blocks"] = serde_json::json!([]);
+        });
+        std::fs::remove_file(dir.join("media/video-published.mp4")).unwrap();
+        let mut runner = Git(MockRunner::new());
+        script_comment_and_label(&mut runner.0);
+        script_description(&mut runner.0, None, &[AUTHOR, AUTHOR], Some(CmdOutput::success("")));
+
+        let receipt = publish(&mut runner, &runs, RUN, &machine());
+
+        assert_eq!(receipt.result, ReceiptResult::Published, "{:?}", receipt.failure);
+        assert_eq!(runner.0.remaining(), 0, "{verdict}");
+        assert_eq!(receipt.outcomes["publicationVideoReason"], reason);
+        let comment = std::fs::read_to_string(dir.join("comment.md")).unwrap();
+        for public in [&comment, &description(&dir), &receipt.outcomes["video_summary"]] {
+            assert!(public.contains(&format!("Video not published: {detail}")), "{public}");
+            assert!(!public.contains("Video withheld"), "{public}");
+        }
+    }
+}
+
 #[test]
 fn unavailable_video_reasons_agree_across_publication_surfaces_and_retries() {
     for (status, reason, missing) in [

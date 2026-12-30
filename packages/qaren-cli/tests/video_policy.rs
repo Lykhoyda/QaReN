@@ -74,6 +74,7 @@ fn every_unavailable_video_reason_has_its_fixed_public_text() {
     for (reason, text) in [
         (VideoReason::NotRecorded, "no capture was written"),
         (VideoReason::RecorderFailed, "the recorder failed"),
+        (VideoReason::CopyFailed, "the first attempt to copy the recording from the device failed"),
         (VideoReason::FfmpegMissing, "ffmpeg"),
         (VideoReason::EncodeFailed, "encode failed"),
         (VideoReason::NoPlayableDuration, "ffprobe found no playable duration"),
@@ -82,6 +83,7 @@ fn every_unavailable_video_reason_has_its_fixed_public_text() {
         (VideoReason::RequestFixtureWithheld, "request fixtures withhold recording"),
         (VideoReason::PrivateHistoryWithheld, "inherited private history withholds recording"),
         (VideoReason::Interrupted, "app continuity was interrupted after admission"),
+        (VideoReason::WalkRefused, "the walk was refused, and a refused walk gets no video"),
         (VideoReason::NoAdmittedFrame, "no admitted app frame was recorded"),
         (VideoReason::NoWindow, "no positive publication window was recorded"),
         (VideoReason::NoFrameAfterLogin, "no frame was found between the login and the last line"),

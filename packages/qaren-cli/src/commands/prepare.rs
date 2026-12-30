@@ -136,6 +136,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) continuation: Option<crate::continuation::Pending>,
     // Transient named mock scenario + per-run correlation nonce; never persisted to RunRecord or logs.
     pub(crate) mock_launch: Option<crate::mock_scenario::MockLaunchSpec>,
+    // What a check says about its video; None before the walk and in a pull request run.
+    pub(crate) check_video: Option<crate::check_video::CheckVideo>,
 }
 
 impl<'a> Ctx<'a> {
@@ -817,6 +819,7 @@ fn prepare_validated(
         host_wait_ms: 0,
         continuation: None,
         mock_launch: None,
+        check_video: None,
     };
     let t = ctx.mark("validate", started_ms);
     if let Some(earlier) = recovered {
@@ -4731,6 +4734,7 @@ fn with_build_window<T>(
         host_wait_ms: ctx.host_wait_ms,
         continuation: ctx.continuation.clone(),
         mock_launch: ctx.mock_launch.clone(),
+        check_video: None,
     };
     let result = operation(&mut scoped);
     let budget = ensure_build_budget(&mut scoped);
@@ -6786,6 +6790,7 @@ mod launch_tests {
                 host_wait_ms: 0,
                 continuation: None,
                 mock_launch: None,
+                check_video: None,
             };
             ctx.save().unwrap();
             let fp = NativeFingerprint {
