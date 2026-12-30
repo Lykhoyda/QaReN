@@ -17,6 +17,7 @@ import {
   type Screen,
 } from './screen.js';
 import { OWN_WORDS, readFor } from './absent-words.js';
+import { INPUT_HOST_TYPES } from './input-host-types.js';
 import { ANDROID_FRAME_TOLERANCE_PX, hostPath, MODAL_HOST_TYPES } from './host-association.js';
 import { readWhole, sizeless, type HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
@@ -257,7 +258,7 @@ export type AbsenceEvidence =
   | { verdict: 'unsure'; cause: AbsenceCause; sizeless?: string[] }
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
-  // those or in a control whose text may hold the words. Three types name no view: 'alert' is an alert of the app
+  // those, in a control whose text may hold the words, or, on iOS, a field inside an accessible view. Three types name no view: 'alert' is an alert of the app
   // in front of them, 'page' a page of which iOS lists no view, 'split' texts that were read and may show the words
   // only together.
   | {
@@ -489,15 +490,38 @@ const mayBeUnlisted = (
 };
 // The app compares a text on a control that it cannot report as plain with all text of the outermost control around it. A
 // label on a view around that control hides more text than the app compared. A field's own label it compared too.
+// A field is compared alone: a label of the control around it counts only while the phone may leave that control out.
 const labelledAroundControl = (
+  screen: Screen,
+  evidence: NonNullable<Screen['reactHostEvidence']>,
   typography: HostTypography,
-  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
   index: number,
 ): boolean => {
+  const { hosts } = evidence;
+  const { nodes } = typography;
   const path = hostPath(typography, index) ?? [];
-  const control = path.map((at) => hosts[at].capabilities.press).lastIndexOf(true);
-  const own = typography.nodes[index].accessibility?.authoredLabel === 'present' ? 1 : 0;
-  return path.slice(Math.max(control + 1, own)).some((at) => isLabelled(typography.nodes[at]));
+  const press = path.map((at) => hosts[at].capabilities.press).lastIndexOf(true);
+  const own = nodes[index].accessibility?.authoredLabel === 'present' ? 1 : 0;
+  if (isText(nodes[index].hostType ?? ''))
+    return path.slice(Math.max(press + 1, own)).some((at) => isLabelled(nodes[at]));
+  const covered = (): boolean =>
+    outsideModal(typography, hosts, path, false, true) ||
+    appAlertInFront(screen) ||
+    listedIn(screen, evidence, typography).length === 0 ||
+    nodes.some(
+      (n, at) =>
+        hosts[at].hidden !== true &&
+        !path.includes(at) &&
+        !isText(n.hostType ?? '') &&
+        !INPUT_HOST_TYPES.includes(n.hostType ?? '') &&
+        hosts[at].words === 'unread',
+    );
+  const listedControl =
+    press >= 0 &&
+    !sizeless(nodes[path[press]]) &&
+    nodes[path[press]].accessibility?.authoredLabel !== 'unknown' &&
+    !covered();
+  return path.some((at, i) => i >= own && !(listedControl && i === press) && isLabelled(nodes[at]));
 };
 // On iOS, beside a view with a testID and no size, one rule: a shown view that may hold the words and that the phone may
 // leave out of its list keeps the check unsure. The app answers with a code for a view's own words, and the phone may
@@ -617,7 +641,8 @@ const carrierOf = (text: string): ((line: string) => boolean) => {
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
-// On iOS the same answer settles a shown text the app cannot report as plain: on a control, or read by itself.
+// On iOS the same answer settles a shown text the app cannot report as plain, on a control or read by itself, and, on any
+// screen, a shown field inside an accessible view.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
 // for an alert of the app, 'page' for a page that iOS does not list and 'split' for words that texts may show together.
 function hiddenReactCarrier(
@@ -660,15 +685,30 @@ function hiddenReactCarrier(
         open.push(node.hostType ?? '');
         continue;
       }
-      if (node && (exact || (unreadable(node, flat) && (beside || drawn.includes('unread'))))) {
+      // iOS folds a field into an accessible view around it on any screen, so its answer is read without hidden views too.
+      const folds =
+        platform === 'ios' &&
+        INPUT_HOST_TYPES.includes(node?.hostType ?? '') &&
+        (hostPath(typography, index) ?? [])
+          .slice(1)
+          .some((at) => typography.nodes[at].accessibility?.accessible === 'true');
+      if (
+        node &&
+        (exact || (unreadable(node, flat) && (beside || drawn.includes('unread') || folds)))
+      ) {
         if (platform === 'android') listed ??= listedIn(screen, evidence, typography);
         if (mayBeUnlisted(typography, evidence.hosts, index, listed)) {
-          if (exact) return 'carrier';
+          if (
+            exact ||
+            (!listed && compared && !isText(node.hostType ?? '') && host.words === 'match')
+          )
+            return 'carrier';
           // On Android an answer for a shown text settles nothing: the window it stands in may not be listed.
           if (
             listed ||
+            !compared ||
             host.words !== 'clear' ||
-            labelledAroundControl(typography, evidence.hosts, index)
+            labelledAroundControl(screen, evidence, typography, index)
           )
             open.push(node.hostType ?? '');
         }

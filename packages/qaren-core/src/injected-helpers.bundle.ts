@@ -831,7 +831,7 @@ export const INJECTED_HELPERS = `
 
     // Only a code leaves.
     function compare(record, index) {
-      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, path = {};
+      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, grouped, path = {};
       host.words = 'unread';
       var apart;
       try {
@@ -847,7 +847,9 @@ export const INJECTED_HELPERS = `
           own = 0;
           if (apart && apart.kind === 'block') plainView = inSight && !control; else apart = null;
         }
-        if (inSight && !apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
+        // iOS folds a field inside an accessible view into that view, so only the app can say the field is empty.
+        if (inSight && !record.child && asked.field.test(said)) for (var at = record.node.parentHostIndex, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (r.node.accessibility && r.node.accessibility.accessible === 'true') grouped = 1;
+        if (inSight && !apart && !control && !grouped && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
         do {
           paths.forEach(function(path) {
             var v = path.reduce(ownData, fiber.memoizedProps);
