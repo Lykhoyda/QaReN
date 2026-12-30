@@ -1,0 +1,5 @@
+---
+"qaren": patch
+---
+
+On iOS, a Tap on a button of an app's own bar docked on the open keyboard (React Native's `InputAccessoryView`) now presses the button while the bar is up. Before, QaReN closed the keyboard first, which took the bar away, or scrolled the page behind the bar, and the Tap failed. When the iOS runner cannot prove that the button can be touched, or a raised view of the bar covers its middle, the Tap fails with that reason and leaves the keyboard open. A button inside a row of the bar that scrolls still fails as before, and a press whose only effect is a color change is still reported as uncertain.

@@ -11,6 +11,7 @@ import {
   barReading,
   recordedBar,
   textFacts,
+  unheld,
   type BarRow,
   type BarScreen,
 } from './docked-bar-fixtures.ts';
@@ -175,15 +176,6 @@ test('a Wait counts a word that a row of the bar scrolls past the edge of the sc
   await passes('Near chip', scrolled(44));
   await fails('Near chip', scrolled(46));
 });
-
-// The view iOS docks a bar in, as the runner's ordinary reading leaves it out when iOS gives it no label.
-const unheld = (rows: BarRow[]): BarRow[] => {
-  const [holder] = rows.findLast(([, , testID]) => testID === 'inputView')!;
-  const at = (i: number | null) => (i === null || i < holder! ? i : i - 1);
-  return rows.flatMap(([on, ...row], i): BarRow[] =>
-    i === holder ? [] : [[on === holder ? rows[holder!][0] : at(on), ...row]],
-  );
-};
 
 test('a Wait passes on a bar whose holder the ordinary reading leaves out', async () => {
   for (const phone of ['iphone-17', 'iphone-se'] as const) {

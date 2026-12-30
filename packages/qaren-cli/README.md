@@ -3683,7 +3683,8 @@ keyboard closing is no such change where a scroll view takes the first touch: if
 else changed, the Tap fails with `press-retry-keyboard-closed` after the observation
 window, without another press. This happens when the clearance above is off or the keyboard
 did not close. If something else changed too, or QaReN cannot tell what takes the first touch
-and only the keyboard closed, the Tap passes with `UNVERIFIED_PRESS`. The screen
+and only the keyboard closed, the Tap passes with `UNVERIFIED_PRESS`. An app's own bar
+docked on the keyboard leaves with it and is no other change. The screen
 comparison includes each control's selected state (the iOS selected trait or Android
 accessibility selection), so a selected state appearing or disappearing proves a press,
 except in the two `UNVERIFIED_PRESS` cases above. With an unchanged comparison, a successful tap on a control that was already selected
@@ -4407,6 +4408,32 @@ unproven enters the bounded read-only window described above. The keyboard
 guard continues to apply to the iOS paths described here. The
 [keyboard-margin regressions](../qaren-core/test/unit/qa/keyboard-margin-clearance.test.ts)
 cover these boundaries.
+
+<a id="ios-docked-bar-tap"></a>
+
+An iOS Tap on a button of an app's own bar docked on the open keyboard, React Native's
+`InputAccessoryView`, takes neither path, because the bar leaves with the keyboard. Most of
+such a bar stands in the 48 pt margin, which only keeps a finger off the keyboard's edge.
+When the middle of the button lies on the bar, QaReN closes and scrolls nothing and presses
+the button with the keyboard open. The iOS runner must first prove the button hittable; when it
+cannot, the step fails, says so and leaves the keyboard open. In a development build, a
+[raised view](#ios-raised-covers) of the bar over the middle of the button also ends the step,
+and the failure names it. QaReN knows the bar by the view iOS docks it in. When the
+ordinary reading does not list that view, QaReN takes the one native-presence recapture first.
+A button whose middle stands above the margin, as on a tall bar, is pressed like any other
+button. **Known limits:**
+
+- QaReN still closes the keyboard first, and the bar with it, for a button in a row of the bar
+  that scrolls: when the row matches the row-choice heuristic, or when its scroll view would take
+  the first touch. The Tap then fails.
+- On a bar built natively, and in a release build, React reports no view of the bar. Only the
+  runner's hit check then tells whether something covers the button, and iOS calls a button
+  hittable while any part of it shows.
+- QaReN compares no pictures of a button in the margin. A press whose only effect is a color
+  change, such as a Bold button without a selected state, fails with an uncertain outcome.
+
+The [docked-bar Tap regressions](../qaren-core/test/unit/qa/docked-bar-tap.test.ts) use recorded
+screens of an iPhone 17 and an iPhone SE.
 
 Other covered content uses one directional scroll toward the centre
 of the target's visible clip band: its trusted clipping viewport cut off 48 pt
@@ -5894,8 +5921,8 @@ bar does when iOS shows its Passwords bar under it.
 On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
 reports, or about 44 pt when it shows the Passwords bar; an element centred in
 that strip stays covered, and so does every element in the margin when the
-capture does not show the strip. Tap, Fill and scroll-until keep
-the whole margin. An uncovered occurrence still satisfies the wait, and missing
+capture does not show the strip. Fill and scroll-until keep the whole margin, and so
+does a Tap, except on [a bar docked on the keyboard](#ios-docked-bar-tap). An uncovered occurrence still satisfies the wait, and missing
 geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
