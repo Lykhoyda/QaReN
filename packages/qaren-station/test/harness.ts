@@ -210,6 +210,12 @@ export class Mac {
     return lines.filter((line) => line.startsWith(prefix));
   }
 
+  // The `run.json` of the run that `qaren` started as its nth.
+  record(run: number): string {
+    const id = `check-20261219T0000${String(run).padStart(2, '0')}Z`;
+    return join(this.root, 'home/runs', id, 'run.json');
+  }
+
   state(): State | null {
     const path = join(this.root, 'state/station.json');
     return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;

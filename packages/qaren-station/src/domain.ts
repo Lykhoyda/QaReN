@@ -216,6 +216,10 @@ export function afterAttempt(job: Job, attempt: Attempt): Next {
   }
 }
 
+// Something other than the run ended it, so it may not have given its simulator back.
+export const wasCutOff = (attempt: Attempt): boolean =>
+  ['STATION_TIME_LIMIT', 'RUN_INTERRUPTED', 'RUN_CANCELLED'].includes(attempt.refusal?.code ?? '');
+
 // What is wrong is in the finished run itself: publishing it again never helps, a new run can.
 const SPOILED_RUN_CODES = [
   'CANDIDATE_DRIFTED',

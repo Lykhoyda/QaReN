@@ -10,5 +10,7 @@
 - `simctl-list.json`: one device of `xcrun simctl list devices --json`, with its UUID, name and
   paths replaced.
 
-`../fakes/tool.ts` starts from these and changes only the fields a test is about. Its GraphQL
-answers have the shape `gh api graphql` returned for the station's two queries.
+`../fakes/tool.ts` starts from these and changes only the fields a test is about. While a run holds
+its simulator, it adds `resources.lease` and the `holder.json` that this names, as the CLI's
+`src/lease.rs` writes them. Its GraphQL answers have the shape
+`gh api graphql` returned for the station's two queries.

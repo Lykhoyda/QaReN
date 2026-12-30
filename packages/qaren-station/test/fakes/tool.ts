@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { change, note, push, read, type Behavior, type FakePullRequest } from './world.ts';
+import { change, inside, note, push, read, type Behavior, type FakePullRequest } from './world.ts';
 
 const root = process.env.STATION_TEST_WORLD!;
 const [tool, ...args] = process.argv.slice(2) as [string, ...string[]];
@@ -13,6 +13,7 @@ const fixture = (name: string) =>
   JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
 const option = (name: string) => args[args.indexOf(name) + 1]!;
 const runs = () => join(process.env.QAREN_HOME!, 'runs');
+const save = (path: string, text: string) => writeFileSync(inside(root, path), text);
 // Answers only once the test raises `release`, and ends with its test: the folder goes when the
 // test does.
 const hold = () =>
@@ -48,7 +49,7 @@ function pullRequest(number: string | undefined): FakePullRequest {
 function loseSignIn(moment: string): void {
   if (!existsSync(at(`lose-sign-in-${moment}`))) return;
   rmSync(at(`lose-sign-in-${moment}`));
-  writeFileSync(at('sign-in-lost'), '');
+  save(at('sign-in-lost'), '');
 }
 
 async function gh(): Promise<number> {
@@ -118,7 +119,7 @@ async function gh(): Promise<number> {
     console.log(JSON.stringify({ data: { repository: { pullRequest: answer } } }));
     if (existsSync(at('github-lost-after-read'))) {
       rmSync(at('github-lost-after-read'));
-      writeFileSync(at('github-down'), '');
+      save(at('github-down'), '');
     }
     return 0;
   }
@@ -186,13 +187,40 @@ function xcrun(): number {
   return 0;
 }
 
-const saveRun = (runId: string, record: unknown) =>
-  writeFileSync(join(runs(), runId, 'run.json'), JSON.stringify(record));
+// The CLI's lease: one folder for a simulator, which names the run that has it.
+const leaseFolder = (udid: string) => at(`locks/device-ios-${udid}-0123abcd`);
+
+function claim(runId: string, udid: string) {
+  const lease = { run_id: runId, lock_dir: leaseFolder(udid), holder: `qaren-${runId}` };
+  mkdirSync(inside(root, lease.lock_dir), { recursive: true });
+  save(
+    join(lease.lock_dir, 'holder.json'),
+    JSON.stringify({ holder: lease.holder, run_id: runId }),
+  );
+  return lease;
+}
+
+function giveBack(runId: string, record: any): void {
+  const folder = record.resources.lease?.lock_dir;
+  delete record.resources.lease;
+  const holder = join(folder ?? '', 'holder.json');
+  if (!folder || !existsSync(holder)) return;
+  if (JSON.parse(readFileSync(holder, 'utf8')).run_id !== runId) return;
+  rmSync(inside(root, folder), { recursive: true });
+}
+
+function saveRun(runId: string, record: any): void {
+  if (record.phase === 'cleaned') giveBack(runId, record);
+  save(join(runs(), runId, 'run.json'), JSON.stringify(record));
+}
 
 async function pr(): Promise<number> {
   const number = args[1]!;
   const commandLine = ['qaren', ...args].join(' ');
-  if (existsSync(at('driver')) || existsSync(at('device-held'))) {
+  // The CLI writes the UUID in capitals, however it is asked for.
+  const udid = option('--device').toUpperCase();
+  const held = [at('driver'), at('device-held'), leaseFolder(udid)];
+  if (held.some((path) => existsSync(path))) {
     note(root, `busy ${number}`);
     receipt('pr', 'none', 'refused', { code: 'DEVICE_BUSY', phase: 'lease' });
     return 4;
@@ -227,11 +255,12 @@ async function pr(): Promise<number> {
   }
   const runId = `check-20261219T0000${String(count).padStart(2, '0')}Z`;
   note(root, `start ${number} ${tested}`);
-  mkdirSync(join(runs(), runId), { recursive: true });
+  mkdirSync(inside(root, join(runs(), runId)), { recursive: true });
   const record = { ...fixture('run.json'), run_id: runId, phase: 'building', terminal: undefined };
   record.candidate.git_sha = tested;
   record.prepare = { ...record.prepare, pid: process.pid, command: commandLine };
-  record.resources.ios_simulator.udid = option('--device');
+  record.resources.ios_simulator.udid = udid;
+  record.resources.lease = claim(runId, udid);
   if (behavior.appStarted || !(behavior.refuse || behavior.hold === 'build')) {
     record.history = [{ at: '2026-12-19T17:29:11Z', phase: 'walking', note: 'walking' }];
   }
@@ -246,7 +275,9 @@ async function pr(): Promise<number> {
     rmSync(at('driver'), { force: true });
     const walked = behavior.hold === 'finalize';
     const terminal = walked ? { ...fixture('run.json').terminal, cancelled: true } : undefined;
-    saveRun(runId, { ...record, phase: 'cleaned', terminal });
+    giveBack(runId, record);
+    if (behavior.worktreeStuck) save(at(`stuck-${runId}`), '');
+    saveRun(runId, { ...record, phase: behavior.worktreeStuck ? 'failed' : 'cleaned', terminal });
     note(root, `end ${number}`);
     const phase = walked ? 'finalize' : 'build';
     receipt('pr', runId, 'failed', { code: 'RUN_CANCELLED', phase });
@@ -258,14 +289,14 @@ async function pr(): Promise<number> {
   setInterval(() => process.ppid !== parent && cancelled(), 50).unref();
 
   if (behavior.hold && behavior.hold !== 'saved') {
-    if (behavior.hold === 'walk') writeFileSync(at('driver'), option('--device'));
+    if (behavior.hold === 'walk') save(at('driver'), udid);
     note(root, `${behavior.hold} ${number}`);
     await hold();
   }
   if (behavior.refuse) {
     saveRun(runId, { ...record, phase: behavior.cleanupStuck ? 'failed' : 'cleaned' });
-    if (behavior.damaged) writeFileSync(join(runs(), runId, 'run.json'), '{"run_id":');
-    if (behavior.cleanupStuck) writeFileSync(at(`stuck-${runId}`), '');
+    if (behavior.damaged) save(join(runs(), runId, 'run.json'), '{"run_id":');
+    if (behavior.cleanupStuck) save(at(`stuck-${runId}`), '');
     note(root, `end ${number}`);
     receipt('pr', runId, 'failed', behavior.refuse);
     return 1;
@@ -278,7 +309,7 @@ async function pr(): Promise<number> {
   const verdict = behavior.verdict ?? 'PASS';
   const terminal = { ...fixture('run.json').terminal, verdict };
   saveRun(runId, { ...record, phase: 'cleaned', terminal });
-  writeFileSync(join(runs(), runId, 'pr.json'), JSON.stringify({ number: Number(number) }));
+  save(join(runs(), runId, 'pr.json'), JSON.stringify({ number: Number(number) }));
   if (behavior.hold === 'saved') {
     // The real CLI samples cancellation for the last time before it writes pr.json.
     process.removeListener('SIGTERM', cancelled);
@@ -306,7 +337,7 @@ async function publish(): Promise<number> {
   change(root, (world) => (refusal = world.publishRefusals.shift()));
   if (refusal) {
     const { result, code, lastRead } = refusal;
-    if (lastRead) writeFileSync(at('github-lost-after-read'), '');
+    if (lastRead) save(at('github-lost-after-read'), '');
     receipt('publish', runId, result, { code, phase: 'publish' });
     return result === 'refused' ? 4 : 1;
   }
@@ -318,7 +349,7 @@ async function publish(): Promise<number> {
       note(root, `publishing ${number}`);
       await hold();
     }
-    writeFileSync(join(folder, 'comment.md'), `${mark}\n## PASS`);
+    save(join(folder, 'comment.md'), `${mark}\n## PASS`);
     // Like the CLI, the upload runs in its own process group and outlives a killed publisher.
     const upload = spawn(
       'gh',
@@ -359,14 +390,14 @@ async function publish(): Promise<number> {
       label = found.label ? 'removed' : 'absent';
       found.label = false;
     });
-    writeFileSync(decided, JSON.stringify({ label }));
+    save(decided, JSON.stringify({ label }));
   }
   const { label } = JSON.parse(readFileSync(decided, 'utf8'));
   if (existsSync(at('hold-after-unlabel'))) {
     note(root, `unlabelled ${number}`);
     await hold();
   }
-  if (existsSync(at('github-lost-after-publish'))) writeFileSync(at('github-down'), '');
+  if (existsSync(at('github-lost-after-publish'))) save(at('github-down'), '');
   receipt('publish', runId, 'published', undefined, { comment: own()!.url, label });
   return 0;
 }
@@ -426,6 +457,7 @@ async function qaren(): Promise<number> {
       let record;
       try {
         record = JSON.parse(readFileSync(path, 'utf8'));
+        if (record.run_id !== runId) throw new Error('the record of another run');
       } catch {
         const result = args[0] === 'cleanup' ? 'refused' : 'unknown';
         receipt(args[0], runId, result, { code: 'RUN_RECORD_INVALID', phase: 'load' });

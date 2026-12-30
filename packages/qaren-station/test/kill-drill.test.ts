@@ -1,9 +1,12 @@
 // Intent: a station and its run killed at any moment end in exactly one report or note after a
 // restart, with nobody touching the Mac.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { head, Mac } from './harness.ts';
+
+const OTHER = '00000000-0000-4000-8000-000000000002';
 
 async function oneReportAfterRestart(mac: Mac): Promise<void> {
   mac.start();
@@ -58,31 +61,120 @@ for (const phase of ['build', 'walk'] as const) {
 }
 
 test('killed, then started with another simulator: the one its run used is shut down', async (t) => {
-  const mac = new Mac(t);
+  const mac = new Mac(t, { device: 'a0000000-0000-4000-8000-000000000001' });
   mac.behave(12, { hold: 'walk' });
   mac.label(12, head('a'));
   mac.start();
   await mac.untilEvent('walk 12');
   await mac.killBoth();
-  mac.configure({ device: '00000000-0000-4000-8000-000000000002' });
+  mac.configure({ device: OTHER });
   await oneReportAfterRestart(mac);
   assert.deepEqual(mac.events('xcrun'), [
-    'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
+    'xcrun simctl shutdown A0000000-0000-4000-8000-000000000001',
   ]);
-  assert.match(mac.events('qaren pr').at(-1)!, / --device 00000000-0000-4000-8000-000000000002 /);
+  assert.match(mac.events('qaren pr').at(-1)!, new RegExp(` --device ${OTHER} `));
 });
 
-test('killed, and the record of its run is damaged: no simulator is shut down', async (t) => {
+// What can stand in the place of the cut-off run's own record.
+const WRONG_RECORDS: [string, (record: any) => unknown][] = [
+  ['is cut short', () => undefined],
+  ['is of another run', (record) => ({ ...record, run_id: 'check-20261219T000099Z' })],
+  [
+    'is of another attempt',
+    ({ prepare, ...record }) => ({
+      ...record,
+      prepare: { ...prepare, command: prepare.command.replace('attempt-1', 'attempt-2') },
+    }),
+  ],
+  [
+    'names a simulator that the run was not started for',
+    ({ resources, ...record }) => ({
+      ...record,
+      resources: { ...resources, ios_simulator: { ...resources.ios_simulator, udid: 'all' } },
+    }),
+  ],
+];
+for (const [what, wrong] of WRONG_RECORDS) {
+  test(`killed, and the record of its run ${what}: nothing is shut down until it is put back`, async (t) => {
+    const mac = new Mac(t);
+    mac.behave(12, { hold: 'walk' });
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent('walk 12');
+    await mac.until('the run id on disk', () => Boolean(mac.jobs(12)[0]?.attempts[0]?.runId));
+    await mac.killBoth();
+    const own = readFileSync(mac.record(1), 'utf8');
+    writeFileSync(mac.record(1), JSON.stringify(wrong(JSON.parse(own))) ?? own.slice(0, 40));
+    mac.configure({ device: OTHER });
+    mac.start();
+    await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+    await mac.settled();
+    assert.deepEqual(mac.events('xcrun'), []);
+    assert.match(
+      mac.state()!.pause!.detail,
+      /run check-20261219T000001Z; its simulator was not shut down: its run\.json is .*; put it back$/,
+    );
+
+    writeFileSync(mac.record(1), own);
+    await mac.untilStage(12, 'done');
+    assert.deepEqual(mac.events('xcrun'), [
+      'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
+    ]);
+    assert.equal(mac.state()!.pause, null);
+    assert.equal(mac.events('start 12').length, 2);
+  });
+}
+
+test('killed before the run id was saved, and the record names another run: that one is left alone', async (t) => {
   const mac = new Mac(t);
-  mac.behave(12, { hold: 'walk' });
+  mac.behave(12, { hold: 'build' });
   mac.label(12, head('a'));
   mac.start();
-  await mac.until('the run id on disk', () => Boolean(mac.jobs(12)[0]?.attempts[0]?.runId));
+  await mac.untilEvent('build 12');
   await mac.killBoth();
-  writeFileSync(`${mac.root}/home/runs/check-20261219T000001Z/run.json`, '{"run_id":');
-  mac.configure({ device: '00000000-0000-4000-8000-000000000002' });
+  const record = JSON.parse(readFileSync(mac.record(1), 'utf8'));
+  record.run_id = 'check-20261219T000099Z';
+  writeFileSync(mac.record(1), JSON.stringify(record));
+  record.resources.ios_simulator.udid = OTHER;
+  record.prepare.command = record.prepare.command.replace('attempt-1', 'attempt-2');
+  mkdirSync(dirname(mac.record(99)));
+  writeFileSync(mac.record(99), JSON.stringify(record));
+  mac.start();
+  await mac.settled();
+  assert.deepEqual(mac.events('xcrun'), []);
+  assert.deepEqual(mac.events('cleanup check-20261219T000099Z'), []);
+});
+
+test('killed alone, and its run gave the simulator back before its cleanup failed: that is left alone', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'walk', worktreeStuck: true });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('walk 12');
+  await mac.kill();
   mac.start();
   await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.refusal!.code, 'RUN_CANCELLED');
+  assert.match(mac.state()!.pause!.detail, /its simulator was not shut down: the run no longer/);
+  mac.flag('stuck-check-20261219T000001Z', false);
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('xcrun'), []);
+});
+
+test('killed during the build, and another run has the simulator since: it is left alone', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  await mac.killBoth();
+  const { lock_dir } = JSON.parse(readFileSync(mac.record(1), 'utf8')).resources.lease;
+  const other = { holder: 'qaren-check-20261219T000099Z', run_id: 'check-20261219T000099Z' };
+  writeFileSync(join(lock_dir, 'holder.json'), JSON.stringify(other));
+  mac.start();
+  await mac.untilEvent('busy 12');
+  rmSync(lock_dir, { recursive: true });
+  await mac.untilStage(12, 'done');
   assert.deepEqual(mac.events('xcrun'), []);
 });
 

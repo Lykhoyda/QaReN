@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Config } from './config.ts';
 import { run, runToFiles } from './processes.ts';
 
@@ -16,9 +16,18 @@ export interface Receipt {
 interface RunRecord {
   run_id: string;
   prepare?: { command: string };
-  resources?: { ios_simulator?: { udid: string } };
+  resources?: {
+    ios_simulator?: { udid: string };
+    lease?: { lock_dir: string; holder: string };
+  };
   terminal?: { verdict: string; cancelled: boolean };
   history?: { note: string }[];
+}
+
+// Who has the simulator now, in the CLI's lease folder.
+interface LeaseHolder {
+  run_id: string;
+  holder: string;
 }
 
 export interface RunFacts {
@@ -26,8 +35,6 @@ export interface RunFacts {
   walked: boolean;
   appStarted: boolean;
   verdict: string | null;
-  // The simulator the run used. The config can name another one since a restart.
-  device: string | null;
 }
 
 export class Qaren {
@@ -142,7 +149,7 @@ export class Qaren {
       // A second of slack: file times can be coarser than the clock.
       if ((statOrNull(path)?.mtimeMs ?? 0) < Date.parse(startedAt) - 1000) continue;
       const record = this.#record(name);
-      if (record?.prepare?.command.includes(plan)) return record.run_id;
+      if (record?.prepare?.command.includes(plan)) return name;
     }
     return null;
   }
@@ -156,14 +163,40 @@ export class Qaren {
       // Not `phase`, which cleanup overwrites. The CLI adds this once the app is launched and ready.
       appStarted: Boolean(record?.history?.some((entry) => entry.note === 'walking')),
       verdict: record?.terminal?.verdict ?? null,
-      device: record?.resources?.ios_simulator?.udid ?? null,
     };
   }
 
+  // The simulator that the run of this attempt still holds, or why that is not proven. The config
+  // can name another one since a restart, and a run can give its lease back before its cleanup is
+  // over. `qaren status` does not look at the lease of a run that was building.
+  heldSimulator(runId: string, folder: string): { udid: string } | { problem: string } {
+    try {
+      const record = this.#record(runId);
+      const command = record?.prepare?.command ?? '';
+      const udid = record?.resources?.ios_simulator?.udid;
+      const asked = / --device (\S+)/.exec(command)?.[1];
+      // The CLI records the UUID in capitals, however the config writes it.
+      if (!command.includes(join(folder, 'plan.md')) || !udid || asked?.toUpperCase() !== udid) {
+        return { problem: 'its run.json is missing, damaged or of another run; put it back' };
+      }
+      const lease = record?.resources?.lease;
+      const held =
+        lease &&
+        basename(lease.lock_dir).startsWith(`device-ios-${udid}-`) &&
+        parseOrNull<LeaseHolder>(readOrNull(join(lease.lock_dir, 'holder.json')));
+      if (held && held.run_id === runId && held.holder === lease.holder) return { udid };
+      return { problem: 'the run no longer holds it' };
+    } catch (error) {
+      return { problem: `its files cannot be read: ${(error as Error).message}` };
+    }
+  }
+
+  // Null for a record that names another run, which the CLI refuses as well.
   #record(runId: string): RunRecord | null {
-    return parseOrNull<RunRecord>(
+    const record = parseOrNull<RunRecord>(
       readOrNull(join(this.#config.qarenHome, 'runs', runId, 'run.json')),
     );
+    return record?.run_id === runId ? record : null;
   }
 
   async #long(

@@ -1,12 +1,15 @@
 import {
   appendFileSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
 export interface FakePullRequest {
   number: number;
@@ -31,6 +34,8 @@ export interface Behavior {
   cleanupStuck?: boolean;
   // The run leaves a cut `run.json` behind.
   damaged?: boolean;
+  // Its teardown gives the simulator back and then cannot remove its worktree.
+  worktreeStuck?: boolean;
   verdict?: 'PASS' | 'FAIL';
   // A commit pushed while the run goes on.
   push?: string;
@@ -49,11 +54,23 @@ export interface FakeWorld {
   runs: number;
 }
 
+// Where a write to this path lands once every link is followed. The stand-ins get paths from the
+// station under test, so one that leaves the test's own folder must stop them, not be written.
+export function inside(root: string, path: string): string {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  // Followed by hand, because a link to nothing has no real path, and a write would create it.
+  if (entry?.isSymbolicLink()) return inside(root, resolve(dirname(path), readlinkSync(path)));
+  const real = entry ? realpathSync(path) : join(inside(root, dirname(path)), basename(path));
+  const home = realpathSync(root);
+  if (real !== home && !real.startsWith(home + sep)) throw new Error(`${path} is outside ${root}`);
+  return real;
+}
+
 export const read = (root: string): FakeWorld =>
   JSON.parse(readFileSync(join(root, 'world.json'), 'utf8'));
 
 export function write(root: string, world: FakeWorld): void {
-  const next = join(root, `world.${process.pid}`);
+  const next = inside(root, join(root, `world.${process.pid}`));
   writeFileSync(next, JSON.stringify(world));
   renameSync(next, join(root, 'world.json'));
 }
@@ -85,4 +102,4 @@ export function push(pr: FakePullRequest, commit: string, at = new Date().toISOS
 }
 
 export const note = (root: string, line: string): void =>
-  appendFileSync(join(root, 'events.log'), `${line}\n`);
+  appendFileSync(inside(root, join(root, 'events.log')), `${line}\n`);
