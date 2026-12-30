@@ -3679,14 +3679,15 @@ fn check_log_after_secure_promotion(later: &str) {
     std::fs::remove_dir_all(repo).unwrap();
 }
 
-// The core.log a reader leaves after these writes. The session only writes: it stands for the work on an app, which needs
-// a device. The log helper is the real one, since a masked text must survive both steps on its way to the saved file.
-fn saved_core_log(input: Option<&str>, listed: &[&str], writes: &[&[u8]]) -> String {
+// The core.log a reader leaves after these writes and then these lines of its own log. The session only writes: it stands
+// for the work on an app, which needs a device. The log helper is the real one, since a masked text must survive both
+// steps on its way to the saved file.
+fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]], lines: &[&str]) -> String {
     use qaren::exec::RealRunner;
     use qaren::redact::{with_input_scope, InputValues};
     use std::sync::Arc;
     let script = r#"
-        const { runWalkStdin } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
+        const { log, runWalkStdin } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
         await runWalkStdin(undefined, async () => {
             for (const piece of JSON.parse(process.argv[2])) {
                 const chunk = typeof piece === 'string' ? piece : Buffer.from(piece);
@@ -3695,6 +3696,7 @@ fn saved_core_log(input: Option<&str>, listed: &[&str], writes: &[&[u8]]) -> Str
                 });
                 if (more !== true) process.exit(5);
             }
+            for (const line of JSON.parse(process.argv[3])) log(line);
             process.exit(0);
         });
     "#;
@@ -3711,19 +3713,27 @@ fn saved_core_log(input: Option<&str>, listed: &[&str], writes: &[&[u8]]) -> Str
         script,
         core.to_str().unwrap(),
         &pieces,
+        &serde_json::to_string(lines).unwrap(),
     ];
     // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
     let spec = CmdSpec::new("core fixture", "node", &args, 20)
         .env("QAREN_DEVICE_LEASE", &request().lease)
         .env("QAREN_HOME", repo.join("home").to_str().unwrap());
     let listed: Vec<String> = listed.iter().map(|text| text.to_string()).collect();
-    let names: Vec<String> = input.iter().map(|_| "CODE".to_string()).collect();
-    let request = prepared_request(if input.is_some() {
-        "1. Fill \"code\" with input CODE (test-pii)\n"
-    } else {
+    let names: Vec<String> = (0..inputs.len()).map(|at| format!("CODE_{at}")).collect();
+    let fills: String = (1..)
+        .zip(&names)
+        .map(|(line, name)| format!("{line}. Fill \"code\" with input {name} (test-pii)\n"))
+        .collect();
+    let request = prepared_request(if inputs.is_empty() {
         "1. Tap \"Tasks\"\n"
+    } else {
+        &fills
     });
-    let entries = input.map(|value| ("QAREN_INPUT_CODE".into(), value.into()));
+    let entries = names
+        .iter()
+        .zip(inputs)
+        .map(|(name, value)| (format!("QAREN_INPUT_{name}").into(), value.into()));
     let scope = Arc::new(InputValues::from_entries(entries).with_listed(listed.clone()));
     let log = repo.join("core.log");
     with_input_scope(scope.clone(), || {
@@ -3789,6 +3799,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         &[b"Hello Jo Li\xe2\x80\x8b\n", b"Wang left\n"],
         "Hello •••\n••• left\n",
     )];
+    let together: &[Cut] = &[(&[b"Saved Ann ", b"Lee Bo Wu today\n"], "Saved ••• today\n")];
     // Two texts hold a lone accent, which is read as a space before the word or the letter it stands for.
     let longer: &[&str] = &[
         "Robin Hood",
@@ -3803,20 +3814,22 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
     ];
     let several = &[longer, &["Rob", "Robin"]].concat();
     let mut wrong = vec![];
-    for (input, listed, cuts) in [
-        (None, several.as_slice(), cuts),
-        (Some("zebra-quartz-7741"), several, cuts),
-        (Some("Robin"), longer, cuts),
-        (Some("Lady Rob"), &["Robin Hood"], overlapped),
-        (Some("Jo Li\u{200b}"), &["Li Wang"], invisible),
+    for (inputs, listed, cuts) in [
+        (&[] as &[&str], several.as_slice(), cuts),
+        (&["zebra-quartz-7741"], several, cuts),
+        (&["Robin"], longer, cuts),
+        (&["Lady Rob"], &["Robin Hood"], overlapped),
+        (&["Jo Li\u{200b}"], &["Li Wang"], invisible),
+        (&["Ann Lee", "Lee Bo Wu"], &["Robin Hood"], together),
+        (&["Ann Lee", "Lee Bo Wu"], &[], together),
     ] {
         let between: &[u8] = b"--\n";
         let writes: Vec<_> = cuts.iter().map(|(writes, _)| writes.to_vec()).collect();
         // Which of the two steps hid a text does not matter here.
-        let stored = saved_core_log(input, listed, &writes.join(&between))
+        let stored = saved_core_log(inputs, listed, &writes.join(&between), &[])
             .replace("[REDACTED_INPUT]", "•••");
         let kept: Vec<&str> = stored.split("--\n").collect();
-        assert_eq!(kept.len(), cuts.len(), "{input:?}: {stored}");
+        assert_eq!(kept.len(), cuts.len(), "{inputs:?}: {stored}");
         for ((writes, expected), kept) in cuts.iter().zip(kept) {
             if kept != *expected {
                 let writes: Vec<_> = writes
@@ -3824,7 +3837,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
                     .map(|piece| piece.escape_ascii().to_string())
                     .collect();
                 wrong.push(format!(
-                    "input {input:?}, writes {writes:?}: {kept:?}, not {expected:?}"
+                    "inputs {inputs:?}, writes {writes:?}: {kept:?}, not {expected:?}"
                 ));
             }
         }
@@ -3837,12 +3850,34 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
 fn core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover() {
     let whole: &[&[u8]] = &[b"an earlier line\n", b"a private key\n", b"a later line\n"];
     let cut: &[&[u8]] = &[b"an earlier line\n", b"a private k", b"ey\na later line\n"];
-    for (input, writes) in [(None, whole), (Some("key"), cut)] {
+    let none: &[&[u8]] = &[];
+    for (inputs, writes, lines) in [
+        (&[] as &[&str], whole, &[] as &[&str]),
+        (&["key"], cut, &[]),
+        (
+            &["key"],
+            none,
+            &["an earlier line", "a private key", "a later line"],
+        ),
+    ] {
         assert_eq!(
-            saved_core_log(input, &["Key West"], writes),
+            saved_core_log(inputs, &["Key West"], writes, lines),
             format!("{}\n", qaren::redact::PRIVATE_KEY_WITHHELD)
         );
     }
+}
+
+#[test]
+fn core_log_hides_overlapping_inputs_together_in_the_readers_own_lines() {
+    assert_eq!(
+        saved_core_log(
+            &["Ann Lee", "Lee Bo Wu"],
+            &[],
+            &[],
+            &["Saved Ann Lee Bo Wu today"]
+        ),
+        "qaren-core: Saved ••• today\n"
+    );
 }
 
 #[test]

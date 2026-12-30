@@ -785,6 +785,9 @@ test('the reader ends only when its log has taken the last line', async (t) => {
   `;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TYPESAFE_API_KEY: '', QAREN_DEVICE_LEASE: lease },
+    // A reader that waits for its log before it writes the result would wait forever: nobody reads that log yet.
+    timeout: 20_000,
+    killSignal: 'SIGKILL',
   });
   t.after(() => child.kill('SIGKILL'));
   let wire = '';

@@ -235,10 +235,13 @@ import {
   requestFaultRefusal,
 } from './request-faults.js';
 
-const log = (message: string): void => {
-  process.stderr.write(
-    `qaren-core: ${redactApiKey(currentInputs()?.redact(message) ?? message)}\n`,
-  );
+// The run whose output the log guard masks. A mask set before the guard would hide from it what it looks for.
+let guarded: RunInputs | undefined;
+
+export const log = (message: string): void => {
+  const inputs = currentInputs();
+  const text = inputs === guarded ? message : (inputs?.redact(message) ?? message);
+  process.stderr.write(`qaren-core: ${redactApiKey(text)}\n`);
 };
 
 export const makeRequestFaultSession = (
@@ -259,6 +262,7 @@ let drainCoreLog = (done?: () => void): unknown => process.stderr.write('', done
 // withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   if (!inputs.hasInputs && !inputs.hasListed && !withholdAll) return;
+  guarded = inputs;
   const write = process.stderr.write.bind(process.stderr);
   const bytes = new StringDecoder('utf8');
   let line = '';

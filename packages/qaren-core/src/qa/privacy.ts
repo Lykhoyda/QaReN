@@ -455,7 +455,7 @@ export interface PrivateValue {
 export interface PrivateSet {
   values: readonly PrivateValue[];
   fragments?: readonly string[];
-  // Where the listed texts stand, when the text alone does not show it: one can begin or end outside it.
+  // Set for the log only: where the listed texts stand, since one can begin or end outside the part being written.
   spans?: readonly ListedSpan[];
 }
 
@@ -663,7 +663,8 @@ export function matchPrivate(
       listed: true,
     })),
   ].sort(inOrder);
-  // Private texts that overlap leave no part of any of them readable once one of them is listed.
+  // Private texts that overlap leave no part of any of them readable once one of them is listed. In the log they never
+  // do: the CLI's log step cannot find the rest of a text whose start is masked here.
   const stretches: { end: number; listed: boolean }[] = [];
   for (const match of hidden) {
     const last = stretches.at(-1);
@@ -680,7 +681,7 @@ export function matchPrivate(
   let offset = 0;
   for (const [index, { start, end, rule, exact }] of hidden.entries()) {
     if (start < offset) continue;
-    const upTo = stretches[index].listed ? stretches[index].end : end;
+    const upTo = set.spans || stretches[index].listed ? stretches[index].end : end;
     // A token stands for one value, so a mask that covers more than that value carries none.
     const named = policy === 'model' && (!rule.input || exact) && upTo === end;
     projected += text.slice(offset, start) + ((named ? token?.(rule.value) : undefined) ?? MASK);
