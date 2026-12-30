@@ -197,19 +197,17 @@ export function onlyKeyboardClosed(before: Screen, after: Screen): boolean {
   const left = before.keyboardFrame && withoutKeyboard(before, before.keyboardFrame).bare;
   const bare =
     left &&
-    new Set(
-      behindAlertRows({ ...left, elements: left.elements.filter((e) => !docked.has(e)) }, true)
-        .rows,
-    );
+    behindAlertRows({ ...left, elements: left.elements.filter((e) => !docked.has(e)) }, true).rows;
   // The keyboard's rows are dropped from both sides, since iOS can keep its emptied layer for a moment.
   const skip = new Set([
     ...was.overlay,
     ...now.overlay,
-    ...(bare ? was.rows.filter((r) => !bare.has(r)) : []),
+    ...(bare ? was.rows.filter((r) => !bare.includes(r)) : []),
   ]);
   const own = (rows: string[]) =>
     JSON.stringify(rows.filter((r) => !skip.has(r) && !SCROLL_BAR.test(r)).sort());
-  return own(was.rows) === own(now.rows);
+  // The bar left with the keyboard, or still stands. Repeated rows count, since the page can show a word of the bar too.
+  return [bare ?? was.rows, was.rows].some((rows) => own(rows) === own(now.rows));
 }
 
 // An iOS app alert's window can be listed out of layer order; behindAppAlert judges it.

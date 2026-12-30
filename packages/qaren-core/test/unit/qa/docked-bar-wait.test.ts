@@ -75,9 +75,9 @@ for (const phone of ['iphone-17', 'iphone-se'] as const) {
   });
 }
 
-test('a Wait passes on the one word of a narrow bar, which the reading takes for a developer button', async () => {
+test('a Wait passes on the one word of a narrow bar, which the reading does not take for a developer button', async () => {
   const word = recordedBar('word');
-  assert.equal((await barReading(word, 'short')).front, 'dev-fab');
+  assert.equal((await barReading(word, 'short')).front, 'app');
   await passes('Done', word);
 });
 

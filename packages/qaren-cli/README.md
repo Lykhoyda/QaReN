@@ -4415,11 +4415,13 @@ An iOS Tap on a button of an app's own bar docked on the open keyboard, React Na
 `InputAccessoryView`, takes neither path, because the bar leaves with the keyboard. Most of
 such a bar stands in the 48 pt margin, which only keeps a finger off the keyboard's edge.
 When the middle of the button lies on the bar, QaReN closes and scrolls nothing and presses
-the button with the keyboard open. The iOS runner must first prove the button hittable; when it
-cannot, the step fails, says so and leaves the keyboard open. In a development build, a
+the button with the keyboard open, even when part of the button reaches the keys. The iOS runner
+must first prove the button hittable; when it cannot, the step fails, says so and leaves the
+keyboard open. In a development build, a
 [raised view](#ios-raised-covers) of the bar over the middle of the button also ends the step,
 and the failure names it. QaReN knows the bar by the view iOS docks it in. When the
 ordinary reading does not list that view, QaReN takes the one native-presence recapture first.
+By the same view, QaReN tells a bar that shows one small button from Expo's floating button.
 A button whose middle stands above the margin, as on a tall bar, is pressed like any other
 button. **Known limits:**
 

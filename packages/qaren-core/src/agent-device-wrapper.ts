@@ -482,6 +482,7 @@ export function buildRunIOSArgs(
       const ref = positionals[0] && pinnedElementRef(positionals[0]);
       const strict = {
         ...(cliArgs.includes(REQUIRE_LIVE_HIT_FLAG) ? { requireLiveHit: true } : {}),
+        ...(cliArgs.includes(KEEP_KEYBOARD_FLAG) ? { guardKeyboard: false as const } : {}),
         ...(cliArgs.includes('--double-tap') ? { doubleTap: true } : {}),
       };
       if (ref && ref.startsWith('@')) {
@@ -1764,6 +1765,7 @@ const RETRYABLE_TAP_COMMANDS = new Set<string>(['tap', 'longPress']);
 
 export const IME_KEY_FLAG = '--ime-key';
 export const REQUIRE_LIVE_HIT_FLAG = '--require-live-hit';
+export const KEEP_KEYBOARD_FLAG = '--keep-keyboard';
 
 export interface TapRetryPolicy {
   eligible: boolean;

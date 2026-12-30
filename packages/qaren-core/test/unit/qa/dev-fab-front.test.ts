@@ -5,6 +5,7 @@ import { frontFromSurface } from '../../../dist/qa/screen.js';
 import type { NativeNode } from '../../../dist/qa/screen.js';
 import { captureScreen, nativeDevOverlayObservation } from '../../../dist/qa/capture.js';
 import { recover } from '../../../dist/qa/recover.js';
+import { barReading, recordedBar } from './docked-bar-fixtures.ts';
 
 // Value-free shapes inferred from expo-dev-menu 55/56 source (DevMenuFABWindow, DevMenuFABView),
 // not recorded from a device: QA returns the recorded window list.
@@ -86,6 +87,19 @@ test('a keyboard window is never the dev-menu button', () => {
     frontFromSurface(undefined, tree(appContent, [{ type: 'Key', rect: rect(4, 548, 36, 46) }])),
     'app',
   );
+});
+
+test('the window iOS docks an app bar in is never the dev-menu button, whose own window is still found beside it', async () => {
+  for (const read of ['short', 'everyView'] as const) {
+    const bar = recordedBar('word');
+    assert.equal((await barReading(bar, read)).front, 'app', read);
+    const rows = bar[read];
+    rows.push(
+      [0, 'Window', null, null, [0, 0, 402, 874], true],
+      [rows.length, 'Image', null, null, [328, 708, 44, 44], true],
+    );
+    assert.equal((await barReading(bar, read)).front, 'dev-fab', read);
+  }
 });
 
 test('a second window with an input or wide content is not the dev-menu button', () => {

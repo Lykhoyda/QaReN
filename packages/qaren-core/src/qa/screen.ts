@@ -2638,13 +2638,17 @@ function devFabWindow(nodes: NativeNode[]): boolean {
   if (windows.size < 2) return false;
   const content = new Map<number, { x0: number; y0: number; x1: number; y1: number } | null>();
   nodes.forEach((node) => {
-    if (node.type === 'Window' || node.type === 'Other') return;
+    // iOS docks its keyboard, and an app's bar with it, on a layer of this name. The window it stands in is not Expo's,
+    // however little the bar shows.
+    const docksKeyboard = node.identifier === 'inputView';
+    if (node.type === 'Window' || (node.type === 'Other' && !docksKeyboard)) return;
     let window = node.parentIndex;
     for (let hops = 0; window !== undefined && !windows.has(window) && hops < nodes.length; hops++)
       window = nodes[window]?.parentIndex;
     if (window === undefined || !windows.has(window) || content.get(window) === null) return;
     const r = node.rect;
-    if (NOT_DEV_FAB_CONTENT.has(node.type ?? '') || !r) return void content.set(window, null);
+    if (docksKeyboard || NOT_DEV_FAB_CONTENT.has(node.type ?? '') || !r)
+      return void content.set(window, null);
     if (!(r.width > 0) || !(r.height > 0)) return;
     const box = content.get(window);
     content.set(window, {

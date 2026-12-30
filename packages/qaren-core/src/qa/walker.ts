@@ -592,11 +592,13 @@ export interface WalkerDeps {
     everyView(budgetMs?: number): Promise<Screen>;
   };
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
+  // keepKeyboard: iOS only, the keyboard is never closed for this press.
   press(
     ref: string,
     context: QaDispatchContext,
     options?: {
       requireLiveHit?: true;
+      keepKeyboard?: true;
       deferKeyboardDismissal?: true;
       requireExactAndroid?: true;
       doubleTap?: true;
@@ -10391,18 +10393,18 @@ async function walkBlockScoped(
                         ...gesture,
                       });
                     }
+                    if (onDockedBar)
+                      return deps.press(ref!, context, {
+                        requireLiveHit: true,
+                        keepKeyboard: true,
+                        ...gesture,
+                      });
                     if (navigating)
                       return deps.press(ref!, context, {
                         requireLiveHit: true,
                         ...(deps.platform === 'ios' && deps.dismissKeyboard
                           ? { deferKeyboardDismissal: true as const }
                           : {}),
-                      });
-                    if (onDockedBar)
-                      return deps.press(ref!, context, {
-                        requireLiveHit: true,
-                        deferKeyboardDismissal: true,
-                        ...gesture,
                       });
                     return liveHit || alertAction
                       ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })

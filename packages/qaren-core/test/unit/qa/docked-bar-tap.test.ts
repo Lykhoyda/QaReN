@@ -21,7 +21,8 @@ import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import type { Frame, HostFact } from './paint-cover-fixtures.ts';
 
 const PHONES = ['iphone-17', 'iphone-se'] as const;
-const PRESSED = (testID: string) => `press ${testID}, live hit required, keyboard up`;
+const PRESSED = (testID: string) =>
+  `press ${testID}, live hit required, never closing the keyboard, keyboard up`;
 
 interface App {
   // The runner's answer to a press it does not send.
@@ -62,6 +63,21 @@ function withButton(bar: BarScreen, testID: string, firstTouch?: 'scroll-view' |
     },
   ];
   return bar;
+}
+
+// Not recorded: the bar that holds one word, with a button around that word. The window iOS docks the bar in then holds
+// one small button and no more, like the window of Expo's floating button.
+function withNarrowButton(firstTouch?: 'unknown') {
+  const bar = recordedBar('word');
+  for (const rows of [bar.short, bar.everyView]) {
+    const word = rows.find(([, type, , label]) => type === 'StaticText' && label === 'Done')!;
+    [word[1], word[2]] = ['Button', 'bar-done'];
+  }
+  const at = bar.hosts.findIndex(([, type]) => type === 'RCTText');
+  const [holder, type, , frame, facts] = bar.hosts[at];
+  bar.hosts[at] = [holder, 'RCTView', 'bar-done', frame, { ownLayer: true, order: 0 }];
+  bar.hosts.push([at, type, null, frame, facts]);
+  return withButton(bar, 'bar-done', firstTouch);
 }
 
 const eachReading = (bar: BarScreen, change: (rows: BarRow[]) => BarRow[]): BarScreen => ({
@@ -135,7 +151,8 @@ async function run(line: string, bar: BarScreen, app: App = {}) {
   deps.press = async (ref, context, options) => {
     context.authorize();
     const strict = options?.requireLiveHit ? ', live hit required' : '';
-    log.push(`press ${testIDOf(ref)}${strict}${up ? ', keyboard up' : ''}`);
+    const keeps = options?.keepKeyboard ? ', never closing the keyboard' : '';
+    log.push(`press ${testIDOf(ref)}${strict}${keeps}${up ? ', keyboard up' : ''}`);
     if (app.refusal)
       return { ok: false, proven: false, executed: false, mutation: 'none', error: app.refusal };
     if (app.touchTaken && up) up = false;
@@ -207,15 +224,25 @@ for (const [name, phone, testID] of [
     assert.equal(got.before.filter((entry) => entry === 'read presence').length, 1);
   });
 
+test('a Tap presses the one small button of a narrow bar, whose window is not that of a developer button', async () => {
+  const got = await run('1. Tap "bar-done"', withNarrowButton());
+  assert.deepEqual(got.sent, [PRESSED('bar-done')], got.reason);
+  assert.equal(got.outcome, 'pass');
+  assert.equal(got.unverified, false);
+});
+
 // Not recorded: a view of the bar that a zIndex raises, at [frame] of the bar. The bar's corner is at [0, 529].
-const withRaised = (frame: Frame): BarScreen => {
-  const bar = withButton(recordedTools(), 'bar-finish');
+const withRaised = (
+  frame: Frame,
+  bar = withButton(recordedTools(), 'bar-finish'),
+  button = 'bar-finish',
+): BarScreen => {
   const [x, y, width, height] = frame;
-  const holder = bar.hosts.find(([, , id]) => id === 'bar-finish')![0];
+  const holder = bar.hosts.find(([, , id]) => id === button)![0];
   const raised: HostFact = [holder, 'RCTView', 'bar-offer', frame, { zIndex: 1, order: 4 }];
   bar.hosts.push(raised);
   return eachReading(bar, (rows) => {
-    const [parent] = rows.find(([, , id]) => id === 'bar-finish')!;
+    const [parent] = rows.find(([, , id]) => id === button)!;
     return [...rows, [parent, 'Other', 'bar-offer', null, [x, y + 529, width, height], true]];
   });
 };
@@ -231,14 +258,22 @@ test('a Tap names a raised view of the bar that lies over the button, and sends 
   assert.deepEqual(beside.sent, [PRESSED('bar-finish')], beside.reason);
 });
 
+test('a Tap names a raised view over the one button of a narrow bar, and sends nothing', async () => {
+  const under = withRaised([170, 0, 60, 44], withNarrowButton(), 'bar-done');
+  const got = await run('1. Tap "bar-done"', under);
+  assert.deepEqual(got.sent, []);
+  assert.equal(got.outcome, 'fail');
+  assert.deepEqual(got.cover?.frame, { x: 170, y: 529, width: 60, height: 44 });
+});
+
 for (const [refusal, said] of [
   [
     'LIVE_HIT_UNPROVEN: not-hittable; the live hit read did not prove the target hittable and no tap was performed.',
     'not-hittable',
   ],
   [
-    'KEYBOARD_DISMISS_FAILED: native control could not hide the keyboard',
-    'KEYBOARD_DISMISS_FAILED',
+    'LIVE_HIT_UNPROVEN: ambiguous; the live hit read did not prove the target hittable and no tap was performed.',
+    'ambiguous',
   ],
 ])
   test(`a Tap the runner refuses on a docked bar ends there, with nothing closed or scrolled: ${said}`, async () => {
@@ -263,6 +298,34 @@ for (const phone of PHONES)
       const closed = await barReading(keyboardClosed(bar), read, true);
       const changed = await barReading(keyboardClosed(answered(bar)), read, true);
       assert.equal(onlyKeyboardClosed(before, closed), true, read);
+      assert.equal(onlyKeyboardClosed(before, changed), false, read);
+    }
+  });
+
+for (const phone of PHONES)
+  test(`words that stand on the page and on the bar are compared one by one: ${phone}`, async () => {
+    // Not recorded: the page repeats the words "Field 3 of 6" of the bar, or shows [words] there.
+    const repeating = (words: string) =>
+      eachReading(recordedBar('tools', phone), (rows) => {
+        const [parent] = rows.find(([, , id]) => id === 'proof-hide')!;
+        return [...rows, [parent, 'StaticText', null, words, [16, 300, 73, 17], true]];
+      });
+    const bar = repeating('Field 3 of 6');
+    // The bar stays on the screen when only the keys leave.
+    const keysOnly = eachReading(
+      bar,
+      (rows) =>
+        rows.map((row) =>
+          row[1] === 'Keyboard' ? [row[0], 'Other', ...row.slice(2)] : row,
+        ) as BarRow[],
+    );
+    for (const read of ['short', 'presence'] as const) {
+      const before = await barReading(bar, read, true);
+      const closed = await barReading(keyboardClosed(bar), read, true);
+      const stayed = await barReading(keysOnly, read, true);
+      const changed = await barReading(keyboardClosed(repeating('Field 4 of 6')), read, true);
+      assert.equal(onlyKeyboardClosed(before, closed), true, read);
+      assert.equal(onlyKeyboardClosed(before, stayed), true, read);
       assert.equal(onlyKeyboardClosed(before, changed), false, read);
     }
   });
@@ -293,6 +356,13 @@ for (const phone of PHONES) {
     assert.match(pressed.reason, /Only the keyboard closed/);
   });
 }
+
+test('a Tap on the one button of a narrow bar that only closed the keyboard passes as unverified where the first touch is unknown', async () => {
+  const got = await run('1. Tap "bar-done"', withNarrowButton('unknown'), { touchTaken: true });
+  assert.deepEqual(got.sent, [PRESSED('bar-done')], got.reason);
+  assert.equal(got.outcome, 'pass');
+  assert.equal(got.unverified, true);
+});
 
 // The rule for a Tap reaches no other step.
 test('a Fill into a field of a docked bar still answers as it did before Taps pressed there', async () => {

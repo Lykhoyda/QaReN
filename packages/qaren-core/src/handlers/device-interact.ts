@@ -30,6 +30,7 @@ import {
   isSnapshotCacheValid,
   markSnapshotDirty,
   IME_KEY_FLAG,
+  KEEP_KEYBOARD_FLAG,
   REQUIRE_LIVE_HIT_FLAG,
   settleAfterMutation,
 } from '../agent-device-wrapper.js';
@@ -916,6 +917,8 @@ interface PressArgs {
   retryIfNoChange?: boolean;
   // iOS: tap only when the runner's live hit read proves the target hittable.
   requireLiveHit?: boolean;
+  // iOS: the runner leaves the keyboard open for this press.
+  keepKeyboard?: boolean;
   // QA walker owns the settled dismissal/rebind after a proven uninvoked press.
   deferKeyboardDismissal?: boolean;
   requireExactAndroid?: true;
@@ -1058,6 +1061,7 @@ export function createDevicePressHandler(
     if (args.count && args.count > 1) flags.push('--count', String(args.count));
     if (args.holdMs && args.holdMs > 0) flags.push('--hold-ms', String(args.holdMs));
     if (args.requireLiveHit) flags.push(REQUIRE_LIVE_HIT_FLAG);
+    if (args.keepKeyboard) flags.push(KEEP_KEYBOARD_FLAG);
     const identity = target ? getCachedSignature(target) : null;
     const tap = async (ref = target): Promise<ToolResult> =>
       surfaceKeyboardGuard(
