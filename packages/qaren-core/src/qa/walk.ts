@@ -63,6 +63,7 @@ import {
 } from '../domain/cancellation.js';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -246,27 +247,42 @@ export const makeRequestFaultSession = (
 ): RequestFaultSession =>
   new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
 
+const WITHHELD_WRITE = '[private output withheld]\n';
+
+// Masks by whole lines, since a write can end inside a private text. An unfinished line waits here for its end or the
+// process's; the log step saves none earlier either.
 // withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   if (!inputs.hasInputs && !inputs.hasListed && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
+  const bytes = new StringDecoder('utf8');
+  let line = '';
+  let open = '';
+  const withheld = (): boolean => inputs.hasStrictInputs || withholdAll;
+  // The core matcher also covers trimmed and Unicode-normalized forms the CLI redactor cannot.
+  const masked = (part: string): string => {
+    const kept = inputs.redactPart(part, open);
+    open = kept.open;
+    return kept.text;
+  };
   process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
-    if (inputs.hasStrictInputs || withholdAll) {
-      const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
-      return write('[private output withheld]\n', callback);
+    const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
+    if (withheld()) {
+      line = '';
+      return write(WITHHELD_WRITE, callback);
     }
-    // The core matcher also covers trimmed and Unicode-normalized forms the CLI redactor cannot.
-    const text =
-      typeof chunk === 'string'
-        ? chunk
-        : chunk instanceof Uint8Array
-          ? Buffer.from(chunk).toString('utf8')
-          : undefined;
-    return Reflect.apply(write, process.stderr, [
-      text === undefined ? chunk : inputs.redact(text),
-      ...args,
-    ]);
+    if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array))
+      return Reflect.apply(write, process.stderr, [chunk, ...args]);
+    line += typeof chunk === 'string' ? chunk : bytes.write(chunk);
+    const end = Math.max(line.lastIndexOf('\n'), line.lastIndexOf('\r')) + 1;
+    const part = line.slice(0, end);
+    line = line.slice(end);
+    return write(part && masked(part), callback);
   }) as typeof process.stderr.write;
+  process.once('exit', () => {
+    line += bytes.end();
+    if (line) write(withheld() ? WITHHELD_WRITE : masked(line));
+  });
 }
 
 export async function reactFocused(client: CDPClient | null, testID: string): Promise<boolean> {

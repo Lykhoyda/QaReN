@@ -3605,6 +3605,13 @@ fn announced_runner_drivers_reach_the_recorder_in_order_and_count_as_progress() 
 
 #[test]
 fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
+    // The promotion finds an unfinished line waiting; either the next write or the end of the core meets it.
+    for later in ["", "later"] {
+        check_log_after_secure_promotion(later);
+    }
+}
+
+fn check_log_after_secure_promotion(later: &str) {
     use qaren::exec::RealRunner;
     use qaren::redact::{with_input_scope, InputValues};
     use std::sync::Arc;
@@ -3626,7 +3633,7 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
             .unwrap()
             .join("qaren-core/dist/qa/walk.js");
         let script = r#"
-            const entry = process.argv[1];
+            const [entry, later] = process.argv.slice(1);
             process.argv[1] = undefined;
             const {guardCoreLog} = await import(entry);
             const {RunInputs} = await import(new URL('./inputs.js', 'file://' + entry));
@@ -3638,8 +3645,9 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
                 guardCoreLog(inputs);
                 process.stderr.write('before ' + payload.inputs.CODE.slice(0, 7));
                 process.stderr.write(payload.inputs.CODE.slice(7) + '\n');
+                process.stderr.write('waiting words');
                 inputs.protectFill('CODE', true);
-                process.stderr.write('Account phone +44 7700 900123 and address 42 Test Street\n');
+                if (later) process.stderr.write('Account phone +44 7700 900123 and address 42 Test Street\n');
                 const writer = createWriter(line => process.stdout.write(line), runId);
                 writer.result({verdict:'PASS',path:'walk',blocks:[],steps:[],jev:{calls:0,medianMs:0},llmTurns:0,escapes:0,recoveries:0});
                 reader.close(); process.stdin.destroy();
@@ -3648,7 +3656,7 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
         let spec = CmdSpec::new(
             "core fixture",
             "node",
-            &["--input-type=module", "-e", script, entry.to_str().unwrap()],
+            &["--input-type=module", "-e", script, entry.to_str().unwrap(), later],
             5,
         )
         // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
@@ -3664,11 +3672,159 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
         let stored = std::fs::read_to_string(log).unwrap();
         assert!(stored.starts_with("before "), "{stored}");
         assert!(stored.contains("[private output withheld]"), "{stored}");
-        for text in [CODE, "synthet", "123456", "Account phone", "42 Test Street"] {
-            assert!(!stored.contains(text), "{stored}");
+        for text in [CODE, "synthet", "123456", "waiting", "Account phone", "42 Test Street"] {
+            assert!(!stored.contains(text), "{later:?}: {stored}");
         }
     });
     std::fs::remove_dir_all(repo).unwrap();
+}
+
+// Source: AI-799. core.log keeps no readable part of a listed text, however the screen reader's output is cut and also
+// when another listed text or a TEST input begins it. The CLI's private line, the core's entry and the log step are
+// real; the session that would open an app only writes.
+#[test]
+fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input() {
+    use qaren::exec::RealRunner;
+    use qaren::redact::{with_input_scope, InputValues};
+    use std::sync::Arc;
+    let script = r#"
+        const { runWalkStdin } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
+        await runWalkStdin(undefined, async () => {
+            for (const piece of JSON.parse(process.argv[2])) {
+                const chunk = typeof piece === 'string' ? piece : Buffer.from(piece);
+                const more = await new Promise((done) => {
+                    const answer = process.stderr.write(chunk, () => done(answer));
+                });
+                if (more !== true) process.exit(5);
+            }
+            process.exit(0);
+        });
+    "#;
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+    // The writes, and what the log keeps of them.
+    type Cut = (&'static [&'static [u8]], &'static str);
+    let cuts: &[Cut] = &[
+        (&[b"Hello Robin", b" Hood left\n"], "Hello ••• left\n"),
+        (&[b"Hello Rob", b"in Hood left\n"], "Hello ••• left\n"),
+        (&[b"Hello Zo\xc3", b"\xab Hood left\n"], "Hello ••• left\n"),
+        (&[b"Hello Robin\n", b"Hood left\n"], "Hello •••\n••• left\n"),
+        (
+            &[b"by Robin\n", b"van\n", b"Hood left\n"],
+            "by •••\n•••\n••• left\n",
+        ),
+        (&[b"by Robin\r", b"Hood left\n"], "by •••\r••• left\n"),
+        (
+            &[b"by Robin\n", b"\n  Hood left\n"],
+            "by •••\n\n  ••• left\n",
+        ),
+        (
+            &[b"by Lady Robin\n", b"van Dyke left\n"],
+            "by •••\n••• left\n",
+        ),
+        (&[b"by Al\n", b"Moore left\n"], "by •••\n••• left\n"),
+        (
+            &[b"by critical\n", b"Moore left\n"],
+            "by critical\nMoore left\n",
+        ),
+        (&[b"by Lady Bo\n", b"left\n"], "•••\nleft\n"),
+        (&[b"by Robin\n", b"\n", b"left\n"], "by •••\n\nleft\n"),
+        (&[b"Hello Robin Hood left\n"], "Hello ••• left\n"),
+        (&[b"Hello Robin\nHood left\n"], "Hello ••• left\n"),
+        (&[b"no name here\n"], "no name here\n"),
+        (&[b"bye Robin", b" Hood"], "bye •••"),
+    ];
+    let overlapped: &[Cut] = &[(&[b"by Lady Robin\n", b"Hood left\n"], "by •••\n••• left\n")];
+    // Two texts hold a lone accent, which is read as a space before the word or the letter it stands for.
+    let longer: &[&str] = &[
+        "Robin Hood",
+        "Robin van Hood",
+        "Zo\u{eb} Hood",
+        "Lady Robin Hood",
+        "Robin van Dyke",
+        "Al Moore",
+        "\u{2da}Marian Lee",
+        "Lady Bo",
+        "Bo \u{37a}Lee",
+    ];
+    let several = &[longer, &["Rob", "Robin"]].concat();
+    let mut wrong = vec![];
+    for (input, listed, cuts) in [
+        (None, several.as_slice(), cuts),
+        (Some("zebra-quartz-7741"), several, cuts),
+        (Some("Robin"), longer, cuts),
+        (Some("Lady Rob"), &["Robin Hood"], overlapped),
+    ] {
+        let repo = common::temp_repo();
+        let between: &[u8] = b"--\n";
+        let pieces: Vec<serde_json::Value> = cuts
+            .iter()
+            .map(|(writes, _)| writes.to_vec())
+            .collect::<Vec<_>>()
+            .join(&between)
+            .into_iter()
+            .map(|piece| std::str::from_utf8(piece).map_or_else(|_| piece.into(), Into::into))
+            .collect();
+        let pieces = serde_json::to_string(&pieces).unwrap();
+        let args = [
+            "--input-type=module",
+            "-e",
+            script,
+            core.to_str().unwrap(),
+            &pieces,
+        ];
+        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+        let spec = CmdSpec::new("core fixture", "node", &args, 20)
+            .env("QAREN_DEVICE_LEASE", &request().lease)
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
+        let listed: Vec<String> = listed.iter().map(|text| text.to_string()).collect();
+        let names: Vec<String> = input.iter().map(|_| "CODE".to_string()).collect();
+        let request = prepared_request(if input.is_some() {
+            "1. Fill \"code\" with input CODE (test-pii)\n"
+        } else {
+            "1. Tap \"Tasks\"\n"
+        });
+        let entries = input.map(|value| ("QAREN_INPUT_CODE".into(), value.into()));
+        let scope = Arc::new(InputValues::from_entries(entries).with_listed(listed.clone()));
+        let log = repo.join("core.log");
+        with_input_scope(scope.clone(), || {
+            let resolved = scope.admit(&names).unwrap();
+            resolved.declare_test_pii(&names);
+            let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+            let child = core::spawn_private(
+                &mut runner,
+                &spec,
+                &log,
+                &request,
+                Some(&resolved),
+                None,
+                None,
+                &listed,
+            )
+            .unwrap();
+            let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
+            assert_eq!(outcome.exit, Some(0), "{:?}", outcome.verdict);
+            runner.flush_logs().unwrap();
+        });
+        // Which of the two steps hid a text does not matter here.
+        let stored = std::fs::read_to_string(&log)
+            .unwrap()
+            .replace("[REDACTED_INPUT]", "•••");
+        let kept: Vec<&str> = stored.split("--\n").collect();
+        assert_eq!(kept.len(), cuts.len(), "{input:?}: {stored}");
+        for ((writes, expected), kept) in cuts.iter().zip(kept) {
+            if kept != *expected {
+                let writes: Vec<_> = writes
+                    .iter()
+                    .map(|piece| piece.escape_ascii().to_string())
+                    .collect();
+                wrong.push(format!(
+                    "input {input:?}, writes {writes:?}: {kept:?}, not {expected:?}"
+                ));
+            }
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

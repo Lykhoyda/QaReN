@@ -3,6 +3,7 @@ import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen
 import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
   type ListedCause,
+  listedOpening,
   listedSpans,
   type ListedSummary,
   ListedTexts,
@@ -1582,6 +1583,34 @@ export class ObservedPrivacy {
       (text, id) => text.split(`"${id}"`).join(`"${MASK}"`).split(`“${id}”`).join(`“${MASK}”`),
       matchPrivate(masked, { fragments: [], values: stored }, 'durable').text,
     );
+  }
+
+  // The next finished lines of a text that comes in parts. `open` holds the first words of a listed text that ended the
+  // part before: they are masked there, and what follows is only known as private together with them.
+  redactPart(part: string, open: string): { text: string; open: string } {
+    const listed = this.listed?.texts ?? [];
+    const joined = open + part;
+    const opening = listedOpening(joined, listed);
+    if (opening && opening.end <= open.length) return { text: part, open };
+    // Completed, so that a private value which overlaps the first words is masked with them.
+    const full = opening ? joined.slice(0, opening.end) + opening.rest : joined;
+    const spans = open || opening ? listedSpans(full, listed) : [];
+    const from = Math.min(
+      open.length,
+      opening?.start ?? open.length,
+      ...spans.filter(({ end }) => end > open.length).map(({ start }) => start),
+    );
+    // A mask that began in an earlier part keeps this part's own break and indent.
+    const blanks = from < open.length ? part.slice(0, part.length - part.trimStart().length) : '';
+    if (!opening) return { text: blanks + this.redact(full.slice(from)), open: '' };
+    // The added words are never printed. An accent on its own can fold to other spaces beside them; then the end is not
+    // one listed text, and all of it gets one mask, since a cut before the first words could part another private text.
+    const whole = spans.some(({ start, end }) => start <= opening.start && end === full.length);
+    return {
+      text: blanks + (whole ? this.redact(full.slice(from)) : MASK) + joined.slice(opening.end),
+      // One space stands for the break, so blank lines do not add up.
+      open: `${joined.slice(opening.start, opening.end)} `,
+    };
   }
 
   // Beside a SECRET input undeclared personal data cannot be masked by value; TEST-PII runs accept that.
