@@ -1403,9 +1403,8 @@ Once the runner has found the front one of identical stacked alerts, it allows
 one second to find the button there again. If it cannot, it sends no tap, and its
 reply refuses `LIVE_HIT_UNPROVEN` with the reason, such as `deadline` when the time
 ran out, or `unavailable` for a Tap on an alert's only button. Outside
-[navigation-only mode](#navigation-only-mode), `qaren check` does not show that
-reason: the Tap fails with `ACTION_OUTCOME_UNCERTAIN` and says `The original action
-was never sent.`
+[navigation-only mode](#navigation-only-mode), the Tap then fails with
+`ACTION_OUTCOME_UNCERTAIN`, and its text [names that refusal](#refused-ios-tap).
 
 `Dismiss the alert` and `Accept the alert` answer an app alert only when it
 has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
@@ -3636,6 +3635,15 @@ could have taken effect or the runner confirmed it never sent the action. Review
 took effect. The `press-retry` diagnostic contains closed outcomes, counts,
 and evidence flags; `confirmingRead` records whether the capture after the
 window started. Network idle is recorded as unknown.
+
+<a id="refused-ios-tap"></a>
+When the iOS runner refused the Tap before sending it, the failure in the output,
+the receipt and the report also names the runner's code, for example `The iOS
+runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never
+sent.` Only `LIVE_HIT_UNPROVEN` carries a second word, which says why. QaReN shows
+only codes and words from its own fixed list, also in a run with secret inputs. It
+never shows the rest of the runner's message, because that can hold positions or
+text from the app. For any other code the text stays without this sentence.
 
 An ordinary Tap is judged by comparing the screen before and after it. Android's own
 text cursor handle goes by itself a few seconds after a touch, and a selection handle

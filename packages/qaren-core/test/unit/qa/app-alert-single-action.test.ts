@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { appAlertInFront, join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
+import { runPlan, walkBlock, type ActResult } from '../../../dist/qa/walker.js';
+import { createWriter, resultForWalk } from '../../../dist/qa/wire.js';
 import { pageBehind, untitledReading } from '../../helpers/untitled-alerts.ts';
 import { inMock, scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -184,6 +185,52 @@ test('a press on a two-button app alert keeps the unverified press rule and its 
   assert.equal(row?.outcome, 'pass');
   assert.equal(row?.unverifiedPress, true);
 });
+
+// Both replies as the iOS runner words them, after the core puts the code in front.
+for (const [name, buttons, tap, reply, refusal] of [
+  [
+    'identical two-button alerts whose second query ran out of time',
+    ['Discard', 'Save'],
+    'Discard',
+    'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+    'LIVE_HIT_UNPROVEN: deadline',
+  ],
+  [
+    "an alert's only button without an answer from the live hit read",
+    ['OK'],
+    'OK',
+    'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: unavailable; the live hit read did not prove the target hittable and no tap was performed.',
+    'LIVE_HIT_UNPROVEN: unavailable',
+  ],
+] as const) {
+  test(`a Tap the iOS runner refused on ${name} fails once and names the reason`, async () => {
+    const open = sheet({ title: 'Discard draft?', buttons: [...buttons] });
+    const { f } = iosWalk(open, open);
+    f.deps.press = async (ref, context) => {
+      context.authorize();
+      f.actions.push(`press ${ref}`);
+      return { ok: false, proven: false, mutation: 'none', error: reply };
+    };
+    const ledger = await runPlan([plan(`1. Tap "${tap}"`)], f.deps);
+    const wire: string[] = [];
+    const exit = createWriter((line) => wire.push(line), 'refused-tap').result(
+      resultForWalk(ledger, 'lease'),
+    );
+    assert.deepEqual(f.actions, ['press @b0']);
+    assert.equal(exit, 1);
+    const seen = String(ledger.failure?.seen);
+    assert.match(seen, /^ACTION_OUTCOME_UNCERTAIN: /);
+    assert.ok(
+      seen.endsWith(
+        ` The iOS runner refused the Tap: ${refusal}. The original action was never sent.`,
+      ),
+      seen,
+    );
+    assert.equal(ledger.steps.at(-1)?.reason, seen);
+    assert.ok(wire.at(-1)?.includes(`${refusal}. `), wire.at(-1));
+    assert.doesNotMatch(JSON.stringify({ ledger, wire }), /native target activation|live hit read/);
+  });
+}
 
 for (const line of ['Dismiss the alert', 'Accept the alert']) {
   test(`"${line}" presses a lone OK once and passes when the alert closed`, async () => {

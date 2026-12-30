@@ -311,6 +311,75 @@ for (const [name, disposition] of [
   });
 }
 
+const refused = (error: string): ActResult => ({
+  ok: false,
+  proven: false,
+  mutation: 'none',
+  error,
+});
+const NO_EFFECT = 'ACTION_OUTCOME_UNCERTAIN: No effect was observed within the window.';
+
+// Only the runner's own code and listed reason word may reach the receipt, never the rest of its message.
+for (const [name, error, named] of [
+  [
+    'a moved target without its frames',
+    'TARGET_MOVED_BEFORE_DISPATCH: TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 24.0,320.0,350.0,56.0; live 24.0,322.0,350.0,56.0; delta 0.0,2.0,0.0,0.0; tolerance 1.0); no tap or typing was performed. Refresh the snapshot and retry.',
+    'TARGET_MOVED_BEFORE_DISPATCH',
+  ],
+  [
+    'an open app alert',
+    'APP_ALERT_INTERRUPTION: APP_ALERT_INTERRUPTION: an open app alert blocks the gesture point and no alert button was pressed; no gesture was performed.',
+    'APP_ALERT_INTERRUPTION',
+  ],
+  [
+    'the listed word when the rest of the message is withheld',
+    'LIVE_HIT_UNPROVEN: deadline; [private output withheld]',
+    'LIVE_HIT_UNPROVEN: deadline',
+  ],
+  [
+    'the code alone beside a word that is not listed',
+    'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: canary; no tap was performed.',
+    'LIVE_HIT_UNPROVEN',
+  ],
+  ['nothing for a code that is not listed', 'CANARY_CODE: CANARY_CODE: deadline; canary'],
+  [
+    'nothing for a message without a code',
+    'Save canary could not be used: LIVE_HIT_UNPROVEN: deadline;',
+  ],
+] as const) {
+  test(`an iOS Tap refused unsent names ${name}`, async () => {
+    const f = queued([draft], refused(error));
+    const ledger = await runPlan(plan(), f.deps);
+    assert.deepEqual(f.sends, ['@old']);
+    assert.equal(f.deliveries(), 0);
+    assert.equal(
+      ledger.failure?.seen,
+      `${NO_EFFECT}${named ? ` The iOS runner refused the Tap: ${named}.` : ''} The original action was never sent.`,
+    );
+  });
+}
+
+test('a Tap that may have acted names no refusal', async () => {
+  const f = queued([draft], {
+    ...refused('LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: deadline; no tap was performed.'),
+    mutation: 'possible',
+  });
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.failure?.seen, `${NO_EFFECT} The original action may have taken effect.`);
+});
+
+test('a Tap that Android refused names no iOS runner', async () => {
+  const f = queued(
+    [draft],
+    refused(
+      'KEYBOARD_DISMISS_FAILED: KEYBOARD_DISMISS_FAILED: no dismissal tier proved the keyboard hidden; it was still visible or its state could not be established.',
+    ),
+  );
+  f.deps.platform = 'android';
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.failure?.seen, `${NO_EFFECT} The original action was never sent.`);
+});
+
 for (const quoted of [true, false]) {
   test(`H5 a ${quoted ? 'quoted' : 'phrase'} Press whose readback opens a system dialog leaves it to the next item`, async () => {
     const phraseDraft = () => {
@@ -542,9 +611,34 @@ for (const videoPolicy of ['strict', 'non-strict'] as const) {
   });
 }
 
-for (const runtimeInput of [undefined, 'ZXQ9VJ8K5'] as const)
-  test(`H6 late observed data cannot rewrite fixed Press detail ${runtimeInput ? 'with runtime inputs' : 'without runtime inputs'}`, async () => {
-    const value = 'effect';
+const CHANGED =
+  'ACTION_OUTCOME_UNCERTAIN: The screen changed without proving the planned transition.';
+for (const [name, runtimeInput, value, result, fixed] of [
+  [
+    'without runtime inputs',
+    undefined,
+    'effect',
+    ios,
+    `${CHANGED} The original action may have taken effect.`,
+  ],
+  [
+    'with runtime inputs',
+    'ZXQ9VJ8K5',
+    'effect',
+    ios,
+    `${CHANGED} The original action may have taken effect.`,
+  ],
+  [
+    'that names the iOS refusal',
+    undefined,
+    'deadline',
+    refused(
+      'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+    ),
+    `${CHANGED} The iOS runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never sent.`,
+  ],
+] as const)
+  test(`H6 late observed data cannot rewrite fixed Press detail ${name}`, async () => {
     const carrier = () => {
       const screen = page('Wrong page');
       const field = element('@secure', 'Secure field', { kind: 'input', secure: true });
@@ -554,7 +648,7 @@ for (const runtimeInput of [undefined, 'ZXQ9VJ8K5'] as const)
       ]);
       return screen;
     };
-    const f = queued([draft, draft, carrier]);
+    const f = queued([draft, draft, carrier], result);
     const privacy = new ObservedPrivacy();
     f.deps.privacy = privacy;
     const run = () => runPlan(plan(), f.deps);
@@ -563,8 +657,6 @@ for (const runtimeInput of [undefined, 'ZXQ9VJ8K5'] as const)
       : await run();
     assert.equal(ledger.verdict, 'FAIL');
     assert.notEqual(privacy.redact(value), value);
-    const fixed =
-      'ACTION_OUTCOME_UNCERTAIN: The screen changed without proving the planned transition. The original action may have taken effect.';
     assert.equal(ledger.failure?.seen, fixed);
     assert.equal(ledger.steps[0].reason, fixed);
     assert.deepEqual(f.actions, []);

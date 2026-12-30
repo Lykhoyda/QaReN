@@ -48,6 +48,7 @@ import {
   promptSignature,
   PressRetryEvidence,
   pressRetryDetail,
+  iosTapRefusal,
   isFixedPressRetryDetail,
   KEYBOARD_CLOSED_FIRST,
   LATE_PRESS_PASS,
@@ -7727,10 +7728,11 @@ async function walkBlockScoped(
     }
     const reason = evidence.failure();
     report(reason);
+    const refusal = deps.platform === 'ios' ? iosTapRefusal(pressAct!.error) : undefined;
     const outcome = finishPress(
       item,
       attempt,
-      pressRetryDetail(reason, disposition, closedFirst),
+      pressRetryDetail(reason, disposition, closedFirst, refusal),
       reason,
     );
     return closedFirst ? withCause(outcome, 'keyboard_closed_first') : outcome;

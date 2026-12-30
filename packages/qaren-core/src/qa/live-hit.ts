@@ -61,6 +61,18 @@ export const RUNNER_LIVE_CHECK_REASONS = [
 ] as const;
 export type LiveCheckReason = (typeof RUNNER_LIVE_CHECK_REASONS)[number] | 'unreported';
 
+export const LIVE_HIT_REFUSAL_WORDS = [
+  ...RUNNER_LIVE_CHECK_REASONS,
+  ...HIT_PROBE_RESULTS.filter((result) => result !== 'hittable'),
+];
+
+/** The listed reason word of a `LIVE_HIT_UNPROVEN` error; the rest of a native message can carry app data. */
+export function liveHitRefusalWord(error: string | undefined): string | undefined {
+  // The core puts the code in front of a runner message that already opens with it.
+  const word = /^LIVE_HIT_UNPROVEN:(?: LIVE_HIT_UNPROVEN:)? ([a-z-]+);/.exec(error ?? '')?.[1];
+  return LIVE_HIT_REFUSAL_WORDS.find((listed) => listed === word);
+}
+
 // Why a read-only hit probe answered unavailable. The core and the iOS client name their own words;
 // a runner reply may only carry one of RUNNER_LIVE_CHECK_REASONS, and anything else is `unreported`.
 export const CLIENT_UNAVAILABLE = [

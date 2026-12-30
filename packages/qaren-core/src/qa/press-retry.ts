@@ -10,6 +10,7 @@ import {
   type LiteralVerdict,
 } from './evidence.js';
 import { exactIdentities, sameIdentity } from './identity.js';
+import { LIVE_HIT_REFUSAL_WORDS, liveHitRefusalWord } from './live-hit.js';
 import type { Item, Step, Target } from './plan.js';
 import {
   elementSelector,
@@ -51,24 +52,50 @@ const DETAILS: Record<PressRetryReason, string> = {
 export const KEYBOARD_CLOSED_FIRST =
   'QaReN closed the keyboard before this Tap. If the line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed.';
 
+// The refusals of an unsent iOS Tap that reach the observation window; the others end the step before it.
+const IOS_TAP_REFUSAL_CODES = [
+  'APP_ALERT_INTERRUPTION',
+  'FOCUS_TARGET_OCCLUDED',
+  'KEYBOARD_DISMISS_FAILED',
+  'LIVE_HIT_UNPROVEN',
+  'TARGET_MOVED_BEFORE_DISPATCH',
+] as const;
+
+/** A refused iOS Tap's listed code, with the listed reason word of `LIVE_HIT_UNPROVEN`. */
+export function iosTapRefusal(error: string | undefined): string | undefined {
+  const code = IOS_TAP_REFUSAL_CODES.find((listed) => error?.startsWith(`${listed}:`));
+  const word = liveHitRefusalWord(error);
+  return word ? `${code}: ${word}` : code;
+}
+
 export function pressRetryDetail(
   reason: PressRetryReason,
   disposition: PressDisposition,
   closedFirst = false,
+  iosRefusal?: string,
 ): string {
-  const sent =
-    disposition === 'none'
-      ? 'The original action was never sent.'
-      : 'The original action may have taken effect.';
-  return `ACTION_OUTCOME_UNCERTAIN: ${DETAILS[reason]} ${sent}${closedFirst ? ` ${KEYBOARD_CLOSED_FIRST}` : ''}`;
+  const unsent = disposition === 'none';
+  return [
+    `ACTION_OUTCOME_UNCERTAIN: ${DETAILS[reason]}`,
+    ...(unsent && iosRefusal ? [`The iOS runner refused the Tap: ${iosRefusal}.`] : []),
+    unsent ? 'The original action was never sent.' : 'The original action may have taken effect.',
+    ...(closedFirst ? [KEYBOARD_CLOSED_FIRST] : []),
+  ].join(' ');
 }
 
-const PRESS_DETAILS = PRESS_RETRY_REASONS.flatMap((reason) => [
-  pressRetryDetail(reason, 'none'),
-  pressRetryDetail(reason, 'possible'),
-  pressRetryDetail(reason, 'none', true),
-  pressRetryDetail(reason, 'possible', true),
-]);
+const IOS_TAP_REFUSALS = [
+  ...IOS_TAP_REFUSAL_CODES,
+  ...LIVE_HIT_REFUSAL_WORDS.map((word) => `LIVE_HIT_UNPROVEN: ${word}`),
+];
+
+const PRESS_DETAILS = PRESS_RETRY_REASONS.flatMap((reason) =>
+  [false, true].flatMap((closedFirst) => [
+    pressRetryDetail(reason, 'possible', closedFirst),
+    ...[undefined, ...IOS_TAP_REFUSALS].map((refusal) =>
+      pressRetryDetail(reason, 'none', closedFirst, refusal),
+    ),
+  ]),
+);
 
 const FIXED_PRESS_DETAILS = new Set([
   LATE_PRESS_PASS,
