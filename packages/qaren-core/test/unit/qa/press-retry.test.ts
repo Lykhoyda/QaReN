@@ -707,9 +707,7 @@ test('every refusal a Tap can name stays whole beside a value that shares any th
         const value = `${word.slice(at, at + 3).toLowerCase()}#7`;
         const inputs = new RunInputs({ TOKEN: value }, ['TOKEN'], new ObservedPrivacy());
         assert.ok(
-          inputs
-            .redactDeclared(detail, IOS_TAP_REFUSAL_WORDS)
-            .includes(` the Tap: ${refusal}. `),
+          inputs.redactDeclared(detail, IOS_TAP_REFUSAL_WORDS).includes(` the Tap: ${refusal}. `),
           `${value} in ${refusal}`,
         );
       }
