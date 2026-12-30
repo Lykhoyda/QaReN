@@ -77,10 +77,10 @@ impl VideoReason {
             | "recorder identity was not persisted"
             | "could not clear recorder device file"
             | "the recorder did not stop cleanly"
-            | "the recording was copied from the device, but its cleanup did not finish" => {
+            | "the recording was copied from the device, but the first attempt at its cleanup failed" => {
                 Self::RecorderFailed
             }
-            "the recording could not be copied from the device" => Self::CopyFailed,
+            "the first attempt to copy the recording from the device failed" => Self::CopyFailed,
             _ if detail.starts_with("recording did not start ")
                 || detail.starts_with("recorder did not start (stop: ")
                 || detail.starts_with("recorder identity was not persisted (stop: ") =>
@@ -91,12 +91,22 @@ impl VideoReason {
         }
     }
 
+    // Decided before the walk, so there is no recording that a crash or a privacy verdict could have ruled out.
+    pub(crate) fn withheld_recording(self) -> bool {
+        matches!(
+            self,
+            Self::RuntimeInputWithheld
+                | Self::PrivateHistoryWithheld
+                | Self::RequestFixtureWithheld
+        )
+    }
+
     // What a public body says for this reason; free-form recorder detail stays local.
     pub fn public_detail(self) -> &'static str {
         match self {
             Self::NotRecorded => "no capture was written",
             Self::RecorderFailed => "the recorder failed",
-            Self::CopyFailed => "the recording could not be copied from the device",
+            Self::CopyFailed => "the first attempt to copy the recording from the device failed",
             Self::FfmpegMissing => "ffmpeg",
             Self::EncodeFailed => "encode failed",
             Self::NoPlayableDuration => "ffprobe found no playable duration",
@@ -817,7 +827,8 @@ pub fn stop(runner: &mut dyn Runner, record: &mut RunRecord, runs_root: &Path) -
     stop_after_walk(runner, record, runs_root).0
 }
 
-/// Also says why the recording gives no video, when the stop was not clean.
+/// Also says why the recording gives no video, when the stop was not clean. The teardown asks once more and can then
+/// succeed, so the reason names the first attempt.
 pub fn stop_after_walk(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
@@ -827,9 +838,9 @@ pub fn stop_after_walk(
     let outcome = stop_recorder(runner, record, runs_root, &mut step);
     let why = match step {
         StopStep::EndRecorder => "the recorder did not stop cleanly",
-        StopStep::CopyRecording => "the recording could not be copied from the device",
+        StopStep::CopyRecording => "the first attempt to copy the recording from the device failed",
         StopStep::RetireRecorder => {
-            "the recording was copied from the device, but its cleanup did not finish"
+            "the recording was copied from the device, but the first attempt at its cleanup failed"
         }
     };
     let video = (!outcome.clean()).then(|| VideoStatus::unavailable(why.into()));
@@ -1239,11 +1250,11 @@ mod tests {
                 VideoReason::RecorderFailed,
             ),
             (
-                "the recording was copied from the device, but its cleanup did not finish",
+                "the recording was copied from the device, but the first attempt at its cleanup failed",
                 VideoReason::RecorderFailed,
             ),
             (
-                "the recording could not be copied from the device",
+                "the first attempt to copy the recording from the device failed",
                 VideoReason::CopyFailed,
             ),
             ("ffmpeg", VideoReason::FfmpegMissing),

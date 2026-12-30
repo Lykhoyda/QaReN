@@ -3807,18 +3807,27 @@ fn persisted_non_strict_video_contract_never_relaxes_saved_blocks() {
     }
 }
 
-// Intent: a crashed run with a password field on screen published the password field as the reason for its missing video,
-// although the crash had ruled the video out. A refused walk has no privacy verdict and must not publish that lack.
+// A crash or a refusal leaves no video to withhold, so the run's own reason is published whatever privacy verdict its
+// record holds. A crashed run that made no recording publishes what withheld it.
 #[test]
 fn a_video_that_the_run_ruled_out_is_published_with_that_reason_whatever_the_privacy_verdict() {
     let interrupted = "app continuity was interrupted after admission";
     let refused = "the walk was refused, and a refused walk gets no video";
-    for (detail, reason, verdict) in [
-        (interrupted, "interrupted", "withheld-privacy"),
-        (refused, "walk-refused", "withheld-fill"),
-        (refused, "walk-refused", "unknown"),
+    let inputs = "runtime inputs withhold recording";
+    let fixtures = "request fixtures withhold recording";
+    for (detail, reason, verdict, crashed) in [
+        (interrupted, "interrupted", "withheld-privacy", true),
+        (refused, "walk-refused", "withheld-fill", false),
+        (refused, "walk-refused", "unknown", false),
+        (inputs, "runtime-input-withheld", "withheld-privacy", true),
+        (fixtures, "request-fixture-withheld", "withheld-privacy", true),
     ] {
         let (_repo, runs, dir) = run_dir(false);
+        let ledger = dir.join("ledger.json");
+        let mut walked: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+        walked["publicationInterrupted"] = crashed.into();
+        std::fs::write(&ledger, walked.to_string()).unwrap();
         describe_pr(&dir, |pr| {
             pr["video"] = format!("unavailable({detail})").into();
             pr["videoReason"] = reason.into();

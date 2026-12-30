@@ -74,7 +74,7 @@ fn every_unavailable_video_reason_has_its_fixed_public_text() {
     for (reason, text) in [
         (VideoReason::NotRecorded, "no capture was written"),
         (VideoReason::RecorderFailed, "the recorder failed"),
-        (VideoReason::CopyFailed, "the recording could not be copied from the device"),
+        (VideoReason::CopyFailed, "the first attempt to copy the recording from the device failed"),
         (VideoReason::FfmpegMissing, "ffmpeg"),
         (VideoReason::EncodeFailed, "encode failed"),
         (VideoReason::NoPlayableDuration, "ffprobe found no playable duration"),

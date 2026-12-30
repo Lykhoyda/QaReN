@@ -10733,8 +10733,9 @@ video also carries a closed `videoReason` code (`not-recorded`,
 too-large recording is its own outcome, and unrecognized detail text in older
 `pr.json` files loads as `other`. `qaren publish` stores the reason it published
 in `publication.json` and the receipt's `publicationVideoReason`. For withheld video, QaReN reports the selected policy's withholding reason, except when an
-interruption, a refused walk or a cancellation left no video to withhold: then the receipt, the report and
-the comment all give that reason. For
+interruption, the refusal of a recorded walk or a cancellation left no video to withhold: then the receipt, the report and
+the comment all give that reason. An interrupted run that made no recording, because of its runtime inputs, request
+fixtures or inherited private history, gives that cause instead. For
 unavailable video, the local report and run receipt can include recorder detail.
 Newly rendered public text and the publish receipt use fixed wording for the
 closed reason, with structured continuity information when available. A kept video can also have
@@ -11040,12 +11041,16 @@ completion, rather than the start of runner frames or a position in the trimmed
 video. Android's process events are the exception: their offset marks the first
 capture or action after which the app's process was no longer proven.
 
-For `withheld-privacy`, the pull request comment adds only the closed cause code,
-for example `(generic-value)`; it omits line numbers, qualifiers and counts. For
-`listed-private` and `listed-unread` it also names the plan line.
+For a video withheld as `withheld-privacy`, the pull request comment adds only the
+closed cause code, for example `(generic-value)`; it omits line numbers, qualifiers
+and counts. For `listed-private` and `listed-unread` it also names the plan line.
 
 Missing, unknown or unreadable eligibility also withholds the video; the comment
 explains why, without changing the run verdict.
+
+After an interruption or the refusal of a recorded walk there is no video to withhold,
+so the comment gives that reason, or what kept an interrupted run from recording, and
+neither a privacy code nor missing eligibility.
 
 Local recordings contain raw pixels. Transient prefilled
 values between captures remain a limitation for 2.1; there is no continuous privacy

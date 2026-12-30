@@ -1126,14 +1126,16 @@ fn publish_inner(
             video_present
         };
         let video = effective_video(&pr, video_attached);
+        let ledger: Option<Ledger> = read_json(&run_dir.join("ledger.json")).ok();
         if !retained_finding {
             publication.video_reason = video.reason().filter(|_| {
                 video_publication == VideoPublication::Eligible
-                    || report::run_ruled_out_video(&video)
+                    || ledger
+                        .as_ref()
+                        .is_some_and(|ledger| report::run_ruled_out_video(ledger, &video))
             });
             save(&run_dir, publication)?;
         }
-        let ledger: Option<Ledger> = read_json(&run_dir.join("ledger.json")).ok();
         let mut screenshot = None;
         if let Some(shot) = ledger
             .as_ref()

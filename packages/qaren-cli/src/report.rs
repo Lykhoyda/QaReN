@@ -842,12 +842,15 @@ fn app_restarted_notice(ledger: &Ledger) -> Option<&'static str> {
     (ledger.attach_restart.is_some() && !ledger.refused_for_ended_app()).then_some(APP_RESTARTED)
 }
 
-// The run itself ended any chance of a video, so no privacy verdict is why there is none.
-pub(crate) fn run_ruled_out_video(video: &VideoStatus) -> bool {
-    matches!(
-        video.reason(),
-        Some(VideoReason::Interrupted | VideoReason::WalkRefused | VideoReason::Cancelled)
-    )
+// The run itself ended any chance of a video, so no privacy verdict is why there is none. An interrupted run that made
+// no recording names what withheld it.
+pub(crate) fn run_ruled_out_video(ledger: &Ledger, video: &VideoStatus) -> bool {
+    video.reason().is_some_and(|reason| {
+        matches!(
+            reason,
+            VideoReason::Interrupted | VideoReason::WalkRefused | VideoReason::Cancelled
+        ) || (ledger.publication_interrupted && reason.withheld_recording())
+    })
 }
 
 fn video_withheld_line(
@@ -855,7 +858,7 @@ fn video_withheld_line(
     strict: &VideoPublication,
     video: &VideoStatus,
 ) -> Option<String> {
-    if run_ruled_out_video(video) {
+    if run_ruled_out_video(ledger, video) {
         return None;
     }
     let reason = video_withholding(ledger, strict)?;

@@ -39,7 +39,7 @@ impl CheckVideo {
                 cause: None,
                 next_step: record::video_next_step(status).map(str::to_string),
             },
-            // Nothing is in media/ yet; the run's end says where the recording went.
+            // Provisional: the run's end reads where the recording is and replaces it.
             None if record => Self::Unfinalized(RawCapture::NotWritten),
             None => Self::NotRequested,
         }
