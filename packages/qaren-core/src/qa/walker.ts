@@ -268,7 +268,7 @@ import {
   MAX_HIT_PROBES,
   type CandidateExclusion,
 } from './resolve.js';
-import { listCover, type ListCover, type ListedDrag } from './list-cover.js';
+import { iosLists, listCover, type ListCover, type ListedDrag } from './list-cover.js';
 import { isRaised } from './react-hit-test.js';
 import {
   absenceEvidence,
@@ -4900,24 +4900,29 @@ async function walkBlockScoped(
     }
     return look ? 'looked' : undefined;
   };
-  // What covers the list a quoted Scroll until would drag on iOS, as listCover answers. [drag] is the drag for a list that
-  // iOS lists; [held] says that the step waits for a cover of such a list. The target may meanwhile show in a web page, so
-  // in no list: the drag for it must not land on that cover either.
+  // What covers the list a quoted Scroll until would drag on iOS, as listCover answers. [drag] is the drag it would send,
+  // and [known] the last cover that it named over a list that iOS lists; [held] says that it waits for a cover. The known
+  // one may stay open behind a web page, so a drag for such a page needs a read that proves where it starts.
   const listCovered = async (
     target: Target,
     screen: Screen,
     drag: UntilDrag | undefined,
     held: boolean,
+    known: ListCover | undefined,
   ): Promise<ListCover | 'clear' | undefined> => {
     const reads = deps.coverReads;
     if (deps.platform !== 'ios' || !reads || target.quoted === undefined) return undefined;
     const listed = screen.elements.some(isScrollContainer);
+    const inPage = drag && !drag.list && iosLists(target, screen);
     // A cover that iOS left the list out for is gone once iOS lists the list, also when nothing tells more.
-    const untold = listed && !held ? 'clear' : undefined;
-    const asked = drag && (drag.list || held) ? listedDrag(drag, target, screen, reads) : undefined;
+    const untold = known && (held || inPage) ? known : listed ? 'clear' : undefined;
+    const asked = drag && (drag.list || known) && listedDrag(drag, target, screen, reads);
     if (listed && !asked) return untold;
     const layout = await layoutRead(reads);
-    return (layout && listCover(target, screen, layout, asked)) ?? untold;
+    const ask = (at?: ListedDrag) => layout && listCover(target, screen, layout, at);
+    const over = ask(asked?.list && asked);
+    if (over !== 'page') return over ?? untold;
+    return known && drag && !(asked && ask({ ...asked, list: undefined })) ? known : 'clear';
   };
   // The screenshot of a passed Wait, and whether another view may hide the element it counted.
   const coverNote = async (
@@ -8756,10 +8761,12 @@ async function walkBlockScoped(
               : undefined;
           // The cover named over the list, and since when: a loading or closing view may leave by itself. It holds until a
           // read shows it gone, since a drag would land on it.
-          let covered: { by: ListCover; since: number; listed?: boolean } | undefined = waited && {
+          let covered: { by: ListCover; since: number } | undefined = waited && {
             by: waited,
             since: -Infinity,
           };
+          // The last cover named over a list that iOS lists, also once a read let a drag go: the next may start elsewhere.
+          let known: ListCover | undefined;
           // The drag this step sends next, or the reason why it has none.
           const nextDrag = async (): Promise<UntilDrag | string> => {
             const target = item.until!;
@@ -8817,17 +8824,19 @@ async function walkBlockScoped(
             // A drag that expires before dispatch was never sent: the retry starts from this state.
             const unsent = { owner, beforeScroll, lastDrag };
             const listed = observation.screen.elements.some(isScrollContainer);
-            let next = listed && !waited ? await nextDrag() : undefined;
+            let next = (listed || known) && !waited ? await nextDrag() : undefined;
             const over = waited
               ? undefined
               : await listCovered(
                   item.until,
                   observation.screen,
                   typeof next === 'string' ? undefined : next,
-                  covered?.listed === true,
+                  covered !== undefined,
+                  known,
                 );
             if (over === 'clear') covered = undefined;
-            else if (over) covered = { by: over, since: covered?.since ?? deps.now(), listed };
+            else if (over) covered = { by: over, since: covered?.since ?? deps.now() };
+            if (covered && (listed || known)) known = covered.by;
             if (covered) {
               const until = Math.min(covered.since + WAIT_BUDGET_MS, deadline);
               if (deps.now() + WAIT_POLL_MS >= until) {

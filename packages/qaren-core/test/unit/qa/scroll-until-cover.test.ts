@@ -661,26 +661,30 @@ for (const [name, web] of [
 // The bug: the step named the clear view behind a web page that was loading. iOS then listed the target in that page, so
 // in no list, and the step asked no more: it gave up after 15 s, also when the clear view was gone.
 const namedView = overScreen('loading', CLEAR);
+const all =
+  (...covers: Cover[]): Cover =>
+  (state) =>
+    covers.forEach((cover) => cover(state));
+// Without a list the drag starts at 201,542, or at 201,332 for a target above.
+const LOADED: Frame = [0, 400, 402, 474];
+const LOWER: Frame = [0, 600, 402, 274];
 const webPage =
-  (frame: Frame, targetY = 2_000): Cover =>
+  (frame: Frame, targetY = 2_000, around: HostFact[4] = {}, own: HostFact[4] = {}): Cover =>
   (state) => {
-    const fading = { ...CLEAR, fade: 'unknown' } as const;
-    const panel = add(state, at(state, 'app-root'), 'RCTView', null, frame, fading);
-    add(state, panel, 'RNCWebView', null, frame);
+    const fading: HostFact[4] = { ...CLEAR, fade: 'unknown', ...around };
+    const panel = add(state, at(state, 'app-root'), 'RCTView', 'group', frame, fading);
+    add(state, panel, 'RNCWebView', null, frame, own);
     const page = state.rows.push([1, 'WebView', null, frame]) - 1;
     state.rows.push([page, 'StaticText', TARGET, [20, targetY, 90, 21]]);
   };
-const LOADED: Frame = [0, 400, 402, 474];
+const pageOver = (frame: Frame, targetY?: number) =>
+  uncovered(all(namedView, webPage(frame, targetY)));
 for (const [name, behind] of [
   ['over the clear view that the step has named', namedView],
   ['once the clear view that the step has named is gone', () => {}],
 ] as [string, Cover][])
   test(`a web page gets the drag for a target in it ${name}`, async () => {
-    const page = (targetY: number) =>
-      uncovered((state) => {
-        behind(state);
-        webPage(LOADED, targetY)(state);
-      });
+    const page = (targetY: number) => uncovered(all(behind, webPage(LOADED, targetY)));
     const [covered, loaded] = [await uncovered(namedView), await page(2_000)];
     const scrolled = await page(600);
     const { outcome, drags } = await walk(DOWN, (sent, ms) =>
@@ -688,22 +692,236 @@ for (const [name, behind] of [
     );
     assert.deepEqual([outcome, drags], ['pass', ['scroll down']]);
   });
-for (const [name, views] of [
-  ['lies over that page', [webPage(LOADED), namedView]],
-  ['takes the touch beside that page', [namedView, webPage([0, 600, 402, 274])]],
-] as [string, Cover[]][])
-  test(`a clear view that the step has named holds the drag for a target in a web page while it ${name}`, async () => {
-    const staying = await uncovered((state) => views.forEach((view) => view(state)));
-    await holds(await uncovered(namedView), staying, await uncovered(), 'the view "loading"');
-  });
-test('a clear view that the step has named holds the drag while a read loses the frame of a web page', async () => {
-  const less = await uncovered((state) => {
-    namedView(state);
-    webPage(LOADED)(state);
-  });
-  delete less.layout!.typography!.nodes.find(({ hostType }) => hostType === 'RNCWebView')!.rect;
-  await holds(await uncovered(namedView), less, await uncovered(), 'the view "loading"');
+
+test('a web page over a named view gets a drag down and one up, each after a read of its own', async () => {
+  const tall: Frame = [0, 200, 402, 674];
+  const pages = [await pageOver(tall), await pageOver(tall, -300), await pageOver(tall, 600)];
+  const covered = await uncovered(namedView);
+  const { outcome, drags } = await walk(
+    DOWN,
+    (sent, ms) => (ms < 2_000 ? covered : pages[sent]),
+    (deps) => {
+      const { scroll, coverReads } = deps;
+      let read = false;
+      deps.coverReads = {
+        ...coverReads!,
+        layout: (...asked) => {
+          read = true;
+          return coverReads!.layout(...asked);
+        },
+      };
+      deps.scroll = (...drag) => {
+        assert.ok(read, 'React was read since the last drag');
+        read = false;
+        return scroll(...drag);
+      };
+    },
+  );
+  assert.deepEqual([outcome, drags], ['pass', ['scroll down', 'scroll up']]);
 });
+
+// The view "group" is one element to iOS, which lists nothing of what it holds.
+const inGroup = (shown: Shown): Shown => {
+  const { hosts, typography } = shown.layout!;
+  const node = typography!.nodes[hosts.findIndex(({ testID }) => testID === 'group')];
+  node.accessibility = { ...node.accessibility!, accessible: 'true' };
+  return shown;
+};
+// None of these reads proves that the drag starts on a web page that it scrolls.
+const NO_PAGE: [string, Cover, ((shown: Shown) => void)?][] = [
+  ['it lies over that page', all(webPage(LOADED), namedView)],
+  ['it takes the touch beside that page', all(namedView, webPage(LOWER))],
+  [
+    'a view around that page keeps each touch for itself',
+    all(namedView, webPage(LOADED, 2_000, { pointerEvents: 'box-only' })),
+  ],
+  [
+    'the view around that page is faded out',
+    all(namedView, webPage(LOADED, 2_000, { fade: 'out' })),
+  ],
+  ['that page is in an accessible group', all(namedView, webPage(LOADED)), inGroup],
+  [
+    'only a web page in an accessible group is where the drag starts',
+    (state) => {
+      const group = [0, 400, 402, 200] as Frame;
+      namedView(state);
+      add(state, at(state, 'app-root'), 'RCTView', 'group', group, CLEAR);
+      add(state, at(state, 'group'), 'RNCWebView', null, group);
+      webPage(LOWER)(state);
+    },
+    inGroup,
+  ],
+  [
+    'only a web page in another tab is where the drag starts',
+    (state) => {
+      all(namedView, webPage(LOWER))(state);
+      add(state, beside(state, 'RNSTabsHostIOS', 'RNSTabsScreenIOS', 0), 'RNCWebView', null, FULL);
+    },
+  ],
+  [
+    'that page lets each touch through',
+    all(namedView, webPage(LOADED, 2_000, {}, { pointerEvents: 'none' })),
+  ],
+  [
+    'nothing takes a touch where the drag starts',
+    (state) => {
+      const root = at(state, 'app-root');
+      for (const [parent, , , , facts] of state.hosts)
+        if (parent === root) facts.pointerEvents = 'none';
+      webPage(LOADED, 2_000, {}, { pointerEvents: 'none' })(state);
+    },
+  ],
+  [
+    'a view that may draw something lies over that page',
+    all(namedView, webPage(LOADED), overScreen(null)),
+  ],
+  [
+    'a view of unknown opacity lies over that page',
+    all(namedView, webPage(LOADED), overScreen(null, { ...CLEAR, fade: 'unknown' })),
+  ],
+  [
+    'a read loses the frame of that page',
+    all(namedView, webPage(LOADED)),
+    ({ layout }) => {
+      const { nodes } = layout!.typography!;
+      delete nodes.find(({ hostType }) => hostType === 'RNCWebView')!.rect;
+    },
+  ],
+  [
+    'a read loses the frame of another view on the screen',
+    all(namedView, webPage(LOADED), overScreen('note', CLEAR)),
+    ({ layout }) => {
+      delete layout!.typography!.nodes.at(-1)!.rect;
+    },
+  ],
+  [
+    'React does not answer',
+    all(namedView, webPage(LOADED)),
+    (shown) => {
+      delete shown.layout;
+    },
+  ],
+];
+for (const [name, view, change] of NO_PAGE)
+  test(`a clear view that the step has named holds the drag for a target in a web page while ${name}`, async () => {
+    const shown = await uncovered(view);
+    change?.(shown);
+    await holds(await uncovered(namedView), shown, await uncovered(), 'the view "loading"');
+  });
+
+// The bug: one drag on the web page made the step forget the clear view, so the next one could land on that view.
+const STILL_NAMED =
+  /^SCROLL_CONTAINER_UNREACHABLE: the view "loading" covers the list .* so no (?:further )?drag was sent$/;
+for (const [name, later, expires] of [
+  ['begins lower after a drag', () => pageOver(LOWER)],
+  ['begins lower after a drag that expired before it was sent', () => pageOver(LOWER), true],
+  ['has passed the target, so that the next drag starts above it', () => pageOver(LOADED, -300)],
+  [
+    'was dragged and React no longer answers',
+    async () => ({ screen: (await pageOver(LOADED)).screen }),
+  ],
+] as [string, () => Promise<Shown>, true?][])
+  test(`a clear view that the step has named gets no drag once the web page ${name}`, async () => {
+    const [covered, loaded, moved] = [
+      await uncovered(namedView),
+      await pageOver(LOADED),
+      await later(),
+    ];
+    let expired = false;
+    const { drags, reason } = await walk(
+      DOWN,
+      (sent, ms) => (sent || expired ? moved : ms < 2_000 ? covered : loaded),
+      (deps) => {
+        const { scroll } = deps;
+        deps.scroll = async (...drag) => {
+          if (expires && !expired) {
+            expired = true;
+            await deps.sleep(20_000);
+          }
+          return scroll(...drag);
+        };
+      },
+    );
+    assert.deepEqual(drags, expires ? [] : ['scroll down']);
+    assert.match(reason, STILL_NAMED);
+  });
+
+test('a clear view that the step has named gets 15 s of its own to leave after a drag on a web page', async () => {
+  const [covered, loaded] = [await uncovered(namedView), await pageOver(LOADED)];
+  const [lower, scrolled] = [await pageOver(LOWER), await pageOver(LOADED, 600)];
+  const { outcome, drags } = await walk(DOWN, (sent, ms) => {
+    if (sent) return ms < 26_000 ? lower : scrolled;
+    return ms < 13_000 ? covered : loaded;
+  });
+  assert.deepEqual([outcome, drags], ['pass', ['scroll down']]);
+});
+
+test('a named view that lets a drag on the list go still gets none for a target in a web page', async () => {
+  const upper: Cover = (state) => {
+    add(state, at(state, 'app-root'), 'RCTView', 'loading', [0, 0, 402, 600], CLEAR);
+  };
+  const [covered, moved] = [await uncovered(namedView), await uncovered(upper)];
+  const opened = await uncovered(all(upper, webPage(LOWER)));
+  const { drags, reason } = await walk(DOWN, (sent, ms) =>
+    sent ? opened : ms < 2_000 ? covered : moved,
+  );
+  assert.deepEqual(drags, ['scroll down']);
+  assert.match(reason, STILL_NAMED);
+});
+
+test('a list gets its later drags once the named view has left, also when React no longer answers', async () => {
+  const [covered, open] = [await uncovered(namedView), await uncovered()];
+  const { drags, cause } = await walk(DOWN, (sent, ms) =>
+    sent ? { screen: open.screen } : ms < 2_000 ? covered : open,
+  );
+  assert.deepEqual([drags.length, cause], [6, 'scroll_target_absent']);
+});
+
+// iOS may leave the list out once a web page is open over it.
+for (const [name, frame, sent] of [
+  ['holds the drag for a target in a web page beside it', LOWER, []],
+  ['lets the drag go for a target in a web page over it', LOADED, ['scroll down']],
+] as [string, Frame, string[]][])
+  test(`a clear view that the step has named ${name} when iOS no longer lists the list`, async () => {
+    const page = async (targetY: number): Promise<Shown> => {
+      const state = recorded('list');
+      all(namedView, webPage(frame))(state);
+      const text: RowFact = [2, 'StaticText', TARGET, [20, targetY, 90, 21]];
+      return under(state, [1, 'WebView', null, frame], text);
+    };
+    const [covered, loaded] = [await uncovered(namedView), await page(2_000)];
+    const scrolled = await page(620);
+    const { drags, reason } = await walk(DOWN, (drag, ms) =>
+      drag ? scrolled : ms < 2_000 ? covered : loaded,
+    );
+    assert.deepEqual([drags, reason], [sent, sent.length ? '' : said('the view "loading"')]);
+  });
+
+test('a clear view named on a list that iOS drops and lists again holds the drag while React does not answer', async () => {
+  const state = recorded('list');
+  namedView(state);
+  const [covered, dropped] = [await uncovered(namedView), await under(state)];
+  const { drags, reason } = await walk(DOWN, (_, ms) =>
+    ms < 2_000 ? covered : ms < 4_000 ? dropped : { screen: covered.screen },
+  );
+  assert.deepEqual([drags, reason], [[], said('the view "loading"')]);
+});
+
+// The drag for the list lands on the named view, or on the web page that opened in it.
+for (const [name, frame, sent] of [
+  ['at its top holds the drag', [0, 60, 402, 200], 0],
+  ['where the drag starts gets the drags', FULL, 6],
+] as [string, Frame, number][])
+  test(`a clear view that the step has named, with a web page ${name}`, async () => {
+    const covered = await uncovered(namedView);
+    const loaded = await uncovered((state) => {
+      namedView(state);
+      add(state, at(state, 'loading'), 'RNCWebView', null, frame);
+    });
+    const { drags, reason } = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : loaded));
+    assert.equal(drags.length, sent);
+    if (!sent) assert.equal(reason, said('the view "loading"'));
+  });
 
 test('a React Native Modal that the list renders holds the drag while a read loses its frames', async () => {
   const state = recorded('list');
@@ -879,13 +1097,6 @@ const longListIn =
     const inner = add(state, holder(state), 'RCTScrollView', null, frame);
     add(state, inner, 'RCTScrollContentView', null, [0, frame[1], 402, 2_000]);
   };
-// The view "group" is one element to iOS, which lists nothing of what it holds.
-const inGroup = (shown: Shown): Shown => {
-  const { hosts, typography } = shown.layout!;
-  const node = typography!.nodes[hosts.findIndex(({ testID }) => testID === 'group')];
-  node.accessibility = { ...node.accessibility!, accessible: 'true' };
-  return shown;
-};
 // The testID that iOS and React share tells the pager from what else stands at its frame.
 const namedPager =
   (rows: number, cover: (state: Recorded, page: number) => void): Cover =>
@@ -1259,6 +1470,16 @@ test('a cover that React could tell only after a drag stops the next drag', asyn
   );
   assert.deepEqual(drags, ['scroll down']);
   assert.match(reason, /the view "qa-dim" covers the list .* so no further drag was sent$/);
+});
+
+// The target may be further down in the cover, as on a screen where the step has named none.
+test('a cover named while iOS lists no list gets the drags once iOS lists the target', async () => {
+  const state = recorded('list');
+  dialog('qa-dialog')(state);
+  const covered = await under(state);
+  const shown = await under(state, [1, 'Other', TARGET, [75, 900, 252, 20]]);
+  const { drags } = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : shown));
+  assert.equal(drags.length, 6);
 });
 
 // Screens where iOS lists no list either, and nothing tells that a view covers one or that a drag on it is lost.
