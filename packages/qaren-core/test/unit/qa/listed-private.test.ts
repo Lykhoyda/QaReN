@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 import { test } from 'node:test';
 import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
@@ -814,23 +815,60 @@ test('the reader ends only when its log has taken the last line', async (t) => {
 });
 
 test('a stored identity over two lines takes no third line of its write from the log', () => {
-  const privacy = new ObservedPrivacy(['Ann']);
+  const privacy = new ObservedPrivacy(['Marian']);
+  privacy.listTexts(['Robin Hood']);
   privacy.withholdScreens({ cause: 'run-policy', pictures: false });
-  privacy.maskStoredIdentities(['123']);
+  privacy.maskStoredIdentities(['123', '7\n']);
   const log = privacy.logMask();
   assert.equal(log('begin '), '');
   assert.equal(log('1\n23 left\nprogress\n'), '•••\n•••\nprogress\n');
   // Only the mask on the name makes the digits one identity: signs between digits do not part them.
-  assert.equal(log('1\nAnn23\nprogress\n'), '•••\nprogress\n');
+  assert.equal(log('1\nMarian23\nprogress\n'), '•••\nprogress\n');
+  assert.equal(log('begin '), '');
+  assert.equal(log('1\nMarian23\nprogress\nta'), '•••\n•••\nprogress\n');
+  assert.equal(log('il\n'), 'tail\n');
+  // Earlier masks move the identity in the masked text, and take line ends from it.
+  assert.equal(log('begin '), '');
+  assert.equal(log('Marian or 1\nMarian23\nprogress\n'), '•••\n•••\nprogress\n');
+  assert.equal(log('begin '), '');
+  assert.equal(log('Robin\nHood or 1\nMarian23\nprogress\n'), '•••\n•••\n•••\nprogress\n');
+  // An identity too short to be masked everywhere is masked in quotes, with the line's end in it.
+  assert.equal(log('step "7\n" by Mari'), '');
+  assert.equal(log('an left\n'), '•••\n•••\n');
 });
 
 test('blank lines add nothing to the first words that wait for the rest of a listed text', () => {
-  assert.deepEqual(lineEdges('Robin ', ' \u200b\n', ['Robin Hood']), [0, 'Robin ']);
+  assert.deepEqual(lineEdges('Robin ', ' \u200b\n', ['Robin Hood']), ['', 'Robin ']);
 });
+
+const linesOf = (text: string): string[] => text.split(/(?<=[\n\r])/);
+const hidden = (line: string): string => line.replace(/\S(?:.*\S)?/gu, '•••');
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+// Whether the log holds, in this order, each masked line or the raw lines it stands for hidden whole. A mask that covers a
+// line's end stands for more than one raw line.
+function linesAgree(raw: string[], masked: string[], shown: string[]): boolean {
+  if (!masked.length) return !raw.length && !shown.length;
+  const [line, ...rest] = masked;
+  const fits = new RegExp(`^${line.split('•••').map(literal).join('[^]+')}$`, 'u');
+  return raw.some((_, i) => {
+    const stoodFor = raw.slice(0, i + 1);
+    return (
+      fits.test(stoodFor.join('')) &&
+      [[line], stoodFor.map(hidden)].some(
+        (saved) =>
+          saved.every((one, at) => one === shown[at]) &&
+          linesAgree(raw.slice(i + 1), rest, shown.slice(saved.length)),
+      )
+    );
+  });
+}
 
 // The rule for core.log: a finished line leaves the reader as masks over each of its writes leave it, or with nothing of
 // it to read. The next step then reads what it always read, or finds nothing.
 test('every finished line of the log is masked write by write or hidden whole', (t) => {
+  assert.ok(linesAgree(['Robin\n', 'Robin\n'], ['•••\n', 'Robin\n'], ['•••\n', '•••\n']));
+  assert.ok(!linesAgree(['Robin\n', 'Robin\n'], ['•••\n', 'Robin\n'], ['Robin\n', '•••\n']));
   t.after(() => setRedactionKey(undefined));
   let state = 2385;
   const below = (most: number): number => {
@@ -839,7 +877,18 @@ test('every finished line of the log is masked write by write or hidden whole', 
   };
   const pick = <T>(list: readonly T[]): T => list[below(list.length)];
   const names = ['Robin', 'Hood', 'Li', 'Ann', 'Zoë', 'Bo', 'al', 'Moore', 'AB'];
-  const words = ['by', 'left', 'critical', 'xLi', 'Basic', 'token=', 'a private key', '1', '23'];
+  const words = [
+    'by',
+    'left',
+    'critical',
+    'xLi',
+    'café',
+    'Basic',
+    'token=',
+    'a private key',
+    '1',
+    '23',
+  ];
   const some = (most: number): string[] => [
     ...new Set(
       Array.from({ length: below(4) }, () =>
@@ -847,7 +896,6 @@ test('every finished line of the log is masked write by write or hidden whole', 
       ),
     ),
   ];
-  const linesOf = (text: string): string[] => text.split(/(?<=[\n\r])/);
   for (let run = 0; run < 3000; run += 1) {
     // Whole lines and one-word texts leave nothing to hide beyond the masks.
     const whole = run % 4 === 0;
@@ -867,21 +915,26 @@ test('every finished line of the log is masked write by write or hidden whole', 
       { length: 2 + below(10) },
       () => pick(below(3) ? names : words) + pick([' ', ' ', ' ', '', '\n', '\n  ', '\r\n']),
     ).join('');
-    const cuts = Array.from({ length: below(4) }, () => below(text.length)).sort((a, b) => a - b);
+    const sent = Buffer.from(text);
+    const inLetters = [...sent.keys()].filter((at) => (sent[at] & 0xc0) === 0x80);
+    const cuts = Array.from({ length: below(4) }, () =>
+      inLetters.length && below(2) ? pick(inLetters) : below(sent.length),
+    ).sort((a, b) => a - b);
     const writes = whole
-      ? linesOf(text)
-      : [0, ...cuts].map((from, i) => text.slice(from, cuts[i] ?? text.length));
+      ? linesOf(text).map((line) => Buffer.from(line))
+      : [0, ...cuts].map((from, i) => sent.subarray(from, cuts[i] ?? sent.length));
+    const alone = writes.map((write) => write.toString());
+    const letters = new StringDecoder('utf8');
     const log = privacy.logMask();
-    const shown = writes.map((write) => log(write)).join('') + log('', true);
-    const masked = writes.map((write) => privacy.redact(write)).join('');
-    const facts = JSON.stringify({ key, listed, inputs, typed, writes, masked, shown });
-    if (whole) assert.equal(shown.replaceAll('[private key]', ''), masked, facts);
-    let next = 0;
-    // The mention that makes the next step withhold the whole log stands before its line.
-    for (const line of linesOf(shown.replaceAll('[private key]', '')))
-      if (/[^•\s]/u.test(line)) {
-        next = linesOf(masked).indexOf(line, next) + 1;
-        assert.ok(next, facts);
-      }
+    const shown = writes
+      .map((write, i) => log(alone[i], letters.write(write)))
+      .concat(log('', letters.end(), true))
+      .join('')
+      // The mention that makes the next step withhold the whole log stands before its line.
+      .replaceAll('[private key]', '');
+    const masked = alone.map((write) => privacy.redact(write)).join('');
+    const facts = JSON.stringify({ key, listed, inputs, typed, alone, masked, shown });
+    if (whole) assert.equal(shown, masked, facts);
+    assert.ok(linesAgree(linesOf(alone.join('')), linesOf(masked), linesOf(shown)), facts);
   }
 });

@@ -266,19 +266,18 @@ export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
     const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
     if (withheld()) {
       // What still waited is dropped.
-      masked('', true);
+      masked('', '', true);
       return write(WITHHELD_WRITE, callback);
     }
-    if (typeof chunk === 'string') return write(masked(chunk), callback);
-    if (!(chunk instanceof Uint8Array))
+    if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array))
       return Reflect.apply(write, process.stderr, [chunk, ...args]);
-    // The end of a character that a write cut is a piece of its own, so what follows it is read as the start of a write.
-    const cut = (chunk[0] & 0xc0) === 0x80 ? 1 : 0;
-    const text = bytes.write(chunk);
-    return write(masked(text.slice(0, cut)) + masked(text.slice(cut)), callback);
+    const data = Buffer.from(chunk);
+    // A letter that a write cut is saved as each write alone reads it. The whole letter can part or join words, so it only
+    // says what else to hide.
+    return write(masked(data.toString(), bytes.write(data)), callback);
   }) as typeof process.stderr.write;
   drainCoreLog = (done) => {
-    const rest = masked(bytes.end(), true);
+    const rest = masked('', bytes.end(), true);
     return write(rest && withheld() ? WITHHELD_WRITE : rest, done);
   };
   // For an end that waits for nothing, such as a stopped walk's deadline: the pipe takes what it has room for.

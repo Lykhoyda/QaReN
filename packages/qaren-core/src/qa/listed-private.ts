@@ -193,10 +193,10 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
   });
 }
 
-// How much of a line's start goes on with a listed text that began in the text before it, and the first words of a listed
-// text that the line ends with, that text included. One space follows them for the break, so blank lines do not add up.
+// The start of a line as far as it goes on with a listed text that began in the text before it, and the first words of a
+// listed text that the line ends with, that text included. One space follows them for the break, so blank lines do not add up.
 // open_start in listed.rs finds them by the same rule.
-export function lineEdges(open: string, line: string, names: readonly string[]): [number, string] {
+export function lineEdges(open: string, line: string, names: readonly string[]): [string, string] {
   const text = open + line;
   const over = listedSpans(open && text, names).filter(({ start }) => start < open.length);
   const folded = fold(names.length ? text : '');
@@ -211,7 +211,7 @@ export function lineEdges(open: string, line: string, names: readonly string[]):
       first = Math.min(first, starts[at]);
     }
   const on = Math.max(0, ...over.map(({ end }) => end - open.length));
-  return [on, first < text.length ? `${text.slice(first, ends[end - 1])} ` : ''];
+  return [line.slice(0, on), first < text.length ? `${text.slice(first, ends[end - 1])} ` : ''];
 }
 
 // Every text the read reports for a view that has any part on screen. A view React alone reports has no position.

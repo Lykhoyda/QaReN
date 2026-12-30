@@ -3798,8 +3798,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[b"Hello Robin", b" Hood left\n"], "•••\n"),
         (&[b"Hello Rob", b"in Hood left\n"], "•••\n"),
         (&[b"Hello Zo\xc3", b"\xab Hood left\n"], "•••\n"),
-        // First words of a name, whole again, so the log step knows them.
-        (&[b"by Zo\xc3", b"\xab\n", b"today\n"], "by •••\ntoday\n"),
+        (&[b"by Zo\xc3", b"\xab\n", b"today\n"], "•••\ntoday\n"),
         (&[b"by Rob", b"in\nHood left\n"], "•••\n•••\n"),
         (&[b"no name", b" here\n"], "no name here\n"),
         (&[b"Hello Robin\n", b"Hood left\n"], "•••\n•••\n"),
@@ -3938,6 +3937,22 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[b"by Ro", b"bin Basic SAMPLE left\n"], "•••\n"),
     ];
     let announcing: &[&str] = &["Robin", "Robin Basic", "Robin Bearer", "Robin token="];
+    // Each half of a letter that two writes cut is saved as a sign of its own, as each write alone reads it.
+    let parted: &[Cut] = &[
+        (
+            &[b"by caf\xc3", b"\xa9Al\n", b"Moore left\n"],
+            "by caf\u{fffd}\u{fffd}•••\n••• left\n",
+        ),
+        (
+            &[b"by Al\n", b"Bo\xc3", b"\xa9 left\n"],
+            "by •••\n•••\u{fffd}\u{fffd} left\n",
+        ),
+        (&[b"caf\xc3", b"\xa9 left\n"], "caf\u{fffd}\u{fffd} left\n"),
+    ];
+    let parted_input: &[Cut] = &[(
+        &[b"by caf\xc3", b"\xa9Al\n", b"Moore left\n"],
+        "by caf\u{fffd}\u{fffd}•••\n•••\n",
+    )];
     // The log step keeps a line of 65,535 bytes with its break and drops a longer one.
     let long = |start: &str, bytes: usize| -> Vec<u8> {
         let end = " Robin\n";
@@ -4000,6 +4015,9 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         ),
         (&[], &["Robin Hood"], token),
         (&["van"], &["Robin van Hood"], masked_beside_token),
+        (&[], &["Al Moore", "Al Bo"], parted),
+        (&["zebra-quartz-7741"], &["Al Moore", "Al Bo"], parted),
+        (&["Moore"], &["Al Moore"], parted_input),
         (&[], announcing, announced),
         (&["zebra-quartz-7741"], announcing, announced),
     ];
