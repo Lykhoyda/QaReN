@@ -91,8 +91,7 @@ pub(crate) fn is_blank_key(key: &str) -> bool {
 }
 
 pub fn redact_known_key(raw: &str, key: Option<&str>) -> String {
-    // Masking a blank key would replace every space or line break.
-    let Some(key) = key.filter(|k| !is_blank_key(k)) else {
+    let Some(key) = key.filter(|k| !k.is_empty()) else {
         return raw.to_string();
     };
     let encoded = serde_json::to_string(key).unwrap_or_default();

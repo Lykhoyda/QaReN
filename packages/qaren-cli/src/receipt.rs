@@ -187,7 +187,7 @@ pub struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mock: Option<crate::mock_scenario::MockSummary>,
     pub next_action: String,
-    // Selects the value-by-value key masking, which only the receipt a dry run plans needs to stay readable.
+    // Selects the value-by-value key masking, which keeps a dry run's receipt readable.
     #[serde(skip)]
     pub(crate) dry_run: bool,
 }

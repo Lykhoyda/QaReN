@@ -293,6 +293,12 @@ pub fn validate_boot_device(
 pub fn run(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let inputs = crate::redact::capture_input_scope()
         .unwrap_or_else(|| std::sync::Arc::new(crate::redact::InputValues::capture()));
+    // A dry run takes a blank key for none: masking it would rewrite every space of its answer.
+    if req.dry_run
+        && std::env::var("TYPESAFE_API_KEY").is_ok_and(|key| crate::redact::is_blank_key(&key))
+    {
+        crate::redact::set_redaction_key(None);
+    }
     crate::redact::with_input_scope(inputs, || run_scoped(runner, req))
 }
 
@@ -367,6 +373,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     }
     receipt.preflight_jev = preflight_jev;
     receipt.machine = named;
+    receipt.dry_run = req.dry_run;
     crate::commands::finish_host(runner, &mut receipt, host_start, &helpers);
     receipt
 }
@@ -491,7 +498,6 @@ fn dry_run_receipt(
         "planned",
         timefmt::iso8601_utc(runner.now_epoch_ms()),
     );
-    receipt.dry_run = true;
     let mut not_checked = not_checked.to_string();
     if req.app_file.is_some() {
         not_checked.push_str(NOT_CHECKED_APK);

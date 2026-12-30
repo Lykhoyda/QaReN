@@ -1675,7 +1675,6 @@ fn a_recorder_writes_nothing_through_a_log_that_leads_elsewhere() {
     assert!(!elsewhere.join("commands.log").exists());
 }
 
-// Intent: the dry run gives the refusal the run gives, and without a model key it names the lines the model must read.
 // Only a dry run's receipt keeps field names a key spells; every other receipt masks them.
 #[test]
 fn a_normal_receipt_masks_a_model_key_that_spells_a_field_name() {
@@ -1691,6 +1690,41 @@ fn a_normal_receipt_masks_a_model_key_that_spells_a_field_name() {
     assert!(receipt.get("commands_executed").is_none(), "{receipt}");
 }
 
+// Only a dry run masks a key value by value and takes a blank one for none; other runs mask over the whole text.
+#[test]
+fn a_refused_dry_run_keeps_its_format_and_an_ordinary_run_masks_a_blank_key() {
+    let app = OfflineApp::new("1. Wait for \"Claims\"\n");
+    let refused = ["--config", "missing.yaml"];
+    let dry = [&refused[..], &["--dry-run"]].concat();
+    // A key that equals a number in the receipt would break its format if masked over the whole text.
+    let count = receipt_of(&app.check(&dry))["commands_executed"]
+        .as_u64()
+        .unwrap();
+    for key in [count.to_string(), " ".to_string()] {
+        let output = app
+            .check_command(&dry)
+            .env("TYPESAFE_API_KEY", &key)
+            .output()
+            .unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(receipt["result"], "failed", "{key:?} {receipt}");
+        assert_eq!(receipt["commands_executed"], count, "{key:?} {receipt}");
+        let next = receipt["next_action"].as_str().unwrap();
+        assert!(next.contains(' '), "{key:?} {receipt}");
+    }
+    let status = ["status", "no-such-run", "--json"];
+    for mut command in [
+        app.check_command(&refused),
+        app.command("test-app", &status),
+    ] {
+        let output = command.env("TYPESAFE_API_KEY", " ").output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(said.contains("[REDACTED_SECRET]"), "{said}");
+        assert!(!said.contains(' '), "{said}");
+    }
+}
+
+// Intent: the dry run gives the refusal the run gives, and without a model key it names the lines the model must read.
 #[test]
 fn a_development_build_dry_run_refuses_what_the_run_refuses() {
     for (plan, code, says) in [
