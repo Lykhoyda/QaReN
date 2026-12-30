@@ -230,7 +230,7 @@ test('the Android client shows the list a snapshot it answered and one it recove
   for (const lost of [false, true]) {
     const privacy = new ObservedPrivacy();
     privacy.listTexts(['Robin']);
-    observeSnapshots((seen) => privacy.watchSnapshot(seen, 3));
+    observeSnapshots((seen) => seen && privacy.watchSnapshot(seen, 3));
     _setAndroidRunnerStateForTest({
       schemaVersion: 1,
       hostPort: 22111,

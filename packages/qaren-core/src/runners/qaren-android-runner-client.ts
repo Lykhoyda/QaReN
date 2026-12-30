@@ -2381,9 +2381,10 @@ export function withSingleNativeRead<T>(operation: () => Promise<T>): Promise<T>
 }
 
 async function postCommandWithRecovery(
-  body: {
+  requested: {
     command?: unknown;
     keyboardWaitMs?: unknown;
+    labelProvenance?: unknown;
     includeToast?: unknown;
   },
   qaContext?: QaDispatchContext,
@@ -2391,6 +2392,11 @@ async function postCommandWithRecovery(
 ): Promise<{ resp: RunnerResponse; recovery?: TransportRecovery }> {
   const state = runnerState;
   if (!state) throw new Error('qaren-android-runner not started');
+  // A run with a private list reads the toast with every snapshot, whoever takes it. Its caller gets a toast only when it
+  // asked for one itself, so the list changes no check and no echo rule.
+  const listed =
+    requested.command === 'snapshot' && !requested.labelProvenance && snapshotsObserved();
+  const body = listed ? { ...requested, includeToast: true } : requested;
   const commandId = generateCommandId();
   const timeoutMs = commandTimeoutMs(body);
   try {
@@ -2406,6 +2412,8 @@ async function postCommandWithRecovery(
     };
   } catch (err) {
     throwIfCancelled();
+    // The runner's journal keeps no snapshot, so the toast of a lost reply is gone.
+    if (listed) noteSnapshotReply(undefined, true);
     if (err instanceof QaDispatchError) throw err;
     const message = err instanceof Error ? err.message : String(err);
     if (!isAmbiguousTransportFailure(message)) throw err;
@@ -2415,7 +2423,7 @@ async function postCommandWithRecovery(
     );
     if (decision.action === 'return-recovered') {
       return {
-        resp: noteSnapshotReply(decision.response as RunnerResponse, body.includeToast === true),
+        resp: noteSnapshotReply(decision.response as RunnerResponse),
         recovery: { commandId, outcome: decision.outcome },
       };
     }
@@ -3328,13 +3336,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   const body: Record<string, unknown> = { command: args.command };
   if (qaReadOnly) {
     body.qaReadOnly = true;
-    // A run with a private list reads the toast with every screen. Its caller gets one only when it asked itself, so the
-    // list changes no check and no echo rule.
-    if (
-      args.includeToast === true ||
-      (args.command === 'snapshot' && !args.labelProvenance && snapshotsObserved())
-    )
-      body.includeToast = true;
+    if (args.includeToast === true) body.includeToast = true;
   }
   if (edgeScoped && edgeCapable) body.qaFrontEdge = true;
   if (presenceRequested) {

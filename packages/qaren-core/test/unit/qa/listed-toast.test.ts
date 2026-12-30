@@ -21,13 +21,24 @@ const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.m
 type Toast = Record<string, unknown> | null;
 interface Case {
   listed?: string[];
-  // The answer of every snapshot during the plan, and of those before its first line.
+  // The answer of every snapshot from this plan line on; a snapshot of an earlier line finds no toast.
   toast: Toast;
-  before?: Toast;
+  from?: number;
+  // The answers of the snapshots before the first line, each this long after the one before it: while the dev overlays
+  // are cleared, which the clip never shows, and after that.
+  clearing?: Look[];
+  opened?: Look[];
+  // Recovery hides the dev menu once during the first line, and its snapshots get this answer or are refused.
+  menu?: Toast | 'refused';
   typed?: string[];
-  // Each snapshot's own reply is lost, and the reader hands it out again when asked.
+  // Each snapshot's first reply is lost. The reader's journal keeps no snapshot, so it is taken again, too late for the
+  // toast.
   lost?: true;
   plan?: string;
+}
+interface Look {
+  toast: Toast;
+  afterMs?: number;
 }
 interface Outcome {
   // What a list must leave alone.
@@ -54,7 +65,22 @@ function walk(cases: Case[]): Outcome[] {
     await edge(${JSON.stringify(moduleUrl('cdp/discovery'))}, {waitForExactPortTargets: async () => {}});
     await edge(${JSON.stringify(moduleUrl('qa/prove'))}, {
       prove: async () => ({ok: true, scriptURL: 'http://127.0.0.1:8081/index.bundle', appModules: 3})});
-    await edge(${JSON.stringify(moduleUrl('handlers/dev-settings'))}, {clearDevOverlays: async () => okResult({})});
+    // The clock moves only with the looks, so that how long a toast has been gone does not depend on the computer.
+    let toast, elapsed = performance.now();
+    performance.now = () => elapsed;
+    const look = async (looks, snapshot) => {
+      for (const one of looks ?? []) {
+        toast = one.toast;
+        elapsed += one.afterMs ?? 0;
+        await snapshot();
+      }
+    };
+    let clearing;
+    await edge(${JSON.stringify(moduleUrl('handlers/dev-settings'))}, {
+      clearDevOverlays: async (overlays) => {
+        await look(clearing, overlays.observeDevOverlay);
+        return okResult({});
+      }});
     const {CDPClient} = await import(${JSON.stringify(moduleUrl('cdp-client'))});
     CDPClient.prototype.connectExact = async function () {
       Object.defineProperty(this, 'isConnected', {value: true, configurable: true});
@@ -81,28 +107,36 @@ function walk(cases: Case[]): Outcome[] {
     ];
     const outcomes = [];
     for (const one of ${JSON.stringify(cases)}) {
-      let toast = one.before === undefined ? {state: 'absent'} : one.before;
+      toast = {state: 'absent'};
+      clearing = one.clearing;
       let generation = 0;
+      let retried = false;
       const asked = [];
-      const kept = new Map();
       android._setFetchForTest(async (url, init) => {
         if (String(url).endsWith('/health'))
           return Response.json({ok: true, protocolVersion: protocol.RUNNER_PROTOCOL_VERSION,
             runnerVersion: protocol.getPluginVersion(), commands: protocol.REQUIRED_ANDROID_COMMANDS,
             capabilities: [...protocol.REQUIRED_ANDROID_FEATURES, 'QA_READ_ONLY_V1']});
         const body = JSON.parse(String(init.body));
-        if (body.command === 'status')
+        if (body.command === 'status') {
+          retried = true;
           return Response.json({ok: true, v: protocol.RUNNER_PROTOCOL_VERSION,
-            data: {commandId: body.commandId, state: 'completed', result: kept.get(body.commandId)}});
+            data: {commandId: body.commandId, state: 'completed'}});
+        }
         if (body.command !== 'snapshot') return Response.json({ok: true, data: {}});
         asked.push(body.includeToast === true);
+        const menu = one.menu !== undefined && body.qaReadOnly !== true;
+        if (menu && one.menu === 'refused')
+          return Response.json({ok: false, v: protocol.RUNNER_PROTOCOL_VERSION,
+            error: {code: 'COMMAND_FAILED', message: 'the snapshot could not be taken'}});
+        if (one.lost && !retried) throw new Error('socket hang up');
+        const shown = one.lost ? {state: 'absent'} : menu ? one.menu : toast;
+        retried = false;
         generation += 1;
-        const reply = {ok: true, v: protocol.RUNNER_PROTOCOL_VERSION, data: {nodes, truncated: false,
-          normalizationDroppedNodes: 0, snapshotGeneration: generation, pointScale: 2.75, keyboardVisible: false,
-          ...(body.includeToast === true && toast ? {toast} : {})}};
-        if (!one.lost) return Response.json(reply);
-        kept.set(body.commandId, reply);
-        throw new Error('socket hang up');
+        return Response.json({ok: true, v: protocol.RUNNER_PROTOCOL_VERSION, data: {nodes, truncated: false,
+          normalizationDroppedNodes: 0,
+          ...(body.qaReadOnly ? {snapshotGeneration: generation, pointScale: 2.75, keyboardVisible: false} : {}),
+          ...(body.includeToast === true && shown ? {toast: shown} : {})}});
       });
       android._setAndroidRunnerStateForTest({hostPort: 22089, devicePort: 22089, pid: process.pid, deviceId,
         bundleId: appId, startedAt: 'now', protocolVersion: protocol.RUNNER_PROTOCOL_VERSION});
@@ -124,16 +158,28 @@ function walk(cases: Case[]): Outcome[] {
           ? android.runAndroid({command: 'snapshot', bundleId: appId, deviceId, ...args})
           : okResult({}),
         undefined, async () => 41, async () => undefined, async () => ({status: 'deferred', ms: 0}));
-      if (one.before !== undefined) await session.deps.hideDevMenu();
-      toast = one.toast;
+      await look(one.opened, () => session.deps.hideDevMenu());
+      toast = {state: 'absent'};
       asked.length = 0;
       const pictures = [];
-      const capture = session.deps.captureScreen;
+      const {captureScreen: capture, continuityLine} = session.deps;
+      let hidden = one.menu === undefined;
       const ledger = await runPlan(blocks, {...session.deps,
+        continuityLine: (line) => {
+          if (line >= (one.from ?? 1)) toast = one.toast;
+          continuityLine(line);
+        },
         now: () => now,
         sleep: async (ms) => { now += ms; },
         screenshot: async (name) => { pictures.push(name); return name; },
-        captureScreen: (options) => { now += 100; return capture(options); }});
+        captureScreen: async (options) => {
+          now += 100;
+          if (!hidden) {
+            hidden = true;
+            await session.deps.hideDevMenu();
+          }
+          return capture(options);
+        }});
       await session.close();
       outcomes.push({
         run: {verdict: ledger.verdict, steps: ledger.steps.map((s) => [s.line, s.outcome].join(' ')), pictures,
@@ -177,30 +223,36 @@ function walk(cases: Case[]): Outcome[] {
 }
 
 const TULIP: Toast = { state: 'shown', text: 'Tulip total' };
-const ABSENCE = '1. Wait for "note-screen"\n✓ "Tulip total" is not on screen\n';
+const GONE: Toast = { state: 'absent' };
+const ABSENCE = '1. Wait for "note-screen"\n✓ "Board ready"\n✓ "Tulip total" is not on screen\n';
 const LIST = ['Tulip total'];
 const seenAt = (line: number) => ({ source: 'listed-text', line });
 
-test('a listed text in a toast holds the clip on any read, also one of an absence check, and changes no verdict', () => {
-  const [plain, listed, plainAbsence, listedAbsence] = walk([
-    { toast: TULIP },
-    { toast: TULIP, listed: LIST },
-    { toast: TULIP, plan: ABSENCE },
-    { toast: TULIP, plan: ABSENCE, listed: LIST },
-  ]);
+test('a listed text in a toast holds the clip on any read and changes no verdict', () => {
+  const [plain, listed] = walk([{ toast: TULIP }, { toast: TULIP, listed: LIST }]);
   assert.equal(plain.run.verdict, 'PASS');
   assert.equal(plain.video, 'eligible');
   assert.equal(listed.video, 'withheld-privacy');
   assert.deepEqual(listed.cause, { reason: 'listed-private', ...seenAt(1) });
-  // The CLI keeps the failing step's picture back whenever the ledger names a sighting or an unread line.
   assert.deepEqual(listed.listed, { texts: 1, seen: seenAt(1) });
   assert.deepEqual(listed.run, plain.run);
+});
 
-  assert.equal(plainAbsence.run.verdict, 'FAIL');
-  assert.deepEqual(listedAbsence.run, plainAbsence.run);
-  assert.match(listedAbsence.failure, /is still on screen in a toast/);
-  assert.equal(listedAbsence.video, 'withheld-privacy');
-  assert.deepEqual(listedAbsence.listed, { texts: 1, seen: seenAt(1) });
+test('a toast that only the read of a failing absence check meets holds the clip and the picture of that failure', () => {
+  const [plain, listed] = walk([
+    { toast: TULIP, from: 3, plan: ABSENCE },
+    { toast: TULIP, from: 3, plan: ABSENCE, listed: LIST },
+  ]);
+  assert.equal(plain.run.verdict, 'FAIL');
+  assert.deepEqual(plain.run.steps, ['1 pass', '2 pass', '3 fail']);
+  assert.equal(plain.video, 'eligible');
+  assert.deepEqual(listed.run, plain.run);
+  assert.match(listed.failure, /is still on screen in a toast/);
+  assert.equal(listed.video, 'withheld-privacy');
+  assert.deepEqual(listed.cause, { reason: 'listed-private', ...seenAt(3) });
+  // The CLI keeps the failing step's picture back whenever the ledger names a sighting or an unread line.
+  assert.ok(listed.run.pictures.length > 0);
+  assert.deepEqual(listed.listed, { texts: 1, seen: seenAt(3) });
 });
 
 test('a toast that waits its turn counts as seen, and other words or no toast keep the clip', () => {
@@ -208,7 +260,7 @@ test('a toast that waits its turn counts as seen, and other words or no toast ke
     { toast: { state: 'shown', text: 'Saved', queuedTexts: ['Tulip total'] }, listed: LIST },
     { toast: { state: 'pending', text: 'Tulip total' }, listed: LIST },
     { toast: { state: 'shown', text: 'Saved', queuedTexts: ['Copied'] }, listed: LIST },
-    { toast: { state: 'absent' }, listed: LIST },
+    { toast: GONE, listed: LIST },
   ]);
   for (const one of [queued, pending]) {
     assert.deepEqual(one.listed, { texts: 1, seen: seenAt(1) });
@@ -225,6 +277,7 @@ test('a toast that cannot be read, or that the reader leaves out, counts as a re
     { state: 'unreadable', reason: 'custom' },
     { state: 'unreadable', reason: 'probe-unavailable' },
     { state: 'shown', text: 'Saved', queuedUnreadable: true },
+    { state: 'shown', text: 'Saved', queuedTexts: 'Tulip total' },
     { state: 'somewhere' },
     null,
   ];
@@ -236,15 +289,42 @@ test('a toast that cannot be read, or that the reader leaves out, counts as a re
   });
 });
 
-test('a toast counts on a snapshot from before the first line and on one whose reply came back late', () => {
-  const [before, late] = walk([
-    { before: TULIP, toast: { state: 'absent' }, listed: LIST },
-    { toast: TULIP, listed: LIST, lost: true },
+test('a queue the reader garbled leaves the absence check that reads it as it was', () => {
+  const saved = { state: 'shown', text: 'Saved' };
+  const garbled = { ...saved, queuedTexts: 'Tulip total' };
+  const [alone, plain, listed] = walk([
+    { toast: saved, plan: ABSENCE },
+    { toast: garbled, plan: ABSENCE },
+    { toast: garbled, plan: ABSENCE, listed: LIST },
   ]);
-  for (const one of [before, late]) {
-    assert.equal(one.run.verdict, 'PASS', one.failure);
-    assert.deepEqual(one.listed, { texts: 1, seen: seenAt(1) });
+  assert.equal(plain.failure, alone.failure);
+  for (const one of [plain, listed]) assert.deepEqual(one.run, alone.run);
+  assert.deepEqual(listed.listed, { texts: 1, unread: { line: 1 } });
+});
+
+test('a snapshot that never brought its toast back counts as unread, however clean the one taken after it is', () => {
+  const [plain, lost, refused] = walk([
+    { toast: TULIP, lost: true },
+    { toast: TULIP, lost: true, listed: LIST },
+    { toast: GONE, menu: 'refused', listed: LIST },
+  ]);
+  assert.equal(plain.run.verdict, 'PASS', plain.failure);
+  assert.deepEqual(lost.run, plain.run);
+  for (const one of [lost, refused]) {
+    assert.deepEqual(one.listed, { texts: 1, unread: { line: 1 } });
+    assert.deepEqual(one.cause, { reason: 'listed-unread', line: 1 });
   }
+});
+
+test('a toast that only the snapshots of hiding the dev menu meet during a step counts, and the step stays the same', () => {
+  const [plain, listed] = walk([
+    { toast: GONE, menu: TULIP },
+    { toast: GONE, menu: TULIP, listed: LIST },
+  ]);
+  assert.equal(plain.run.verdict, 'PASS', plain.failure);
+  assert.deepEqual(listed.run, plain.run);
+  assert.deepEqual(listed.listed, { texts: 1, seen: seenAt(1) });
+  assert.equal(listed.video, 'withheld-privacy');
 });
 
 test('without a list no read asks for a toast, and one read for the list alone is no echo of a typed value', () => {
@@ -260,28 +340,50 @@ test('without a list no read asks for a toast, and one read for the list alone i
   assert.equal(listed.video, 'eligible');
 });
 
-// After a saved login the clip starts on the newest look at the screen. Android draws a toast for a moment longer than
-// it reports it, so the look right after it was reported can still show it.
-test('a clip that starts on a toast, or right after the last read of one, is held, and a later one is not', () => {
-  const nodes = [
-    { index: 0, type: 'StaticText', label: 'Home', rect: { x: 0, y: 0, width: 9, height: 9 } },
-  ];
-  const at = (...toasts: Toast[]) => {
+// The clip starts once the dev overlays are cleared. Android draws a toast for a moment longer than it reports it:
+// 500 ms on Android 10 and older, half of that since.
+test('a toast from before the first line counts while the clip can still show it, by time and not by the number of looks', () => {
+  const quick = [{ toast: TULIP }, { toast: GONE }, { toast: GONE }, { toast: GONE }];
+  const [shown, fading, faded, opened, late] = walk([
+    { toast: GONE, listed: LIST, clearing: [{ toast: TULIP }] },
+    { toast: GONE, listed: LIST, clearing: quick },
+    { toast: GONE, listed: LIST, clearing: [...quick, { toast: GONE, afterMs: 600 }] },
+    { toast: GONE, listed: LIST, opened: [...quick, { toast: GONE, afterMs: 600 }] },
+    { toast: GONE, listed: LIST, lost: true, clearing: [{ toast: GONE }] },
+  ]);
+  for (const one of [shown, fading, opened]) {
+    assert.equal(one.run.verdict, 'PASS', one.failure);
+    assert.deepEqual(one.listed, { texts: 1, seen: seenAt(1) });
+  }
+  assert.deepEqual(faded.listed, { texts: 1 });
+  assert.equal(faded.video, 'eligible');
+  assert.deepEqual(late.listed, { texts: 1, unread: { line: 1 } });
+});
+
+test('a clip that starts after a saved login is held while a toast from before it can still show', () => {
+  const at = (...looks: Look[]) => {
+    let now = 0;
     const privacy = new ObservedPrivacy();
-    privacy.listTexts(LIST);
-    for (const toast of toasts) {
-      privacy.watchSnapshot(nodes, 3, toast as never);
+    privacy.listTexts(LIST, () => now);
+    for (const { toast, afterMs = 0 } of looks) {
+      now += afterMs;
+      privacy.watchToast(toast as never, 3);
       privacy.watchRead(screen([element('@home', 'Home')]), 3);
     }
     privacy.startWindow(5);
     return privacy.listedCause('window');
   };
-  const gone = { state: 'absent' };
-  assert.deepEqual(at(gone, TULIP), { reason: 'listed-private', ...seenAt(5) });
-  assert.deepEqual(at(TULIP, gone), { reason: 'listed-private', ...seenAt(5) });
-  assert.deepEqual(at({ state: 'unreadable', reason: 'custom' }), {
+  const seen = { reason: 'listed-private', ...seenAt(5) };
+  const custom = { state: 'unreadable', reason: 'custom' };
+  assert.deepEqual(at({ toast: GONE }, { toast: TULIP }), seen);
+  assert.deepEqual(at({ toast: TULIP }, { toast: GONE, afterMs: 2_000 }), seen);
+  assert.deepEqual(
+    at({ toast: TULIP }, { toast: GONE, afterMs: 100 }, { toast: GONE, afterMs: 100 }),
+    seen,
+  );
+  assert.deepEqual(at({ toast: custom }, { toast: GONE, afterMs: 100 }), {
     reason: 'listed-unread',
     line: 5,
   });
-  assert.equal(at(TULIP, gone, gone), undefined);
+  assert.equal(at({ toast: TULIP }, { toast: GONE }, { toast: GONE, afterMs: 500 }), undefined);
 });

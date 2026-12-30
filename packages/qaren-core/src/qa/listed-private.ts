@@ -274,16 +274,21 @@ interface Findings {
   unread?: number;
 }
 
+// How long Android 10 and older draw a toast after they stop reporting it. Newer versions take half of that.
+const TOAST_FADE_MS = 500;
+
 // What the reads of a run found, by plan line: in the whole run, since the published clip starts, and on the newest look.
 export class ListedTexts {
   private run: Findings = {};
   private window: Findings = {};
   private latest: Findings = {};
-  // The newest two answers about the app's toast. Android draws a toast for about 250 ms after it stops reporting it, so
-  // the screen of the newest answer can still show the toast of the one before.
-  private toasts: Findings[] = [];
+  // Until when the screen can show a toast in which a read found this: no end while the newest answer still has it.
+  private readonly toastUntil = { seen: -Infinity, unread: -Infinity };
 
-  constructor(readonly texts: readonly string[]) {}
+  constructor(
+    readonly texts: readonly string[],
+    private readonly now = () => performance.now(),
+  ) {}
 
   read(screen: Screen, line: number): void {
     const complete = (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete';
@@ -291,47 +296,67 @@ export class ListedTexts {
       ...(this.lists(textsOnScreen(screen)) ? { seen: line } : {}),
       ...(complete ? {} : { unread: line }),
     };
-    this.keep();
+    this.keep(this.latest);
   }
 
   failedRead(line: number): void {
     this.latest = { unread: line };
-    this.keep();
+    this.keep(this.latest);
   }
 
   // The read around a snapshot may throw it away and take another, so it adds a sighting and nothing else: a broken
-  // one is no failed read. Only its toast can be: no read of the screen shows that one.
-  snapshot(nodes: readonly unknown[], line: number, toast?: AndroidToast): void {
-    if (this.lists(snapshotTexts(nodes))) this.latest = { ...this.latest, seen: line };
-    if (toast) this.toasts = [this.inToast(toast, line), this.toasts[0] ?? {}];
-    this.keep();
+  // one is no failed read.
+  snapshot(nodes: readonly unknown[], line: number): void {
+    if (!this.lists(snapshotTexts(nodes))) return;
+    this.latest = { ...this.latest, seen: line };
+    this.keep({ seen: line });
+  }
+
+  // The app's toast on every snapshot, because no read of the screen shows it. Without a line the plan has not begun.
+  toast(toast: AndroidToast, line?: number): void {
+    // A toast that waits behind another one shows next, and maybe between two reads.
+    const found = {
+      seen: 'text' in toast && this.lists([toast.text, ...(toast.queuedTexts ?? [])]),
+      unread: 'text' in toast ? toast.queuedUnreadable === true : toast.state === 'unreadable',
+    };
+    for (const kind of ['seen', 'unread'] as const)
+      if (found[kind]) this.toastUntil[kind] = Infinity;
+      else if (this.toastUntil[kind] === Infinity)
+        this.toastUntil[kind] = this.now() + TOAST_FADE_MS;
+    if (line !== undefined)
+      this.keep({
+        ...(found.seen ? { seen: line } : {}),
+        ...(found.unread ? { unread: line } : {}),
+      });
+  }
+
+  // The plan's first line. `from`: when the clip started, on the clock of `now`.
+  firstLine(line: number, from: number): void {
+    this.keep(this.toastsShown(line, from));
+  }
+
+  private toastsShown(line: number, from: number): Findings {
+    return {
+      ...(this.toastUntil.seen > from ? { seen: line } : {}),
+      ...(this.toastUntil.unread > from ? { unread: line } : {}),
+    };
   }
 
   private lists(texts: readonly string[]): boolean {
     return texts.some((text) => listedSpans(text, this.texts).length);
   }
 
-  // A toast that waits behind another one shows next, and maybe between two reads.
-  private inToast(toast: AndroidToast, line: number): Findings {
-    if (toast.state === 'absent') return {};
-    if (toast.state === 'unreadable') return { unread: line };
-    return {
-      ...(this.lists([toast.text, ...(toast.queuedTexts ?? [])]) ? { seen: line } : {}),
-      ...(toast.queuedUnreadable ? { unread: line } : {}),
-    };
+  private keep(found: Findings): void {
+    this.run = { ...found, ...this.run };
+    this.window = { ...found, ...this.window };
   }
 
-  private keep(): void {
-    this.run = { ...this.toasts[0], ...this.latest, ...this.run };
-    this.window = { ...this.toasts[0], ...this.latest, ...this.window };
-  }
-
-  // The clip starts on the newest read, or on a newer snapshot, which still shows.
+  // The clip starts on the newest read, or on a newer snapshot or a toast, which still shows.
   startWindow(line: number): void {
-    const shows = [this.latest, ...this.toasts];
     this.window = {
-      ...(shows.some(({ seen }) => seen !== undefined) ? { seen: line } : {}),
-      ...(shows.some(({ unread }) => unread !== undefined) ? { unread: line } : {}),
+      ...(this.latest.seen === undefined ? {} : { seen: line }),
+      ...(this.latest.unread === undefined ? {} : { unread: line }),
+      ...this.toastsShown(line, this.now()),
     };
   }
 

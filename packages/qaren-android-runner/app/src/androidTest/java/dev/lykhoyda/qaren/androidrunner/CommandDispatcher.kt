@@ -234,7 +234,11 @@ class CommandDispatcher(
                     )
                 }
             } else {
-                snapshot(appPackage)
+                snapshot(appPackage).apply {
+                    if (appPackage != null && cmd.optBoolean("includeToast", false)) {
+                        put("toast", toastJson(readToast(appPackage)))
+                    }
+                }
             }
             "tap", "press" -> tap(cmd)
             "type", "fill" -> type(cmd)

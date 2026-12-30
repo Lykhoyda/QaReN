@@ -1169,8 +1169,8 @@ export class ObservedPrivacy {
 
   // The project's list of private texts. It joins the masking set; what the screens show of it is kept apart, for the
   // publish decision alone.
-  listTexts(texts: readonly string[]): void {
-    this.listed = texts.length ? new ListedTexts(texts) : undefined;
+  listTexts(texts: readonly string[], now?: () => number): void {
+    this.listed = texts.length ? new ListedTexts(texts, now) : undefined;
   }
 
   get hasListed(): boolean {
@@ -1186,9 +1186,17 @@ export class ObservedPrivacy {
     this.listed?.failedRead(line);
   }
 
-  // Every snapshot the runner answered, also one that no read keeps, with the app's toast where Android was asked for it.
-  watchSnapshot(nodes: readonly unknown[], line: number, toast?: AndroidToast): void {
-    this.listed?.snapshot(nodes, line, toast);
+  // Every snapshot the runner answered, also one that no read keeps.
+  watchSnapshot(nodes: readonly unknown[], line: number): void {
+    this.listed?.snapshot(nodes, line);
+  }
+
+  watchToast(toast: AndroidToast, line?: number): void {
+    this.listed?.toast(toast, line);
+  }
+
+  watchFirstLine(line: number, clipStart: number): void {
+    this.listed?.firstLine(line, clipStart);
   }
 
   listedCause(scope: 'run' | 'window'): ListedCause | undefined {

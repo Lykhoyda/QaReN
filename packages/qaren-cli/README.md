@@ -5320,12 +5320,12 @@ response adds after the check passed is outside what one check can prove.
 On Android, a native toast (`Toast` / `ToastAndroid`, unlike a banner or snackbar
 drawn inside the app's own window) uses a non-touchable window that Android omits
 from the accessibility window list, so a literal `✓ "…"` check and a `Wait for "…"`
-do not read it. For `✓ "…" is not on screen` (and only for those absence checks;
-taps, waits, scrolls and other steps take no notice of a toast), the Android
-runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads
-Android's notification toast queue for the app under test. With a
-[private list](#private-texts-on-screen) set, it reads that queue on the other
-steps too, which decides only what is published. On Android 11 and newer, when the
+do not see it. Only an absence check, `✓ "…" is not on screen`, judges a toast: for it
+the Android runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also
+reads Android's notification toast queue for the app under test. The verdict of a tap,
+a wait, a scroll or any other step never depends on a toast. With a
+[private list](#private-texts-on-screen) set, QaReN reads that queue on every step, and
+what it finds there decides only what is published. On Android 11 and newer, when the
 app targets Android 11 (API 30) or higher and its front text toast carries the
 quoted words in its first two lines (with unseen characters dropped as above), the
 target counts as present (`in a toast`): the check never passes while that toast
@@ -11383,11 +11383,15 @@ What a listed text does in a run:
   from before the plan's first line only the newest counts, at that line: the clip can start
   on that screen.
 - On Android, a text in a toast of the app counts like a text on the screen. With a list set,
-  QaReN reads the app's toasts with every screen it reads for a step or a check. A toast that
-  waits behind another one counts too, and so do words that Android cuts off at the end of a
-  long toast. A toast QaReN cannot read counts as a read that did not finish: a toast with a
-  custom view, any toast on Android 10 or older or in an app that targets API 29 or lower, and
-  a read where Android's toast queue could not be read.
+  QaReN reads the app's toasts with every snapshot it takes, also while it hides the dev menu.
+  A toast that waits behind another one counts too, and so do words that Android cuts off at
+  the end of a long toast. A toast QaReN cannot read counts as a read that did not finish: a
+  toast with a custom view, any toast on Android 10 or older or in an app that targets API 29
+  or lower, a toast queue that could not be read, and a snapshot whose answer was lost or
+  refused, also when QaReN takes it again.
+- Android stops reporting a toast before it has faded out. So a toast from before the plan's
+  first line, or from before a saved login ended, still counts when the clip starts within
+  half a second after QaReN's first read without it.
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
@@ -11442,8 +11446,7 @@ What stays unprotected:
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
   than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s. With
   `check --pace`, a listed text that shows and goes only while QaReN holds a screen can be
-  in the clip unseen. That includes a toast: a short one stays for about 2 s. Android stops
-  reporting a toast about a quarter of a second before it has faded out.
+  in the clip unseen. That includes a toast: a short one stays for about 2 s.
 - On iOS, a name that is drawn but missing from the phone's accessibility information: a Text
   with a different accessibility label, inside a parent with its own label, or hidden from
   accessibility. In check runs on Android 16, QaReN saw the name in each of these cases and
@@ -11475,8 +11478,9 @@ What the list costs:
 - One screen read that does not finish keeps the clip back, even when no listed text was
   on screen. On Android, so does one toast that QaReN cannot read, whatever it says.
 - On Android, reading the toasts makes each screen read a little longer: about 7 ms in check
-  runs on Android 16, and at most 1.5 s on a busy device, where the toast then counts as
-  unread.
+  runs on Android 16. On a busy device QaReN waits up to 1.5 s for Android's toast queue, and
+  counts the toast as unread when it has not come by then. Starting that read and going through
+  its lines come on top of the 1.5 s.
 - A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
   cuts off. With a list set, the clip, the saved blocks and the picture of the failing step
   of such a run mostly stay out of the pull request, even when no listed text was shown. The

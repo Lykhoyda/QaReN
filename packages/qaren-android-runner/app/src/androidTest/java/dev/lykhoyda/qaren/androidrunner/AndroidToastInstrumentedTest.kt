@@ -71,6 +71,9 @@ class AndroidToastInstrumentedTest {
         sendFixtureCommand(TOAST_ACTION_TEXT, markedWords)
         val shown = awaitToastState("shown", 5_000L)
         assertEquals(markedWords, shown.optString("text"))
+        // A run with a private list also asks on the plain snapshot that hiding the dev menu takes.
+        val plain = JSONObject(snapshotOverHttp(qaReadOnly = false)).getJSONObject("data").getJSONObject("toast")
+        assertEquals(markedWords, plain.optString("text"))
         assertFalse(JSONObject(snapshotOverHttp(includeToast = false)).getJSONObject("data").has("toast"))
 
         sendFixtureCommand(TOAST_ACTION_CANCEL)
@@ -164,11 +167,11 @@ class AndroidToastInstrumentedTest {
         return last
     }
 
-    private fun snapshotOverHttp(includeToast: Boolean = true): String {
+    private fun snapshotOverHttp(includeToast: Boolean = true, qaReadOnly: Boolean = true): String {
         val body = JSONObject()
             .put("command", "snapshot")
             .put("appBundleId", testPackage)
-            .put("qaReadOnly", true)
+            .put("qaReadOnly", qaReadOnly)
             .apply { if (includeToast) put("includeToast", true) }
             .toString().toByteArray(Charsets.UTF_8)
         val head = "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json; charset=UTF-8\r\n" +
