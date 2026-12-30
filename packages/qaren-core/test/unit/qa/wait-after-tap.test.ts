@@ -172,7 +172,6 @@ async function replayById(story: Story): Promise<Walked> {
 }
 const otherWords = (label: string) => toast({ label });
 
-// From a review of this change: on replay the early Wait judged the stored testID, not the plan's words.
 test('G10: a brief message with other words in the saved element does not pass the replayed Wait', async () => {
   const failed = () => phone([list, otherWords('Reminder not saved')]);
   failedAt(await replayById({ after: then(screens.gone, failed) }), 2);
