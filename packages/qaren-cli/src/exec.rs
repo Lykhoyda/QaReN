@@ -1326,10 +1326,24 @@ const LEFT_FIX: &str = "end them yourself if they do not end; pnpm 12 before 12.
 
 pub(crate) type AllLeft = Arc<Mutex<Vec<Left>>>;
 
-// Live processes of the session `leader` led, with their groups. An error proves nothing.
+struct Member {
+    pid: i32,
+    group: i32,
+    life: Life,
+}
+
+#[derive(PartialEq)]
+enum Life {
+    Running,
+    // Linux shows it as ended, but one of its threads can still run.
+    InDoubt,
+    Ended,
+}
+
+// The processes of the session `leader` led that have not ended. An error proves nothing.
 // Asked of the kernel, because on a busy computer `ps` can answer too late or fail to start.
 // The kernel gives the number to no other process or session while one of them, or the unreaped leader, still has it.
-fn session_members(leader: i32) -> std::io::Result<Vec<(i32, i32)>> {
+fn session_members(leader: i32) -> std::io::Result<Vec<Member>> {
     let pids = every_pid()?;
     if !pids.contains(&(std::process::id() as i32)) {
         return Err(std::io::Error::other("the list lacks QaReN itself"));
@@ -1342,8 +1356,9 @@ fn session_members(leader: i32) -> std::io::Result<Vec<(i32, i32)>> {
         let Some(group) = group_of(pid)? else {
             continue;
         };
-        if !ended(pid)? {
-            members.push((pid, group));
+        let life = life_of(pid)?;
+        if life != Life::Ended {
+            members.push(Member { pid, group, life });
         }
     }
     Ok(members)
@@ -1392,8 +1407,8 @@ fn every_pid() -> std::io::Result<Vec<i32>> {
 
 // macOS finds no session for a process that is ending or waits to be collected.
 #[cfg(target_os = "macos")]
-fn ended(_pid: i32) -> std::io::Result<bool> {
-    Ok(false)
+fn life_of(_pid: i32) -> std::io::Result<Life> {
+    Ok(Life::Running)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1408,16 +1423,31 @@ fn every_pid() -> std::io::Result<Vec<i32>> {
 
 // Linux keeps the session of a process that has ended until its parent collects it.
 #[cfg(not(target_os = "macos"))]
-fn ended(pid: i32) -> std::io::Result<bool> {
+fn life_of(pid: i32) -> std::io::Result<Life> {
     match std::fs::read(format!("/proc/{pid}/stat")) {
-        // The state follows the name, which can hold a ")" of its own.
-        Ok(stat) => Ok(stat
-            .iter()
-            .rposition(|byte| *byte == b')')
-            .is_some_and(|name_end| matches!(stat.get(name_end + 2), Some(b'Z' | b'X')))),
-        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Ok(stat) => Ok(life_in(&stat)),
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(Life::Ended),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Life::Ended),
         Err(e) => Err(e),
+    }
+}
+
+// Z alone is no proof: Linux shows it for a living process whose first thread has ended, and while another thread takes
+// the first one's place. In that moment the line can also say X, or no threads. An ended process has exactly one.
+#[cfg(not(target_os = "macos"))]
+fn life_in(stat: &[u8]) -> Life {
+    // The state follows the name, which can hold a ")" of its own.
+    let Some(name_end) = stat.iter().rposition(|byte| *byte == b')') else {
+        return Life::Running;
+    };
+    let mut fields = stat[name_end + 1..]
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty());
+    let (state, threads) = (fields.next(), fields.nth(16));
+    match (state, threads) {
+        (Some(b"Z"), Some(b"1")) => Life::Ended,
+        (Some(b"Z" | b"X"), _) => Life::InDoubt,
+        _ => Life::Running,
     }
 }
 
@@ -1434,8 +1464,12 @@ fn settle_session(left: &AllLeft, label: &str, leader: i32, end: bool) {
             unsafe { libc::kill(-leader, libc::SIGKILL) };
         }
         let members = session_members(leader);
-        let in_group =
-            |members: &Vec<(i32, i32)>| members.iter().any(|(_, group)| *group == leader);
+        // One in doubt does not by itself bring another signal or wait: how long this waits can decide whether a caller
+        // gives back its install lock. The receipt still looks at it again.
+        let in_group = |members: &Vec<Member>| {
+            let runs = |member: &Member| member.group == leader && member.life == Life::Running;
+            members.iter().any(runs)
+        };
         if proven && members.as_ref().is_ok_and(in_group) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             continue;
@@ -1443,8 +1477,8 @@ fn settle_session(left: &AllLeft, label: &str, leader: i32, end: bool) {
         break members.map(|members| {
             let kept = members
                 .into_iter()
-                .filter(|(_, group)| end || *group != leader);
-            kept.map(|(pid, _)| pid).collect::<Vec<i32>>()
+                .filter(|member| end || member.group != leader);
+            kept.map(|member| member.pid).collect::<Vec<i32>>()
         });
     };
     if !pids.as_ref().is_ok_and(Vec::is_empty) {
@@ -1480,7 +1514,7 @@ fn still_running(left: &[Left]) -> Option<String> {
         };
         match members {
             Ok(members) => {
-                for (pid, group) in members {
+                for Member { pid, group, .. } in members {
                     let named = format!("{pid} (from {label})");
                     if group == *leader {
                         inside.push(named)
@@ -2585,6 +2619,185 @@ mod session_tests {
                 && told.ends_with(": pnpm-install (Too many open files (os error 24))"),
             "{told}"
         );
+    }
+
+    // For a child of fork: its first thread ends, and a second one waits for a signal on the child's copy of `stack`.
+    #[cfg(target_os = "linux")]
+    fn end_first_thread(stack: &mut [u128]) -> ! {
+        extern "C" fn wait(_: *mut libc::c_void) -> libc::c_int {
+            loop {
+                // SAFETY: pause only waits.
+                unsafe { libc::pause() };
+            }
+        }
+        let stack_end = stack.as_mut_ptr_range().end.cast();
+        let thread = libc::CLONE_VM | libc::CLONE_SIGHAND | libc::CLONE_THREAD;
+        // SAFETY: only system calls, and nothing else uses `stack`.
+        unsafe {
+            libc::alarm(60); // Ends it when the test cannot. A child of fork does not get its parent's alarm.
+            libc::clone(wait, stack_end, thread, std::ptr::null_mut());
+            libc::syscall(libc::SYS_exit, 0);
+        }
+        unreachable!()
+    }
+
+    // A child of fork that leads a session. However a test ends, this ends the child and its group, and collects it.
+    #[cfg(target_os = "linux")]
+    struct Leader(i32);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Leader {
+        fn drop(&mut self) {
+            // SAFETY: only this collects the child, so nobody else can have its number. The child goes first, because
+            // one that was killed adds no process to its group.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::kill(-self.0, libc::SIGKILL);
+                libc::waitpid(self.0, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let began = std::time::Instant::now();
+        while !done() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(10),
+                "{what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn first_thread_has_ended(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.contains(") Z "))
+    }
+
+    // The bug: Linux shows a process as ended when only its first thread is, so a receipt left out a living worker.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_worker_whose_first_thread_has_ended_is_named_until_the_last_one_ends() {
+        let mut stack = vec![0u128; 4096];
+        // SAFETY: the child only makes system calls.
+        let pid = unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::setsid();
+                end_first_thread(&mut stack);
+            }
+            pid
+        };
+        assert!(pid > 0);
+        let _ends = Leader(pid);
+        let told = || {
+            let left = AllLeft::default();
+            settle_session(&left, "pnpm-install", pid, true);
+            let left = left.lock().unwrap();
+            still_running(&left)
+        };
+        wait_for("the first thread did not end", || {
+            first_thread_has_ended(pid)
+        });
+        let while_it_runs = told();
+        // SAFETY: a signal to this process's own child, which is not reaped yet.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        wait_for("the process did not end", || {
+            super::exited_unreaped(pid).unwrap()
+        });
+        let once_ended = told();
+        let named = format!("{pid} (from pnpm-install)");
+        assert!(
+            while_it_runs
+                .as_ref()
+                .is_some_and(|told| told.contains(&named)),
+            "{while_it_runs:?}"
+        );
+        assert_eq!(once_ended, None);
+    }
+
+    // The rule that naming such a worker changes no lock. The bug: QaReN then also waited until the worker had ended, and
+    // gave back an install lock that it keeps without that wait.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_worker_that_is_still_ending_is_named_without_a_longer_stop() {
+        let mut stack = vec![0u128; 4096];
+        // SAFETY: the children only make system calls.
+        let leader = unsafe {
+            let leader = libc::fork();
+            if leader == 0 {
+                libc::setsid();
+                libc::alarm(60);
+                if libc::fork() == 0 {
+                    end_first_thread(&mut stack);
+                }
+                loop {
+                    libc::pause();
+                }
+            }
+            leader
+        };
+        assert!(leader > 0);
+        let _ends = Leader(leader);
+        let children = format!("/proc/{leader}/task/{leader}/children");
+        let mut worker = 0;
+        wait_for("the worker did not start", || {
+            let listed = std::fs::read_to_string(&children).unwrap();
+            worker = listed.split(' ').next().unwrap().parse().unwrap_or(0);
+            first_thread_has_ended(worker)
+        });
+        let threads = std::fs::read_dir(format!("/proc/{worker}/task")).unwrap();
+        let mut threads = threads.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let second = threads.find(|thread| *thread != worker.to_string());
+        let second: i32 = second.unwrap().parse().unwrap();
+        let none = std::ptr::null_mut::<libc::c_void>();
+        // Holds the killed thread before its end, as a slow disk can.
+        // SAFETY: ptrace gets no memory of this process.
+        let held =
+            unsafe { libc::ptrace(libc::PTRACE_SEIZE, second, none, libc::PTRACE_O_TRACEEXIT) };
+        assert_eq!(held, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: a signal to this process's own child.
+        unsafe { libc::kill(leader, libc::SIGKILL) };
+        wait_for("the leader did not end", || {
+            super::exited_unreaped(leader).unwrap()
+        });
+        let left = AllLeft::default();
+        let began = std::time::Instant::now();
+        settle_session(&left, "pnpm-install", leader, true);
+        let took = began.elapsed();
+        let left = left.lock().unwrap();
+        let while_it_ends = still_running(&left);
+        let how = libc::__WALL | libc::WNOHANG;
+        wait_for("the worker was not signalled", || {
+            // SAFETY: waitpid writes nothing through a null pointer.
+            unsafe { libc::waitpid(second, std::ptr::null_mut(), how) == second }
+        });
+        // SAFETY: ptrace gets no memory of this process.
+        unsafe { libc::ptrace(libc::PTRACE_DETACH, second, none, none) };
+        wait_for("the worker did not end", || still_running(&left).is_none());
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        assert_eq!(
+            while_it_ends.unwrap(),
+            format!("unresolved: 1 still running in a process group QaReN started: {worker} (from pnpm-install)")
+        );
+    }
+
+    // The same bug while a thread that is not the first replaces the process: no test can hold these states, so these
+    // are lines that Linux 7.0 showed for processes that never ended.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_process_that_one_of_its_threads_replaces_has_not_ended() {
+        for stat in [
+            "1911073 (exe) Z 1911072 1911073 1911073 0 -1 4228108 23530 0 0 0 1 8 0 0 20 0 2 0 16001997 0 0",
+            "1911073 (exe) Z 0 -1 -1 0 -1 4228108 314803 0 0 0 20 94 0 0 20 0 0 0 16001997 0 0",
+            "1911073 (exe) X 0 -1 -1 0 -1 4228108 40918 0 0 0 2 13 0 0 20 0 0 0 16001997 0 0",
+        ] {
+            assert!(
+                super::life_in(stat.as_bytes()) == super::Life::InDoubt,
+                "{stat}"
+            );
+        }
     }
 
     // The kernel refuses `call` to the calling thread from now on, as a security policy can.
