@@ -878,11 +878,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                     };
                     run::run(&mut runner, &request)
                 }
-                Err(detail) => {
-                    failed_receipt(&verb, roots_failure(detail), &runner)
-                        .with_mock(mock_marker)
-                        .with_dry_run(check_dry_run)
-                }
+                Err(detail) => failed_receipt(&verb, roots_failure(detail), &runner)
+                    .with_mock(mock_marker)
+                    .with_dry_run(check_dry_run),
             }
         }
         "publish" => match runs_root() {

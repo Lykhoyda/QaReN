@@ -424,9 +424,11 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
     )
 }
 
-const NOT_CHECKED_IOS_BUILD: &str = "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro";
+const NOT_CHECKED_IOS_BUILD: &str =
+    "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro";
 const NOT_CHECKED_ANDROID_BUILD: &str = "the Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro";
-const NOT_CHECKED_IPHONE_APP: &str = "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing";
+const NOT_CHECKED_IPHONE_APP: &str =
+    "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing";
 const NOT_CHECKED_SIMULATOR_APP: &str =
     "the simulator, the installed app, its version, the Git worktree, the Xcode tools";
 const NOT_CHECKED_EMULATOR_APP: &str =
@@ -527,12 +529,10 @@ const JEV_NEXT_ACTION: &str = "this plan has phrase or unrecognised lines that n
 
 // The run's own refusal when its readiness probe has no key to send; the dry run knows it without a call.
 fn model_key_missing(runner: &dyn Runner, model_lines: &[u64]) -> Option<Failure> {
-    let usable = runner
-        .env_var_os("TYPESAFE_API_KEY")
-        .is_some_and(|key| {
-            let key = key.to_string_lossy();
-            !crate::redact::is_blank_key(&key) && !key.contains(['\r', '\n'])
-        });
+    let usable = runner.env_var_os("TYPESAFE_API_KEY").is_some_and(|key| {
+        let key = key.to_string_lossy();
+        !crate::redact::is_blank_key(&key) && !key.contains(['\r', '\n'])
+    });
     (!model_lines.is_empty() && !usable).then(|| {
         let mut failure = Failure::new(
             "preflight",
