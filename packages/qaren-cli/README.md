@@ -6056,8 +6056,8 @@ reads React's layout before each drag on a list that iOS lists too, and asks whi
 takes the touch at the point where that drag starts. A view over the list there stops the
 step as above. A small see-through view elsewhere over the list does not.
 
-In a pager, an up or down drag scrolls the long list on the page, not the pager, so the
-step asks about that list. This also holds while iOS lists only the pager, or does not
+In a pager, an up or down drag scrolls the list on the page, not the pager, so the step
+asks about that list. This also holds while iOS lists only the pager, or does not
 list the target yet. Where the views that iOS lists leave no room for a drag, the step
 asks about the point where a drag on the whole list would start. It names a cover there
 instead of refusing with `SCROLL_BAND_TOO_SMALL`.
@@ -6078,12 +6078,13 @@ layout read has named a cover:
 - A list that iOS lists, under a view that React does not prove to take the touch, such
   as one that Reanimated styles, because React does not know its opacity on the phone, a
   text, or a native view of another library. A drag can then still land on that view. The
-  step does name another view between it and the list that is sure to take the touch.
+  step does name another view between it and the list that is sure to take the touch,
+  but not under a web page.
 - A list that iOS lists, inside a page that scrolls up and down and holds the cover too:
   an up or down drag scrolls that page, and that may bring the target.
 - A list that iOS lists, while React has another list at the same place that nothing
-  covers, such as the list of a tab that does not show. A testID of its own on the list
-  tells the two apart.
+  covers, such as the list of a tab that does not show. A testID of its own on the list,
+  or on its pager, tells the two apart.
 
 A cover's own list inside an accessible group is not scrolled either when the page behind
 the cover has a list too. iOS lists neither of them, so the step names the cover and sends

@@ -197,6 +197,8 @@ export function listCover(
           takers.filter((host) => hosts[host].testID !== undefined).at(-1) ?? takers.at(-1);
         return doubted && cover !== undefined && holdsWebPage(cover) ? 'unresolved' : cover;
       }
+      // The drag may scroll a web page, and what lies under that page says nothing of it.
+      if (holdsWebPage(doubt)) return 'unresolved';
       // The hit test keeps the order of the views and reads anew which of them take touches.
       for (const host of all) if (holds(doubt, host)) reached[host].pointerEvents = 'none';
     }
@@ -216,38 +218,42 @@ export function listCover(
   if (drag) {
     const { testID } = drag;
     const same = all.filter((host) => testID !== undefined && hosts[host].testID === testID);
-    const own = same.length === 1 && isList(same[0]) ? same : undefined;
+    const placed = (host: number) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE);
     // iOS lists a pager as a scroll view too, often at the frame of the list on its page.
     const pagers = all.filter((host) => isPager(typeOf(host)));
-    const candidates = own ?? [
-      ...lists,
-      ...paint.unknown.filter(isList),
-      ...(drag.sideways ? pagers : []),
-    ];
+    const [known] = same;
+    const sure = same.length === 1 && (isList(known) || (pagers.includes(known) && placed(known)));
+    const candidates = sure
+      ? same
+      : [...lists, ...paint.unknown.filter(isList), ...(drag.sideways ? pagers : [])];
     if (candidates.some((host) => !nodes[host].rect || paint.unknown.includes(host)))
       return undefined;
-    const placed = (host: number) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE);
     const listed = candidates.filter(placed);
-    const ungrouped = listed.filter((host) => !grouped(host));
+    const free = (host: number) => !grouped(host);
     const over = (host: number) => viewOver(host, drag.x, drag.y);
-    // An upright drag does not move a pager. It moves the long lists that the pager holds where the drag starts. A list
-    // that this read lost a frame of may be one of them.
+    const long = (host: number) =>
+      !nodes[host].rect ||
+      scrollsUp(host) ||
+      nodes.some((node) => node.parentHostIndex === host && !node.rect);
+    // An upright drag does not move a pager. It moves a list that the pager holds where the drag starts, a long one
+    // first. A list that this read lost a frame of may be one of them.
     const movedIn = (holder: number) => {
-      const long = (host: number) =>
-        scrollsUp(host) || nodes.some((node) => node.parentHostIndex === host && !node.rect);
-      return all.filter((host) => {
+      const held = all.filter((host) => {
         const { rect } = nodes[host];
-        const held = host !== holder && isList(host) && drawnIn(host).includes(holder);
-        return held && !grouped(host) && (!rect || (inside(rect, drag.x, drag.y) && long(host)));
+        const inHolder = host !== holder && isList(host) && drawnIn(host).includes(holder);
+        return inHolder && free(host) && (!rect || inside(rect, drag.x, drag.y));
       });
+      return isList(holder) || held.some(long) ? held.filter(long) : held;
     };
-    // React may keep a list at the same place on a page that does not show, and does not say which one shows.
-    const scrolled = [ungrouped, listed, pagers.filter(placed)].find(({ length }) => length) ?? [];
+    // React may keep a list at the same place on a page that does not show, and does not say which one shows. A list
+    // in a group is not the one that iOS lists.
+    const scrolled =
+      [listed.filter(free), sure ? [] : pagers.filter(placed), listed].find(
+        ({ length }) => length,
+      ) ?? [];
     const covers = scrolled.flatMap((host) => {
-      const cover = over(host);
-      if (drag.sideways || typeof cover === 'number') return [cover];
-      const moved = movedIn(host).map(over);
-      return moved.length || !isList(host) ? moved : [cover];
+      const moved = drag.sideways ? [] : movedIn(host);
+      return (moved.length ? moved : [host]).map(over);
     });
     // The two reads may also place one list apart.
     if (covers.every((cover) => cover === undefined)) return covers.length ? 'clear' : undefined;

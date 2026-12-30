@@ -632,6 +632,32 @@ for (const [name, lower] of [
     assert.equal((await walk(DOWN, await loading({ pointerEvents: 'none' }))).drags.length, 6);
   });
 
+// The bug: a web page drawn over a clear view got no drag, though the web page is what the drag scrolls.
+for (const [name, web] of [
+  [
+    'a web page',
+    (state) => {
+      add(state, at(state, 'app-root'), 'RNCWebView', null, FULL);
+    },
+  ],
+  [
+    'a web page in a view of unknown opacity',
+    (state) => {
+      add(state, at(state, 'app-root'), 'RCTView', 'article', FULL, { ...CLEAR, fade: 'unknown' });
+      add(state, at(state, 'article'), 'RNCWebView', null, FULL);
+    },
+  ],
+] as [string, Cover][])
+  test(`${name} over a clear view gets its drags, and says nothing of a view that the step has named`, async () => {
+    const shown = await uncovered((state) => {
+      overScreen(null, CLEAR)(state);
+      web(state);
+    });
+    assert.equal((await walk(DOWN, shown)).drags.length, 6);
+    const covered = await uncovered(overScreen('loading', CLEAR));
+    await holds(covered, shown, await uncovered(), 'the view "loading"');
+  });
+
 test('a React Native Modal that the list renders holds the drag while a read loses its frames', async () => {
   const state = recorded('list');
   modalIn('RCTScrollContentView')(state);
@@ -813,6 +839,99 @@ const inGroup = (shown: Shown): Shown => {
   node.accessibility = { ...node.accessibility!, accessible: 'true' };
   return shown;
 };
+// The testID that iOS and React share tells the pager from what else stands at its frame.
+const namedPager =
+  (rows: number, cover: (state: Recorded, page: number) => void): Cover =>
+  (state) => {
+    inNativePager(rows, cover)(state);
+    state.rows.find(([, type]) => type === 'ScrollView')![2] = 'pages';
+    state.hosts[at(state, 'RNCViewPager')][2] = 'pages';
+  };
+const clearInset = (state: Recorded, page: number) => {
+  add(state, page, 'RCTView', null, INSET, CLEAR);
+};
+const groupAt = (state: Recorded, page: number, frame: Frame) => {
+  const group = add(state, page, 'RCTView', 'group', PAGE, CLEAR);
+  longListIn(() => group, frame)(state);
+};
+const OTHER_TAB: Cover = (state) => {
+  inNativeTabs(state);
+};
+const GROUP_IN_OTHER_TAB: Cover = (state) => {
+  const other = beside(state, 'RNSTabsHostIOS', 'RNSTabsScreenIOS', 0);
+  state.hosts.pop();
+  groupAt(state, other, PAGE);
+};
+for (const [name, pager, elsewhere, other] of [
+  ['a pager', namedPager, 'the list', OTHER_TAB],
+  ['a pager', namedPager, 'a group', GROUP_IN_OTHER_TAB],
+  ['a pager without a testID', inNativePager, 'a group', GROUP_IN_OTHER_TAB],
+] as const)
+  test(`what covers the list on the page of ${name} is named beside ${elsewhere} of another tab at the same frame, and holds the drag until it leaves`, async () => {
+    const shown = async (cover: typeof clearInset) => {
+      const read = await uncovered((state) => {
+        pager(2_000, cover)(state);
+        other(state);
+      });
+      return elsewhere === 'a group' ? inGroup(read) : read;
+    };
+    const [covered, open] = [await shown(clearInset), await shown(() => {})];
+    await holds(covered, covered, open, `${NAMELESS} 0,156,402,635`);
+    assert.equal((await walk(DOWN, open)).drags.length, 6);
+  });
+// An overlay over the screen, such as a spinner, that leaves. What the page of the pager then shows takes the drags.
+for (const [name, page, view] of [
+  [
+    'a short list at its own frame',
+    (state) => {
+      state.hosts[at(state, 'RCTScrollView')][3] = PAGE;
+    },
+    PAGE,
+  ],
+  ['a short list under a header', () => {}, INSET],
+  [
+    'a long list in an accessible group',
+    (state, at_) => {
+      state.hosts[at(state, 'RCTScrollView')][1] = 'RCTView';
+      groupAt(state, at_, INSET);
+    },
+    undefined,
+  ],
+  [
+    'a list of a kind that QaReN does not know',
+    (state) => {
+      state.hosts[at(state, 'RCTScrollView')][1] = 'SomeNativeList';
+    },
+    undefined,
+  ],
+  [
+    'a web page',
+    (state, at_) => {
+      state.hosts[at(state, 'RCTScrollView')][1] = 'RCTView';
+      add(state, at_, 'RNCWebView', null, INSET);
+    },
+    undefined,
+  ],
+] as [string, (state: Recorded, page: number) => void, Frame | undefined][])
+  test(`a pager whose page has ${name} gets its drags once a clear view over the screen has left`, async () => {
+    const shown = async (over: (state: Recorded, page: number) => void) => {
+      const read = await uncovered(
+        namedPager(600, (state, held) => {
+          page(state, held);
+          over(state, held);
+        }),
+      );
+      return name.includes('group') ? inGroup(read) : read;
+    };
+    const covered = await shown((state) => overScreen(null, CLEAR)(state));
+    await holds(covered, covered, await shown(() => {}), `${NAMELESS} 0,0,402,874`);
+    if (!view) return;
+    const own = await shown((state, held) => {
+      add(state, held, 'RCTView', null, view, CLEAR);
+    });
+    const { drags, reason } = await walk(DOWN, own);
+    assert.deepEqual([drags, reason], [[], said(`${NAMELESS} ${view}`)]);
+  });
 test('a React Native Modal that the list renders is named also when it holds a long list of its own', async () => {
   const shown = await uncovered((state) => {
     modalIn('RCTScrollContentView')(state);
@@ -1036,29 +1155,31 @@ test('a clear view beside the row, or on the list around it, does not stop a sid
 });
 
 // A pager takes a sideways drag wherever on its page it starts, and iOS lists it at the frame of the list on that page.
-test('a pager turns its page under a clear view on that page', async () => {
-  const pages = async (turned: boolean): Promise<Shown> => {
-    const state = recorded('list');
-    const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
-    const page = at(state, 'RCTScrollView');
-    const pager = add(state, state.hosts[page][0]!, 'RNCViewPager', null, PAGE);
-    state.hosts[page][0] = add(state, pager, 'RCTView', null, PAGE, CLEAR);
-    add(state, state.hosts[page][0]!, 'RCTView', null, PAGE, CLEAR);
-    // Only the pager is left in what iOS lists, with a view on each page.
-    state.rows.length = list + 1;
-    for (const [id, x] of [
-      ['page-one', turned ? -402 : 0],
-      ['page-two', turned ? 0 : 402],
-    ] as const)
-      state.rows.push([list, 'StaticText', id, [x, 116, 402, 675]]);
-    return listing(state);
-  };
-  const [first, second] = [await pages(false), await pages(true)];
-  const { outcome, drags } = await walk('1. Scroll right until "page-two"', (sent) =>
-    sent ? second : first,
-  );
-  assert.deepEqual([outcome, drags], ['pass', ['scroll right']]);
-});
+for (const testID of [null, 'pages'])
+  test(`a pager ${testID ? 'with' : 'without'} a testID turns its page under a clear view on that page`, async () => {
+    const pages = async (turned: boolean): Promise<Shown> => {
+      const state = recorded('list');
+      const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
+      const page = at(state, 'RCTScrollView');
+      const pager = add(state, state.hosts[page][0]!, 'RNCViewPager', null, PAGE);
+      state.hosts[page][0] = add(state, pager, 'RCTView', null, PAGE, CLEAR);
+      add(state, state.hosts[page][0]!, 'RCTView', null, PAGE, CLEAR);
+      [state.hosts[pager][2], state.rows[list][2]] = [testID, testID];
+      // Only the pager is left in what iOS lists, with a view on each page.
+      state.rows.length = list + 1;
+      for (const [id, x] of [
+        ['page-one', turned ? -402 : 0],
+        ['page-two', turned ? 0 : 402],
+      ] as const)
+        state.rows.push([list, 'StaticText', id, [x, 116, 402, 675]]);
+      return listing(state);
+    };
+    const [first, second] = [await pages(false), await pages(true)];
+    const { outcome, drags } = await walk('1. Scroll right until "page-two"', (sent) =>
+      sent ? second : first,
+    );
+    assert.deepEqual([outcome, drags], ['pass', ['scroll right']]);
+  });
 
 test('a dim that left gets the drag as soon as iOS lists the list again, also when React does not answer', async () => {
   const state = recorded('list');
