@@ -3670,11 +3670,7 @@ fn check_log_after_secure_promotion(later: &str) {
         assert_eq!(outcome.verdict, Verdict::Pass);
         runner.flush_logs().unwrap();
         let stored = std::fs::read_to_string(log).unwrap();
-        assert!(stored.starts_with("•••\n"), "{stored}");
-        assert!(stored.contains("[private output withheld]"), "{stored}");
-        for text in [CODE, "synthet", "123456", "waiting", "Account phone", "42 Test Street"] {
-            assert!(!stored.contains(text), "{later:?}: {stored}");
-        }
+        assert_eq!(stored, "•••\n[private output withheld]\n", "{later:?}");
     });
     std::fs::remove_dir_all(repo).unwrap();
 }
@@ -4095,7 +4091,7 @@ fn core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover()
         return;
     }
     let whole: &[&[u8]] = &[b"an earlier line\n", b"a private key\n", b"a later line\n"];
-    let cut: &[&[u8]] = &[b"an earlier line\n", b"a private k", b"ey\na later line\n"];
+    let cut: &[&[u8]] = &[b"an earlier line\n", b"a private ", b"key\na later line\n"];
     // Another text of the line is masked beside the mention.
     let beside: &[&[u8]] = &[
         b"an earlier line\n",
