@@ -28,10 +28,9 @@ import {
   applicationFrame,
   elementFrame,
   elementViewport,
-  isKeyboardLayer,
-  isKeyboardPart,
   isWindow,
   keyboardPlace,
+  keyboardViews,
   nativeTypeOf,
   reportedNotVisibleToUser,
 } from './screen.js';
@@ -242,11 +241,7 @@ export function drawBlockers(
   const drawable = innerFrame(frame, scale);
   const shown = shownPart(screen, surface, frame);
   const gestures = 'a screen edge kept for system gestures';
-  // iOS lists its keyboard as many views, and React holds none of them. They all go when it closes.
-  const keyboardViews = new Set([
-    ...screen.elements.filter(isKeyboardLayer),
-    ...screen.elements.filter(isKeyboardPart).flatMap((e) => [e, ...ancestorsOf(e)]),
-  ]);
+  const ofKeyboard = keyboardViews(screen);
   for (const [i, e] of screen.elements.entries()) {
     if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
     const rect = elementFrame(e);
@@ -278,7 +273,7 @@ export function drawBlockers(
     // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
     if (!reason || (inside && within(drawable, rect))) continue;
     blockers.push({
-      ...(keyboardViews.has(e)
+      ...(ofKeyboard.has(e)
         ? { kind: 'keyboard', what: 'the keyboard' }
         : { kind: 'control', what: `${describeCandidate(e)} (${reason})` }),
       frame: pad(rect, BLOCKER_PADDING * scale),

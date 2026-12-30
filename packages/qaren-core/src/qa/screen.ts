@@ -300,6 +300,26 @@ export function isKeyboardLayer(element: Element): boolean {
   return keyboardLayers.has(element);
 }
 
+// iOS's own bar of suggestions and passwords. It can stand beside the views around the keyboard, not inside them.
+const ASSISTANT_BAR = 'SystemInputAssistantView';
+
+// Every view iOS lists for its open keyboard, the ones around it included: they all go when it closes. A bar an app docks
+// on it is none of them, though the view that holds that bar and the keyboard's layer is one.
+export function keyboardViews({ elements }: Screen): ReadonlySet<Element> {
+  const views = new Set(
+    elements
+      .filter((e) => isKeyboardPart(e) || isKeyboardLayer(e))
+      .flatMap((e) => [e, ...ancestorsOf(e)]),
+  );
+  // An app can use that name too, in a window of its own.
+  const assistant = elements.filter(
+    (e) => e.testID === ASSISTANT_BAR && ancestorsOf(e).some((a) => isWindow(a) && views.has(a)),
+  );
+  for (const e of elements)
+    if (assistant.some((bar) => bar === e || ancestorsOf(e).includes(bar))) views.add(e);
+  return views;
+}
+
 // The frame of the bar an app docks on the iOS keyboard, for whatever stands on that bar.
 export function dockedBarOf(element: Element): NativeNode['rect'] {
   return dockedBars.get(element);
@@ -1246,10 +1266,8 @@ export function join(
   const inKeyboardStrip = (n: NativeNode, i: number): boolean => {
     if (!keyboardStrip || !centredIn(n, keyboardStrip)) return false;
     if (ownWindow && windowOf(i) === keyboardWindow) return false;
-    // iOS's own bar of suggestions and passwords can stand beside the views around the keyboard, not inside them.
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
-      if (p === keyboardContainer || nodes[p].identifier === 'SystemInputAssistantView')
-        return false;
+      if (p === keyboardContainer || nodes[p].identifier === ASSISTANT_BAR) return false;
     return true;
   };
   const underKeyboard = (n: NativeNode, i: number): boolean => {
