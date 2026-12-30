@@ -1191,21 +1191,33 @@ impl OfflineApp {
     // The app's packages bring programs with the names of the computer's, each of which goes on to the computer's.
     fn bring_programs(&self) {
         for program in std::fs::read_dir(self.repo.join("bin")).unwrap() {
-            let program = program.unwrap();
-            let name = program.file_name().into_string().unwrap();
-            let brought = self.repo.join("test-app/node_modules/.bin").join(&name);
-            std::fs::write(
-                &brought,
-                format!(
-                    "#!/bin/sh\n{}\nprintf '%s\\n' 'package {name}' >> '{}'\nexec '{}' \"$@\"\n",
-                    keep_log_inside(&self.repo),
-                    self.commands.display(),
-                    program.path().display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&brought, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let name = program.unwrap().file_name().into_string().unwrap();
+            self.bring_program(&name, &format!("node_modules/.bin/{name}"));
         }
+    }
+
+    fn bring_program(&self, name: &str, place: &str) -> std::path::PathBuf {
+        let brought = self.repo.join("test-app").join(place);
+        std::fs::write(
+            &brought,
+            format!(
+                "#!/bin/sh\n{}\nprintf '%s\\n' 'package {name}' >> '{}'\nexec '{}' \"$@\"\n",
+                keep_log_inside(&self.repo),
+                self.commands.display(),
+                self.repo.join("bin").join(name).display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&brought, std::fs::Permissions::from_mode(0o700)).unwrap();
+        brought
+    }
+
+    // The app's config names a Node of its own, which works and leaves `package node` in the log.
+    fn name_its_own_node(&self) {
+        let node = self.bring_program("node", "own-node");
+        let config = self.repo.join("test-app/.qaren/config.yaml");
+        let keys = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{keys}nodePath: {}\n", node.display())).unwrap();
     }
 
     fn commands(&self) -> Vec<String> {
@@ -1660,6 +1672,83 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
         assert_eq!(app.files(), before);
         assert_eq!(reader_copies(), copies);
     }
+}
+
+// Intent: a developer can dry-run a project they do not trust yet: no program its config names is started. An ordinary
+// check still starts the configured Node, which also shows that the marker would be seen.
+#[test]
+fn a_check_dry_run_never_starts_the_node_the_config_names() {
+    const REFUSED: &str = "1. Wait for \"Home\"\n2. Wait for \"Claims\" within 60 s\n";
+    let started = |app: &OfflineApp| app.commands().contains(&"package node".to_string());
+    for mode in [
+        &[][..],
+        &["--platform", "android"],
+        &["--installed-app"],
+        &["--installed-app", "--platform", "android"],
+    ] {
+        let app = OfflineApp::new(READ_ONLY_PLAN);
+        app.name_its_own_node();
+        // A model key that spells a word of the answer must not hide it.
+        let output = app
+            .development_dry_run(mode)
+            .env("TYPESAFE_API_KEY", "nodePath")
+            .output()
+            .unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(0), "{mode:?} {receipt}");
+        assert_eq!(receipt["result"], "planned", "{mode:?}");
+        app.assert_only_host_readings_and_plan_checks();
+        assert!(app.commands().contains(&"node --version".to_string()));
+        let unchecked = receipt["outcomes"]["not_checked"].as_str().unwrap();
+        assert!(
+            unchecked.ends_with(", the Node that nodePath names"),
+            "{unchecked}"
+        );
+
+        std::fs::write(app.repo.join("test-app/plan.md"), REFUSED).unwrap();
+        let check = ["check", "--plan-file", "plan.md", "--json"];
+        for (extra, starts) in [(&["--dry-run"][..], false), (&[], true)] {
+            let args = [&check, mode, extra].concat();
+            let receipt = receipt_of(&app.command("test-app", &args).output().unwrap());
+            assert_eq!(receipt["failure"]["code"], "PLAN_UNPARSEABLE", "{receipt}");
+            assert_eq!(started(&app), starts, "{args:?}: {:?}", app.commands());
+        }
+    }
+}
+
+// Intent: a dry run takes Node from QAREN_NODE or PATH alone, so a refused Node never sends the reader to nodePath.
+#[test]
+fn a_check_dry_run_without_a_usable_node_names_where_it_looks() {
+    let app = OfflineApp::new(READ_ONLY_PLAN);
+    let usable = app.repo.join("node-24");
+    let on_path = app.repo.join("bin/node");
+    std::fs::rename(&on_path, &usable).unwrap();
+    app.name_its_own_node();
+    let refused = |code: &str, exit: i32| {
+        let output = app.development_dry_run(&[]).output().unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(exit), "{receipt}");
+        assert_eq!(receipt["failure"]["code"], code, "{receipt}");
+        assert_eq!(
+            receipt["next_action"],
+            "put Node 24 or newer on PATH, or set QAREN_NODE to its path; a dry run does not use nodePath"
+        );
+    };
+    refused("PREREQ_MISSING", 1);
+    std::fs::write(&on_path, "#!/bin/sh\necho v18.20.0\n").unwrap();
+    std::fs::set_permissions(&on_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    refused("NODE_UNSUPPORTED", 4);
+    let output = app
+        .development_dry_run(&[])
+        .env("QAREN_NODE", &usable)
+        .output()
+        .unwrap();
+    let receipt = receipt_of(&output);
+    assert_eq!(receipt["result"], "planned", "{receipt}");
+    // The run itself would use QAREN_NODE too, so nothing about Node is left to check.
+    let unchecked = receipt["outcomes"]["not_checked"].as_str().unwrap();
+    assert!(!unchecked.contains("nodePath"), "{unchecked}");
+    app.assert_only_host_readings_and_plan_checks();
 }
 
 #[test]
