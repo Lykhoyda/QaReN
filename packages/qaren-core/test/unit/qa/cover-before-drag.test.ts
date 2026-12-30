@@ -788,7 +788,7 @@ test('T8(b): an inferred overlay on the retry read: the retry needs the live hit
         ok: false,
         proven: false,
         mutation: 'none',
-        error: 'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: not-hittable; no tap was performed.',
+        error: 'LIVE_HIT_UNPROVEN: not-hittable; no tap was performed.',
       },
     ],
   });

@@ -360,15 +360,32 @@ test('a card that leaves after the tap passes once it has stayed gone; one that 
   assert.ok(seenOf(returned).includes('is still on screen'), seenOf(returned));
 });
 
-test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async () => {
-  const cases: [Screen, RegExp][] = [
+// Intent: the next action of a stopped check names the step to take, not only that the report is worth reading.
+const OTHER_TEXT =
+  'Instead of this line, check for a text that only the new screen shows, then re-run.';
+const OTHER_SCREEN =
+  'Add a Wait before this line for the screen the check is meant for, then re-run.';
+const RUN_AGAIN = 'Re-run once; if it repeats, report the failure with the run id.';
+
+test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the step to take', async () => {
+  const cases: [Screen, RegExp, string][] = [
     [
       view([welcome], {
         coverage: { native: 'incomplete', react: 'complete' },
       }),
       /last read of the screen was incomplete/,
+      OTHER_TEXT,
     ],
-    [view([welcome], { front: 'dialog' }), /a system dialog was in front of the app/],
+    [
+      view([welcome], { front: 'dialog' }),
+      /a system dialog was in front of the app/,
+      'add a step before this line that answers or closes what is in front of the app',
+    ],
+    [
+      view([welcome], { front: 'dev-menu' }),
+      /the development menu was in front of the app/,
+      'put a Wait or Tap line before this line; those lines clear what is in front of the app',
+    ],
     [
       view([
         welcome,
@@ -378,14 +395,20 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
         }),
       ]),
       /still mounted, so it is not proven gone/,
+      OTHER_TEXT,
     ],
     [
       view([text('@tasks', 'Tasks')]),
       /\\"home-welcome\\" from line 1, the screen it is checked on, was not on the last read/,
+      OTHER_SCREEN,
     ],
-    [view([text('@tasks', 'Tasks'), promo]), /from line 1, the screen it is checked on/],
+    [
+      view([text('@tasks', 'Tasks'), promo]),
+      /from line 1, the screen it is checked on/,
+      OTHER_SCREEN,
+    ],
   ];
-  for (const [screen, cause] of cases) {
+  for (const [screen, cause, next] of cases) {
     let reads = 0;
     // The anchor Wait passes on its own first read; every read of the absence check is the uncertain one.
     const device = app(() => (reads++ === 0 ? home : screen));
@@ -395,6 +418,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
     assert.notEqual(ledger.failure?.kind, 'step', 'uncertainty is never a definite failure');
     assert.ok(seenOf(ledger).includes('CHECK_UNSURE: the absence of'), seenOf(ledger));
     assert.match(seenOf(ledger), cause);
+    assert.equal(ledger.failure?.suggestion, next);
     assert.deepEqual(device.actions, [], 'no recovery runs for an absence check');
   }
 });
@@ -426,12 +450,14 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
       `${ms} ms reads: the card was seen too late for a pass`,
     );
     assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
+    assert.equal(late.failure?.suggestion, undefined, 'a definite failure is no unsure check');
   }
   // A card that leaves just before the allowance ends is seen gone on a late read: unsettled, not still visible.
   const leavesLate = app((t) => (t < WAIT_BUDGET_MS - 600 ? homeWithPromo : home), 300);
   const late = await ledgerOf(PLAN, leavesLate.deps);
   assert.notEqual(late.failure?.kind, 'step', 'a late read saw the card gone');
   assert.match(seenOf(late), /did not stay unchanged without it/);
+  assert.equal(late.failure?.suggestion, OTHER_TEXT);
   // Read 0 is the anchor Wait; read 1 is the absence check's first read, which sees the card.
   for (const first of [100, 5_000]) {
     const ledger = await run((n) => (n === 1 ? first : 100), 2);
@@ -443,6 +469,7 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
       `a ${first} ms sighting followed by a stalled read is not a verdict about the app`,
     );
     assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
+    assert.equal(ledger.failure?.suggestion, RUN_AGAIN);
   }
 });
 

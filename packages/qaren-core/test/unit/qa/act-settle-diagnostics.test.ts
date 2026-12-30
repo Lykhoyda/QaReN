@@ -983,6 +983,25 @@ test('act carries the cover of an occluded Tap, and drops one without a whole fr
     assert.equal(await refused(broken), undefined);
 });
 
+// Intent: a covered Tap failed with "FOCUS_TARGET_OCCLUDED: FOCUS_TARGET_OCCLUDED: ...", since the runner's text already
+// starts with its code.
+test('act names the code of a refusal once, from both error branches', async () => {
+  const code = 'FOCUS_TARGET_OCCLUDED';
+  for (const [text, shown] of [
+    [`${code}: the tap point is covered`, `${code}: the tap point is covered`],
+    ['the tap point is covered', `${code}: the tap point is covered`],
+    [`${code}_BY_KEYS: covered`, `${code}: ${code}_BY_KEYS: covered`],
+  ] as const) {
+    const meta = { mutation: 'none' };
+    const refused = await fixture().act(async () => failResult(text, code, meta), false);
+    assert.equal(refused.error, shown);
+    const thrown = await fixture().act(async () => {
+      throw new HandlerError(code, text, meta);
+    }, false);
+    assert.equal(thrown.error, shown);
+  }
+});
+
 test('act carries no lost binding for a refusal that names none or an unknown one', async () => {
   for (const meta of [{ mutation: 'none' }, { mutation: 'none', bindingLost: 'PRIVATE-label' }]) {
     const refused = await fixture().act(

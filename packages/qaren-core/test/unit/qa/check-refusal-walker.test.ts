@@ -162,6 +162,13 @@ test('failed and uncertain checks never execute their positive batched target or
         probability === 0.5 ? /^CHECK_UNSURE:/ : /is not satisfied on screen/,
       );
       assert.equal(result.failure?.kind, probability === 0.5 ? undefined : 'step');
+      // Intent: the next action of an unsure check names the step to take.
+      assert.equal(
+        result.failure?.suggestion,
+        probability === 0.5
+          ? 'Put the exact text to look for in quotes on this line, then re-run.'
+          : undefined,
+      );
       assert.equal(f.captures(), probability === 0.5 ? 2 : 1);
       assert.equal(f.deps.now(), probability === 0.5 ? WAIT_POLL_MS : 0);
       assert.deepEqual(f.actions, []);

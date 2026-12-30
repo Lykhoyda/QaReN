@@ -751,14 +751,15 @@ a run record or a device lease exists.
 | YAML the reader cannot follow, such as a tab used to indent or an unclosed bracket or quote | `SCENARIO_INVALID` | the line and column where the reader stopped; the fault is at or before it |
 | A key that reads as a key of its own block in another case or with other separators: `attachSeconds` under `deadlines:` | `SCENARIO_INVALID` | the block and the key as this build spells it: `deadlines:` has a key for `attach_seconds` in another spelling |
 | A key that reads as a key of exactly one other block: a top-level `attach_seconds` or `attachSeconds` | `SCENARIO_INVALID` | where the key is and where that name is read: the top level has a key for `attach_seconds`, which is read only under `deadlines:` |
-| Any other key its block does not read, such as `build` under `android:` (a name read in two other blocks) | `SCENARIO_INVALID` | its position in its block (`key 3 of 4 at the top level`) and the `qaren` version that read the file |
+| Any other key its block does not read, such as `build` under `android:` (a name read in two other blocks) | `SCENARIO_INVALID` | its position in its block (`key 3 of 4 at the top level`) and the `qaren` version that read the file; `next_action` also says to update QaReN if a newer version reads that key |
 | A value that fails its rule: `ios.build`, `registryAuthEnv`, `packageManager`, `metroPort`, a deadline outside 30 through 7200 seconds, a blank `appId`, `nodePath`, `loginBlock`, `loginMarker` | `SCENARIO_INVALID` (`ios.build` in phase `validate`) | the key and the rule, never the value; `next_action` gives the rule to meet |
-| Anything else: a missing `appId`, a value of the wrong type (a quoted or fractional deadline, a bad `video` value), a key written twice, a number too large to read, more than one YAML document | `SCENARIO_INVALID` | "does not parse as check configuration"; `next_action` lists the keys |
+| Anything else: a missing `appId`, a value of the wrong type (a quoted or fractional deadline, a bad `video` value), a key written twice, a number too large to read, more than one YAML document | `SCENARIO_INVALID` | "does not parse as check configuration"; `next_action` lists the keys and says that a newer QaReN may read a key that is not listed |
 
 A key fault is stated as a fact about the file. The refusal does not say how
 to edit it: whether to move, respell or remove a key is the author's call, and
 there is one next step for every stated parse fault, listing every key this
-build reads and where. The two comparisons ignore case, `_` and `-`. A key
+build reads and where. Only a key its block does not read adds that updating
+QaReN may be the fix. The two comparisons ignore case, `_` and `-`. A key
 inside a block that is itself stated as misplaced, respelled or unread is not
 looked at until that block is corrected. At most three statements are shown;
 further faults are counted, not described. Only the first stage that stops the
@@ -1959,7 +1960,7 @@ is a later step, the reason then names the drawing's line.
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), another view, a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`, which names up to three of them), or QaReN could no longer prove what lies over the area (`cover-unproven`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls; for `cover-unproven` as in the next row |
-| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. Otherwise the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area; for `cover-unproven` close any sheet, message or overlay over the area, give the area a testID of its own, or use a development build |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `keyboard-and-others` when the keyboard is one of several elements that leave no room, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. With `keyboard-and-others` or no subreason, the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area; for `cover-unproven` close any sheet, message or overlay over the area, give the area a testID of its own, or use a development build |
 | `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, React's layout under an empty iOS `Toolbar` could not be read twice in a row (`layout-unread`), or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id. For `layout-unread` a re-run does not help while a text on the page has no size, since one such text makes every read of the layout incomplete ([examples](#ios-wait-cover-check)) |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
@@ -4088,10 +4089,12 @@ one of the fixed reasons below.
 The first refusal of an action decides the reason; a cancellation keeps
 `RUN_CANCELLED`. On Android, `alert-blocked` does not occur, and
 `keyboard-visible` occurs only for [Hide the keyboard](#hide-the-keyboard-on-android).
-For that step the failure also carries `step_cause: keyboard_hide`. Only this
-cause selects the `app-process-changed` explanation above. The three shared
-reasons `keyboard-visible`, `deadline-expired` and `context-unverified` use
-Hide-specific explanations: “Hide the keyboard may have acted, and the keyboard was still
+For that step the failure also carries `step_cause: keyboard_hide`. A Tap before
+which QaReN closed the keyboard itself carries `step_cause: keyboard_closed_first`
+when it ends uncertain. Only `keyboard_hide` selects the `app-process-changed`
+explanation above. The three shared reasons `keyboard-visible`,
+`deadline-expired` and `context-unverified` use Hide-specific
+explanations: “Hide the keyboard may have acted, and the keyboard was still
 shown afterwards”, “Hide the keyboard may have acted, and the time allowed ran
 out before the keyboard was proven hidden” and “Hide the keyboard may have
 acted, and QaReN could no longer prove the same app in front afterwards”.
@@ -4103,8 +4106,11 @@ top-level `next_action`, always equal) and its `recovery` (`failure.recovery`
 and the top-level `recovery`, always equal) are written last, from the run's
 final state. Both next actions start with the explanation and `; ` (subject to
 [input value masking](#input-value-masking), like any receipt text) and go on
-in complete sentences. Nothing in them comes from the app or the plan: a ledger
-`suggestion` stays in `failure.suggestion` and is not repeated in them
+in complete sentences. For two Taps a fixed plan edit stands in front of the
+review: with `keyboard_closed_first`, to delete the line if it only closes the
+keyboard; with `press-retry-keyboard-closed`, to add a Tap on plain text before
+the Tap that only closed the keyboard. Nothing in them comes from the app or
+the plan: a ledger `suggestion` stays in `failure.suggestion` and is not repeated in them
 (`report.md` still shows it as a suggested plan edit).
 
 | Final state | After the explanation | `recovery` |
@@ -5122,6 +5128,14 @@ That failure is definite and, like a failed literal check, can mark a saved
 plan broken. A read the allowance cuts short does not count: when at least
 1.5 s of the allowance remained after that sighting, time enough for a pass,
 the check ends unsure instead.
+
+The next action of a check that ends `CHECK_UNSURE` names the step to take, in
+fixed words. For an absence check that is: check for a text that only the new
+screen shows; a Wait for the anchor screen when that was not on the last read;
+clear what was in front of the app; or one re-run when a read did not finish. A
+quoted check says to check for another text the screen shows in full, or to
+re-run once when the read after recovery did not finish, and a phrase check says
+to put the exact text in quotes.
 
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,
@@ -9438,8 +9452,8 @@ recovery is left. When the wait's last completed read could not decide the text 
 (unresolved text or incomplete coverage), the check ends `CHECK_UNSURE`, as an unsure
 literal check does. The failure reports the wait's last completed read as its last observed
 screen, and takes a new screenshot when that read was the wait's last; otherwise it keeps
-the check's first screenshot. These failures keep `PLAN_STEP_FAILED` and the next action
-unchanged. Phrase checks, a literal check left unsure, a check first read on a surface other
+the check's first screenshot. These failures keep `PLAN_STEP_FAILED`, and only one that ends
+`CHECK_UNSURE` changes the next action. Phrase checks, a literal check left unsure, a check first read on a surface other
 than the app and walks without recovery (a login replay, recovery's own dismissal step) fail
 at once as before. The behaviour is the same in dev and privacy mode.
 

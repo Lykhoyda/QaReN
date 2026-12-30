@@ -1208,6 +1208,27 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(f.sent.length, 0);
 });
 
+// Intent: a device QA run signed with the keyboard open. The refusal named the keyboard beside another element, and its
+// next action did not say to close the keyboard.
+test('a pad blocked by the keyboard and something else says so in its subreason, and one without a keyboard does not', async () => {
+  const banner = node(full, { identifier: 'Toolbar' });
+  for (const [open, named, subreason] of [
+    [
+      { keyboardVisible: true, keyboardFrame: { x: 0, y: 400, width: 402, height: 474 } },
+      /; blocked by other id=Toolbar frame=0,0,402,874 native \(drawn after the area and over it\); the keyboard$/,
+      'keyboard-and-others',
+    ],
+    [{}, /; blocked by other id=Toolbar [^;]*$/, undefined],
+  ] as const) {
+    const f = fake([signatureScreen([banner], open)]);
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+    assert.match(result.kind === 'refuse' ? result.message : '', named);
+    assert.equal(result.kind === 'refuse' ? result.subreason : 'no refusal', subreason);
+    assert.equal(f.sent.length, 0);
+  }
+});
+
 // Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, also where the Toolbar's
 // own reason holds.
 test('the keyboard over the pad is named before a Toolbar that nothing proves empty', async () => {

@@ -846,6 +846,20 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
     })
 }
 
+// The plan edit an uncertain Tap's typed facts prove right, in front of the review; the ledger's own words never are.
+pub(crate) fn uncertain_plan_edit(
+    subreason: &str,
+    cause: Option<crate::core::StepCause>,
+) -> &'static str {
+    match (subreason, cause) {
+        ("press-retry-keyboard-closed", _) =>
+            "before the Tap that only closed the keyboard, add a Tap on plain text, such as a heading. For this run, ",
+        (_, Some(crate::core::StepCause::KeyboardClosedFirst)) =>
+            "if this line only closes the keyboard, delete it, because QaReN closed the keyboard before this Tap. Otherwise, ",
+        _ => "",
+    }
+}
+
 // The words for an uncertain step, in Hide the keyboard's own terms when the walker typed it so.
 pub(crate) fn uncertain_words_for(
     subreason: &str,
@@ -1419,6 +1433,9 @@ impl Failure {
             ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
             ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-and-others") => Some(
+                "Nothing was sent: the keyboard covers the drawing area. Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run. If the area is still too small, remove what else the refusal names or name a larger area.",
+            ),
             ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced") => Some(
                 "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Add a step that hides the keyboard before the line, then re-run.",
             ),
@@ -1870,6 +1887,12 @@ mod keyboard_hide_next_action_tests {
                 "DRAW_AREA_TOO_SMALL",
                 "keyboard-unplaced",
                 "hides the keyboard",
+            ),
+            // Intent: a refusal that names the keyboard beside another blocker says to close the keyboard.
+            (
+                "DRAW_AREA_TOO_SMALL",
+                "keyboard-and-others",
+                "Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run.",
             ),
             (
                 "DRAW_PROOF_UNAVAILABLE",

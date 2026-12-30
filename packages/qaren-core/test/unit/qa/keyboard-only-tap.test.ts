@@ -278,6 +278,7 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
   return {
     verdict: ledger.verdict,
     subreason: ledger.failure?.subreason,
+    cause: ledger.failure?.cause,
     advice: ledger.failure?.suggestion,
     tap: tap.outcome,
     reason: tap.reason === undefined ? '' : String(tap.reason),
@@ -317,6 +318,8 @@ test('R2 R7 after QaReN closed the keyboard, a button that does nothing fails it
     assert.deepEqual(seen.sent, CLOSED_THEN_PRESSED);
     assert.ok(seen.reason.startsWith('ACTION_OUTCOME_UNCERTAIN: '), seen.reason);
     assert.ok(seen.reason.endsWith(` ${DELETE_THE_LINE}`), seen.reason);
+    // The CLI puts the step into the next action by this word, never by the text above.
+    assert.equal(seen.cause, 'keyboard_closed_first');
     assert.equal(seen.noted, true);
   }
 });

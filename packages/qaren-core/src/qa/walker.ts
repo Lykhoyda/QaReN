@@ -1474,6 +1474,29 @@ const ABSENCE_MATCH: Record<AbsenceMatch, string> = {
   toast: 'in a toast',
 };
 
+const clearFrontStep = (front: Screen['front']): string =>
+  front === 'app' || front === 'dialog'
+    ? 'add a step before this line that answers or closes what is in front of the app'
+    : 'put a Wait or Tap line before this line; those lines clear what is in front of the app';
+
+// The next action of a check QaReN could not decide, in fixed words: the failure's own text keeps the cause.
+const UNSURE_CHECK_NEXT = {
+  read: 'Re-run once; if it repeats, report the failure with the run id.',
+  absent: 'Instead of this line, check for a text that only the new screen shows, then re-run.',
+  anchor: 'Add a Wait before this line for the screen the check is meant for, then re-run.',
+  literal:
+    'Instead of this line, check for another text that this screen shows in full, then re-run.',
+  phrase: 'Put the exact text to look for in quotes on this line, then re-run.',
+} as const;
+
+function absenceUnsureNext(evidence: AbsenceEvidence | undefined, front: Screen['front']): string {
+  // The reads did not finish, so another check would not be decided either.
+  if (!evidence || evidence.verdict === 'present') return UNSURE_CHECK_NEXT.read;
+  if (evidence.verdict === 'unsure' && evidence.cause === 'anchor') return UNSURE_CHECK_NEXT.anchor;
+  if (evidence.verdict === 'unsure' && evidence.cause === 'front') return clearFrontStep(front);
+  return UNSURE_CHECK_NEXT.absent;
+}
+
 function absenceUnsure(
   text: string,
   evidence: AbsenceEvidence | undefined,
@@ -6250,7 +6273,10 @@ async function walkBlockScoped(
         screen,
       );
     const why = absenceUnsure(item.text, evidence, screen.front, anchor, privacy);
-    return failed(item, 1, why, screen, shot);
+    return withSuggestion(
+      failed(item, 1, why, screen, shot),
+      absenceUnsureNext(evidence, screen.front),
+    );
   };
   // Whether the shown keyboard alone explains a finished miss, by the last admitted read. It makes no
   // capture, judgment or runner call, and is asked only once the verdict stands.
@@ -7563,7 +7589,13 @@ async function walkBlockScoped(
     }
     const reason = evidence.failure();
     report(reason);
-    return finishPress(item, attempt, pressRetryDetail(reason, disposition, closedFirst), reason);
+    const outcome = finishPress(
+      item,
+      attempt,
+      pressRetryDetail(reason, disposition, closedFirst),
+      reason,
+    );
+    return closedFirst ? withCause(outcome, 'keyboard_closed_first') : outcome;
   };
 
   // The step a phrase check is decided together with: the next one, when it too needs the model.
@@ -7980,18 +8012,15 @@ async function walkBlockScoped(
         const gap = verdict?.verdict === 'unsure' ? verdict.gap : 'capture';
         const kind = verdict?.verdict === 'unsure' ? verdict.kind : undefined;
         const front = gap === 'front' ? view?.front : undefined;
-        const suggestion =
-          front === 'dialog'
-            ? 'add a step before this line that answers or closes what is in front of the app'
-            : front
-              ? 'put a Wait or Tap line before this line; those lines clear what is in front of the app'
-              : gap === 'offscreen' || gap === 'under-keyboard' || gap === 'covered'
-                ? 'add a step before this line that brings the control into view'
-                : kind
-                  ? 'quote the testID of the control itself; QaReN found no proof that this testID names a control'
-                  : gap === 'ambiguous'
-                    ? 'give the control a testID no other element on the screen has'
-                    : undefined;
+        const suggestion = front
+          ? clearFrontStep(front)
+          : gap === 'offscreen' || gap === 'under-keyboard' || gap === 'covered'
+            ? 'add a step before this line that brings the control into view'
+            : kind
+              ? 'quote the testID of the control itself; QaReN found no proof that this testID names a control'
+              : gap === 'ambiguous'
+                ? 'give the control a testID no other element on the screen has'
+                : undefined;
         return fieldFailed(
           `FIELD_PRESENCE_UNSURE: ${gap}${front ? `; front=${front}` : ''}${kind ? `; kind=${kind}` : ''}; ${timing}`,
           suggestion,
@@ -8097,6 +8126,9 @@ async function walkBlockScoped(
           let failScreen = before.screen;
           // The wait's last admitted read could not decide the check either.
           let undecided = false;
+          let unsureNext: string = item.literal
+            ? UNSURE_CHECK_NEXT.literal
+            : UNSURE_CHECK_NEXT.phrase;
           if (rereads && opts.recover !== false && deps.hideDevMenu) {
             const deadline = checkStartedAt + WAIT_BUDGET_MS;
             // When the wait's first completed read must end; later reads keep to the allowance.
@@ -8175,10 +8207,11 @@ async function walkBlockScoped(
             const unreadSince = admitted === 0 && freshUntil > deadline;
             undecided = (unsure && !ended) || unreadSince;
             const allowance = `${WAIT_BUDGET_MS / 1000} s allowance`;
-            if (unreadSince)
+            if (unreadSince) {
               reason =
                 "CHECK_UNSURE: the check's read of the screen after recovery did not finish in the time left for it";
-            else if (undecided)
+              unsureNext = UNSURE_CHECK_NEXT.read;
+            } else if (undecided)
               reason =
                 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask';
             else if (ended)
@@ -8214,7 +8247,7 @@ async function walkBlockScoped(
             false,
             { keyboardMiss: definite ? keyboardMissOf(item) : undefined },
           );
-          if (!definite) return checkFailure;
+          if (!definite) return withSuggestion(checkFailure, unsureNext);
           const outcome = judged(checkFailure, before.screen);
           return item.literal ? nameMaskedLabels(outcome, item) : outcome;
         }

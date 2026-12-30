@@ -269,10 +269,15 @@ pub(super) fn name_faults(raw: &str) -> Option<Named> {
     } else if more > 1 {
         facts.push(format!("{more} more key faults remain"));
     }
+    let update = if found.iter().any(|f| matches!(f, Finding::Unknown { .. })) {
+        ", or update QaReN if a newer version reads that key (`qaren update` shows how)"
+    } else {
+        ""
+    };
     Some(Named {
         seen: facts.join("; "),
         fix: format!(
-            "correct what the detail identifies; this qaren reads, {}",
+            "correct what the detail identifies{update}; this qaren reads, {}",
             key_map(&blocks)
         ),
     })
@@ -420,7 +425,6 @@ mod tests {
         for raw in [
             "appId: a\nattach_seconds: 300\n",
             "appId: a\ndeadlines:\n  attachSeconds: 300\n",
-            "appId: a\nattachTimeout: 300\n",
             "appId: a\nios:\n  video: strict\n",
             "appId: a\nios:\n  deadlines: {video: strict, attach_seconds: 300}\n",
             "appId: a\nvideo: non-strict\nVideo: strict\n",
@@ -433,6 +437,23 @@ mod tests {
             }
         }
         assert!(!fix.contains("remove") && !fix.contains("keep one"));
+    }
+
+    // Intent: a config with a key this version does not read says to update QaReN, wherever that key is in the file.
+    #[test]
+    fn a_key_no_block_reads_also_says_to_update() {
+        for raw in [
+            "appId: a\nattachTimeout: 300\n",
+            "appId: a\ndeadlines:\n  attach: 300\n",
+            "appId: a\nattach_seconds: 300\nattachTimeout: 300\n",
+            "appId: a\na1: 1\na2: 2\na3: 3\na4: 4\n",
+        ] {
+            let fix = named(raw).fix;
+            assert!(
+                fix.starts_with("correct what the detail identifies, or update QaReN if a newer version reads that key (`qaren update` shows how); this qaren reads, at the top level: appId, "),
+                "{raw}: {fix}"
+            );
+        }
     }
 
     #[test]

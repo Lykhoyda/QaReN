@@ -5830,7 +5830,12 @@ fn walk_failure(
         failure.step = Some(seen.step);
         failure.subreason = seen.subreason.clone();
         failure.app_alert = seen.app_alert.clone();
-        failure.step_cause = seen.cause.filter(|cause| *cause == core::StepCause::KeyboardHide);
+        failure.step_cause = seen.cause.filter(|cause| {
+            matches!(
+                cause,
+                core::StepCause::KeyboardHide | core::StepCause::KeyboardClosedFirst
+            )
+        });
         failure.screen = seen.screen.clone();
         // A step to add never brings back a scenario the app lost.
         let mocked = mock_scenario::refusal(&failure.code_str()).is_some();
@@ -6030,7 +6035,14 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
         return;
     };
     let run_id = receipt.run_id.as_str();
-    let review = crate::failure::UNCERTAIN_REVIEW;
+    let review = format!(
+        "{}{}",
+        crate::failure::uncertain_plan_edit(
+            failure.subreason.as_deref().unwrap_or_default(),
+            failure.step_cause
+        ),
+        crate::failure::UNCERTAIN_REVIEW
+    );
     let stop = crate::failure::UNCERTAIN_STOP;
     let held = receipt
         .held
@@ -8617,6 +8629,37 @@ mod uncertain_ladder_tests {
                 let _ = std::fs::remove_dir_all(&root);
             }
         }
+    }
+
+    // Intent: the next action of an uncertain Tap says how to change its line when QaReN knows, not only the detail.
+    #[test]
+    fn an_uncertain_tap_that_only_closes_the_keyboard_says_how_to_change_the_plan() {
+        let next = |reason: &str, cause: Option<&str>, kept: Kept| {
+            let seen: core::LedgerFailure = serde_json::from_value(json!({
+                "step": 9, "seen": "ACTION_OUTCOME_UNCERTAIN: PRIVATE", "subreason": reason, "cause": cause, "suggestion": LABEL,
+            })).unwrap();
+            let root = runs_root(&format!("keyboard-{reason}"));
+            let record = final_record(&root, kept);
+            let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, None);
+            let (next, _) = parts(&settled(failure, &record, kept.clean));
+            let _ = std::fs::remove_dir_all(&root);
+            banned(&next);
+            next
+        };
+        let clean = Kept { clean: true, ..Kept::default() };
+        let unclean = Kept { lease: true, metro: true, simulator: true, ..Kept::default() };
+        const STILL: &str = "No effect was observed within the window";
+        const DELETE: &str = "if this line only closes the keyboard, delete it, because QaReN closed the keyboard before this Tap. Otherwise, ";
+        const HEADING: &str = "before the Tap that only closed the keyboard, add a Tap on plain text, such as a heading. For this run, ";
+        let closed_first = Some("keyboard_closed_first");
+        assert_eq!(next("press-retry-no-effect", closed_first, clean), format!("{STILL}; {DELETE}{REVIEW}{STOP}"));
+        assert_eq!(next("press-retry-no-effect", closed_first, unclean), format!("{STILL}; {DELETE}{REVIEW} {CLEANUP}{RESULT}{STOP}"));
+        assert_eq!(next("press-retry-no-effect", None, clean), format!("{STILL}; {REVIEW}{STOP}"));
+        assert_eq!(next("press-retry-no-effect", Some("scroll_dispatch_failed"), clean), format!("{STILL}; {REVIEW}{STOP}"));
+        assert_eq!(
+            next("press-retry-keyboard-closed", None, clean),
+            format!("Only the keyboard closed, because the scroll view around the control takes the first touch while it is open; {HEADING}{REVIEW}{STOP}")
+        );
     }
 
     #[test]
