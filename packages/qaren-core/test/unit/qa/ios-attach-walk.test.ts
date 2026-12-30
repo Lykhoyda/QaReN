@@ -66,8 +66,10 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
 `,
     { mode: 0o755 },
   );
-  // A walk that gets as far as the runner must not start a real one.
-  await writeFile(join(dir, 'xcodebuild'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+  // A walk that gets as far as the runner must not start a real one. One that reads a listed page asks adb for its
+  // packages, on iOS too: the real adb would start a server that outlives the test, or read an attached device.
+  for (const tool of ['xcodebuild', 'adb'])
+    await writeFile(join(dir, tool), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
   const app = spawn('sleep', ['60'], { stdio: 'ignore' });
   await writeFile(pidFile, String(app.pid));
   const appPid = (): number => Number(readFileSync(pidFile, 'utf8'));
