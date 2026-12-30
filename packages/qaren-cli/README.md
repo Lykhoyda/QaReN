@@ -94,7 +94,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `qaren-path` | The first `qaren` on `PATH` is this binary and the installed build; later copies warn, and so does a separate install that `PATH` runs instead (another `QAREN_HOME` or the other release or source-build line) |
 | `installed-build` | The runtime under `$QAREN_HOME/runtime/<version>/` and the runtime `check` would use (`QAREN_RUNTIME` when set) are complete; a binary outside it that `PATH` runs instead of an install fails |
 | `runtime-dirs` | Interrupted installs and other versions under `$QAREN_HOME/runtime/` |
-| `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
+| `source-checkout` | From a QaReN checkout [marked as a source install](#update): its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
 | `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block; warns when a login block is configured and this checkout's saved blocks are not used |
 | `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy; warns when Git tracks that link, because QaReN then does not use it |
@@ -436,8 +436,8 @@ Interactive controls, lanes and timed replay remain later slices.
 ## Build
 
 For the supported source installation, follow [Install from source](../../README.md#install-from-source);
-`qaren update`, run from the checkout root, repeats it after a `git pull --ff-only`
-and refuses a checkout with local changes or a pull that cannot fast-forward
+`qaren update`, run from the root of the clone you installed from, repeats it after a
+`git pull --ff-only` and refuses a checkout with local changes or a pull that cannot fast-forward
 (see [Update](#update)).
 
 For development builds:
@@ -463,8 +463,21 @@ See [Check a plan](#check-a-plan) for when
 qaren update [--check] [--force] [--link] [--verbose] [--json]
 ```
 
-In a QaReN source checkout (a directory holding `scripts/install-qaren-from-source.sh`),
-`qaren update` runs these phases and prints one line per phase on stderr, with its time:
+`qaren update` builds only from a QaReN source install: a folder that holds
+`scripts/install-qaren-from-source.sh` and whose own clone has `qaren.sourceInstall` set to
+`true` in its Git settings. `bash scripts/install-qaren-from-source.sh` sets it after a
+successful install. Git does not copy these settings on clone, and linked worktrees share them.
+
+- A clone you have not installed from since this rule, or a checkout you keep beside a release
+  install: run `git pull`, then `bash scripts/install-qaren-from-source.sh`, once.
+- A fork whose installer script does not set the mark: run
+  `git config --local qaren.sourceInstall true` in your clone.
+
+In any other folder that holds the script, `qaren update` runs nothing from it, says why, and
+behaves as it does outside a checkout.
+
+In a source install, `qaren update` runs these phases and prints one line per phase on stderr,
+with its time:
 
 | Phase | What it does |
 | --- | --- |
@@ -498,7 +511,7 @@ would pull, `ahead` when the branch has commits its upstream lacks, or a `diverg
 tip not fetched here is reported as `update-available`; `qaren update` fetches it and pulls
 only if it fast-forwards.
 
-Outside a checkout, `qaren update` compares its own version with the latest published
+Outside a source install, `qaren update` compares its own version with the latest published
 release, read from GitHub's releases API (or, when that API's rate limit is used up, from the
 release page's redirect) over HTTPS within 5 s in total. It prints up to five notes of the latest release, also when this binary is already current, and
 the commands that update the plugin in Claude Code, Codex and Cursor, install the latest

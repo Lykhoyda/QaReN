@@ -117,6 +117,7 @@ echo "$rd/bin/qaren"
             work.to_str().unwrap(),
         ],
     );
+    git(&work, &["config", "qaren.sourceInstall", "true"]);
     Checkout {
         root,
         work,
@@ -237,6 +238,87 @@ fn verbose_adds_the_build_output_to_stderr_and_keeps_its_log() {
     assert!(kept.contains("yarn install noise"), "{kept}");
     assert!(!kept.contains(TOKEN), "{kept}");
     assert!(err.contains(&log.display().to_string()), "{err}");
+}
+
+// Intent of the three tests below: update runs the installer script only for a clone whose own
+// Git settings hold qaren.sourceInstall.
+fn nothing_ran(c: &Checkout, cwd: &Path, why: &str) {
+    let mut command = update_command(c, &[]);
+    let done = command
+        .current_dir(cwd)
+        .env("QAREN_OFFLINE", "1")
+        .output()
+        .unwrap();
+    let (out, err) = (text(&done.stdout), text(&done.stderr));
+    assert_eq!(done.status.code(), Some(2), "{err}");
+    assert!(err.contains("release install"), "{err}");
+    assert!(err.contains(why), "{err}");
+    assert!(err.contains("qaren-cli/README.md#update"), "{err}");
+    assert!(
+        !out.contains("install-qaren-from-source") && !err.contains("install-qaren-from-source"),
+        "{out}{err}"
+    );
+    assert!(!c.home.join("runtime").exists(), "the installer ran");
+}
+
+#[test]
+fn an_unmarked_clone_runs_nothing_from_the_folder() {
+    let c = checkout();
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    nothing_ran(
+        &c,
+        &c.work,
+        "this clone is not marked as a QaReN source install; nothing in it was run",
+    );
+}
+
+#[test]
+fn a_linked_worktree_of_a_marked_clone_updates_from_source() {
+    let c = checkout();
+    git(
+        &c.work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--track",
+            "-b",
+            "side",
+            "../side",
+            "origin/develop",
+        ],
+    );
+    let done = update_command(&c, &[])
+        .current_dir(c.root.join("side"))
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(0), "{}", text(&done.stderr));
+    assert!(
+        text(&done.stdout).starts_with("installed qaren 2.6.0-dev."),
+        "{}",
+        text(&done.stdout)
+    );
+}
+
+#[test]
+fn a_marked_bare_repository_layout_does_not_stand_in_for_a_clone() {
+    let c = checkout();
+    // A bare repository's layout with the mark in its config, and no clone of its own.
+    let folder = c.root.join("bare");
+    git(&c.root, &["init", "-q", "--bare", folder.to_str().unwrap()]);
+    git(&folder, &["config", "qaren.sourceInstall", "true"]);
+    std::fs::create_dir_all(folder.join("scripts")).unwrap();
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    std::fs::copy(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        folder.join("scripts/install-qaren-from-source.sh"),
+    )
+    .unwrap();
+    nothing_ran(
+        &c,
+        &folder,
+        "Git could not read this clone's settings; nothing in it was run",
+    );
 }
 
 #[test]

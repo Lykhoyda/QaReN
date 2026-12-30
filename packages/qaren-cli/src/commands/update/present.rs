@@ -278,7 +278,7 @@ fn release_block(release: &ReleaseCheck, steps: bool) -> String {
         out.push_str(&format!(
             "    update the bundle in Claude Code, then install the CLI\n    {ONE_COMMAND_INSTALL}\n"
         ));
-        out.push_str("  QaReN source checkout\n    run qaren update from the checkout root\n");
+        out.push_str("  QaReN source checkout\n    run qaren update from the root of the clone you installed from\n");
     }
     out
 }

@@ -158,6 +158,7 @@ fn checkout_with(
             work.to_str().unwrap(),
         ],
     );
+    git(&work, &["config", "qaren.sourceInstall", "true"]);
     work
 }
 

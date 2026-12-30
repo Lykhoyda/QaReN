@@ -2,7 +2,10 @@ use crate::adapters::{android, ios, pnpm};
 use crate::buildplan::FolderRule;
 use crate::commands::prepare::missing_android_sdk;
 use crate::commands::update::release::ONE_COMMAND_INSTALL;
-use crate::commands::update::{dev_version, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST};
+use crate::commands::update::{
+    dev_version, source_mark, SourceMark, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST,
+    SOURCE_MARK_QUESTION,
+};
 use crate::config::{AndroidConfig, CheckConfig, DEFAULT_CONFIG_PATH};
 use crate::exec::{CmdSpec, Runner};
 use crate::scenario::Platform;
@@ -1463,7 +1466,7 @@ fn evaluate_path(hits: &[PathBuf], exe: Option<&Path>, runtime_root: &Path) -> C
 
 fn installed_build(exe: Option<&Path>, runtime_root: &Path, path_first: Option<&Path>) -> Check {
     let reinstall = format!(
-        "reinstall: `{INSTALL}`, without the full plugin `{ONE_COMMAND_INSTALL}`, or `qaren update` from a checkout"
+        "reinstall: `{INSTALL}`, without the full plugin `{ONE_COMMAND_INSTALL}`, or `qaren update` from the root of the clone you installed from"
     );
     let Some(exe) = exe else {
         return Check::fail(
@@ -1523,7 +1526,7 @@ fn installed_build(exe: Option<&Path>, runtime_root: &Path, path_first: Option<&
         None => Check::warn(
             "installed-build",
             format!("development binary {}; no installed build", exe.display()),
-            format!("install with `{INSTALL}` or `qaren update` from a checkout"),
+            format!("install with `{INSTALL}` or `qaren update` from the root of the clone you installed from"),
         ),
     }
 }
@@ -1581,6 +1584,14 @@ fn source_checkout(runner: &mut dyn Runner, cwd: &Path) -> Check {
     let manifest = cwd.join(PLUGIN_MANIFEST);
     if !cwd.join(INSTALLER).is_file() || !manifest.is_file() {
         return Check::skip("source-checkout", "not in a QaReN checkout");
+    }
+    let mark =
+        runner.run(&CmdSpec::new("git-source-mark", "git", &SOURCE_MARK_QUESTION, 10).cwd(cwd));
+    if source_mark(mark.exit_code, &mark.stdout) != SourceMark::Set {
+        return Check::skip(
+            "source-checkout",
+            "this folder is not marked as a QaReN source install",
+        );
     }
     let version = serde_json::from_str::<serde_json::Value>(&read(&manifest))
         .ok()
@@ -3783,6 +3794,7 @@ mod tests {
         s.file(INSTALLER, "");
         s.file(PLUGIN_MANIFEST, r#"{"version":"2.0.0"}"#);
         let mut runner = MockRunner::new();
+        runner.expect_run("qaren.sourceInstall", CmdOutput::success("true\n"));
         runner.expect_run(
             "rev-parse --short=12 HEAD",
             CmdOutput::success("abcdef123456\n"),
@@ -3795,6 +3807,30 @@ mod tests {
             )),
             "{}",
             check.detail
+        );
+    }
+
+    // Intent: doctor uses update's rule, so it never advises `qaren update` without the mark.
+    #[test]
+    fn an_unmarked_folder_is_skipped_before_its_commit_is_read() {
+        let s = Scratch::new("checkout-unmarked");
+        s.file(INSTALLER, "");
+        s.file(PLUGIN_MANIFEST, r#"{"version":"2.0.0"}"#);
+        let mut runner = MockRunner::new();
+        runner.expect_run("qaren.sourceInstall", CmdOutput::failed(1, ""));
+        let check = source_checkout(&mut runner, &s.0);
+        assert_eq!(check.status, Status::Skip, "{check:?}");
+        assert_eq!(
+            check.detail,
+            "this folder is not marked as a QaReN source install"
+        );
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|call| call.args.iter().any(|arg| arg == "rev-parse")),
+            "{:?}",
+            runner.calls
         );
     }
 

@@ -47,3 +47,7 @@ node scripts/build-qaren-tarball.ts --version "$V" --platform "$PLATFORM" --loca
 cp -R packages/qaren-plugin "$OUT/plugin"
 node scripts/build-runner-manifest.mts --version "$V" "--qaren-$PLATFORM" "$TARBALL" --out "$OUT/plugin/runner-manifest.json" >&2
 bash "$OUT/plugin/scripts/ensure-qaren.sh" --install --from-file "$TARBALL" ${LINK[@]+"${LINK[@]}"}
+# qaren update builds only from a clone with this mark. The explicit .git keeps a copy without its
+# own .git from marking the repository around it.
+git --git-dir=.git config --local qaren.sourceInstall true ||
+  echo "install-qaren-from-source: could not mark this clone, so qaren update will not build from it" >&2
