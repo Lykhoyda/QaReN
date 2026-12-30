@@ -6259,7 +6259,9 @@ fn a_refused_tap_keeps_its_reason_beside_an_input_that_only_shares_its_letters()
         let dir = repo.join("runs").join(run_id());
         let read = |file: &str| {
             let stored = std::fs::read_to_string(dir.join(file)).unwrap();
-            assert!(!stored.contains(secret), "{file} shows the input {secret}: {stored}");
+            // Whole words, because run.json has a field named "deadlines".
+            let shows_input = stored.split(|c: char| !c.is_alphanumeric()).any(|word| word == secret);
+            assert!(!shows_input, "{file} shows the input {secret}: {stored}");
             stored
         };
         for file in ["run.json", "ledger.json"] {
