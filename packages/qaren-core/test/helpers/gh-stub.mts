@@ -15,12 +15,14 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 
 const stateDir = process.env.GH_STUB_STATE;
 if (!stateDir) die('gh stub: GH_STUB_STATE is not set');
@@ -28,7 +30,9 @@ const statePath = join(stateDir, 'state.json');
 const assetsDir = join(stateDir, 'assets');
 
 const argv = process.argv.slice(2);
-appendFileSync(join(stateDir, 'calls.jsonl'), JSON.stringify(argv) + '\n');
+const callsPath = join(stateDir, 'calls.jsonl');
+confine(callsPath);
+appendFileSync(callsPath, JSON.stringify(argv) + '\n');
 
 // Operands only: a flag that takes a value consumes it, so `--match-head-commit
 // <sha> <number>` still leaves the PR number as the operand.
@@ -64,6 +68,16 @@ if (injected.some((f) => command.startsWith(f))) {
   die(`gh stub: injected failure for \`gh ${command}\``);
 }
 
+// Follows links before a write; a dangling one has no real path and throws.
+function confine(target) {
+  const real = lstatSync(target, { throwIfNoEntry: false })
+    ? realpathSync(target)
+    : join(realpathSync(dirname(target)), basename(target));
+  const root = process.env.GH_STUB_WRITE_ROOT;
+  if (!root || !real.startsWith(root + sep))
+    die(`gh stub: refusing to write ${target} outside its fixture folder`);
+}
+
 function die(message) {
   process.stderr.write(`${message}\n`);
   process.exit(1);
@@ -74,6 +88,7 @@ function readState() {
 }
 
 function writeState(state) {
+  confine(statePath);
   writeFileSync(statePath, JSON.stringify(state, null, 2));
 }
 
@@ -207,7 +222,9 @@ if (group === 'release' && sub === 'view') {
   if (!state.releases[tag]) die('release not found');
   if (!has('--yes')) die('gh stub: refusing to delete without --yes');
   delete state.releases[tag];
-  rmSync(join(assetsDir, tag.replace(/[^\w.-]/g, '_')), { recursive: true, force: true });
+  const tagDir = join(assetsDir, tag.replace(/[^\w.-]/g, '_'));
+  confine(tagDir);
+  rmSync(tagDir, { recursive: true, force: true });
   writeState(state);
 } else if (group === 'release' && sub === 'download') {
   const tag = positional[2];
@@ -222,6 +239,7 @@ if (group === 'release' && sub === 'view') {
   for (const name of wanted) {
     const target = out ?? (dir ? join(dir, name) : name);
     if (existsSync(target) && !has('--clobber') && !out) die(`${target} already exists`);
+    confine(target);
     copyFileSync(assetPath(tag, name), target);
   }
 } else if (group === 'release' && sub === 'upload') {
@@ -235,7 +253,9 @@ if (group === 'release' && sub === 'view') {
       die(`an asset called ${name} already exists — pass --clobber to replace it`);
     }
     const target = assetPath(tag, name);
-    mkdirSync(join(target, '..'), { recursive: true });
+    confine(dirname(target));
+    mkdirSync(dirname(target), { recursive: true });
+    confine(target);
     copyFileSync(file, target);
     release.assets[name] = { uploads: (release.assets[name]?.uploads ?? 0) + 1 };
   }
@@ -293,6 +313,20 @@ if (group === 'release' && sub === 'view') {
       target_commitish: release.target ?? 'main',
       assets: releaseAssetRecords(release),
     });
+  } else if (/^repos\/[^/]+\/[^/]+\/contents\/.+$/.test(path)) {
+    const file = path.slice(path.indexOf('/contents/') + '/contents/'.length);
+    const ref = new URLSearchParams(query ?? '').get('ref') ?? 'main';
+    const blob = spawnSync('git', [
+      '--git-dir',
+      gitDir(),
+      'show',
+      `${state.tags[ref] ?? ref}:${file}`,
+    ]);
+    if (blob.status !== 0) notFound('Not Found');
+    // Without the raw media type the REST API wraps the file in JSON.
+    if (flags('-H').some((header) => header === 'Accept: application/vnd.github.raw+json'))
+      process.stdout.write(blob.stdout);
+    else emit({ encoding: 'base64', content: blob.stdout.toString('base64') });
   } else if (/^repos\/[^/]+\/[^/]+\/git\/ref\/tags\/.+$/.test(path)) {
     const tag = path.slice(path.lastIndexOf('/') + 1);
     if (!state.tags[tag]) notFound('Not Found');

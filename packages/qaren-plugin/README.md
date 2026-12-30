@@ -114,6 +114,10 @@ traffic; those depend on your project and toolchain.
   to verify the installed binary and adds a reminder to load `qaren:using-qaren`
   before running a selected plan once. It never downloads. See the
   [installation contract](../qaren-cli/README.md#plugin-runtime-installation).
+- **Installation without the plugin.** You can instead run a release's `install.sh`
+  yourself. `curl` downloads it from the same releases URL over HTTPS, and it
+  installs the tarball it names with the same installer and checks. Only GitHub
+  over HTTPS vouches for the script itself.
 - **npm packages.** If Corepack has not downloaded the required pnpm version,
   prerequisite setup needs one network-enabled pnpm bootstrap. Installing your
   app's dependencies with pnpm or npm can also contact the npm registry

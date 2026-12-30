@@ -28,8 +28,8 @@ name: Release
 #   validate  -> offline source/package validation of H (H is P plus the trust
 #                root, unit, integration, cargo, version sync, trust root ==
 #                producer handoff)
-#   stage     -> draft release vV targeting H, attach the retained bytes and
-#                manifest, then read every byte back
+#   stage     -> draft release vV targeting H, attach the retained bytes,
+#                manifest and install.sh, then read every byte back
 #
 # The release owner verifies the open Version Packages PR and complete draft
 # before requesting manual publication. Resumed readback is not validation.
@@ -39,6 +39,9 @@ name: Release
 # Check the target and existing assets against that head's trust root, attach
 # only missing assets from that run's retained handoff, and verify all bytes
 # again. Leave an unproven head, wrong target or divergent asset untouched.
+# install.sh is not in the handoff. From a checkout of that head, make it with
+# node scripts/build-release-installer.ts --manifest runner-manifest.json
+#   --installer packages/qaren-plugin/scripts/ensure-qaren.sh --out install.sh
 # Once published, the release owner gets Version Packages CI green on that
 # head. Before requesting its merge, check any open same-repository
 # main -> develop sync PR for auto-merge; disarm it and confirm it is off.
@@ -529,6 +532,13 @@ jobs:
             echo "::error::candidate $HEAD plugin manifest does not match the v$VERSION trust root" >&2
             exit 1
           fi
+          # A resumed run can meet a candidate from before the generator.
+          if git cat-file -e "$HEAD:scripts/build-release-installer.ts" 2>/dev/null; then
+            git show "$HEAD:scripts/build-release-installer.ts" > candidate/build-release-installer.ts
+            git show "$HEAD:packages/qaren-plugin/scripts/ensure-qaren.sh" > candidate/ensure-qaren.sh
+            node candidate/build-release-installer.ts --manifest candidate/runner-manifest.json \
+              --installer candidate/ensure-qaren.sh --out candidate/install.sh
+          fi
 
       - if: needs.version.outputs.resume != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1 — SHA pin
@@ -628,7 +638,9 @@ jobs:
           bash scripts/release-notes-from-changelog.sh "$VERSION" candidate/CHANGELOG.md > release-notes.md
           printf '\nRelease source: %s (Version Packages PR #%s, prepared by workflow run %s).\n' "$HEAD" "$PR_NUMBER" "$RUN_ID" >> release-notes.md
           gh release create "v$VERSION" --draft --target "$HEAD" --title "v$VERSION" --notes-file release-notes.md
-          gh release upload "v$VERSION" "handoff/$IOS" "handoff/$ANDROID" "handoff/$QAREN_ARM64" candidate/runner-manifest.json
+          INSTALLER=()
+          [ ! -f candidate/install.sh ] || INSTALLER=(candidate/install.sh)
+          gh release upload "v$VERSION" "handoff/$IOS" "handoff/$ANDROID" "handoff/$QAREN_ARM64" candidate/runner-manifest.json "${INSTALLER[@]}"
 
       # Read back every candidate, including an existing draft or public release.
       - name: Read the release back and compare every byte with the candidate trust root
@@ -639,6 +651,7 @@ jobs:
           mkdir -p readback
           PATTERNS=()
           for A in "${ASSETS[@]}"; do PATTERNS+=(--pattern "$(jq -r "${A}.name" candidate/runner-manifest.json)"); done
+          [ ! -f candidate/install.sh ] || PATTERNS+=(--pattern install.sh)
           gh release download "v$VERSION" --dir readback "${PATTERNS[@]}" --pattern runner-manifest.json
           for A in "${ASSETS[@]}"; do
             NAME=$(jq -r "${A}.name" candidate/runner-manifest.json)
@@ -652,6 +665,10 @@ jobs:
           done
           cmp -s readback/runner-manifest.json candidate/runner-manifest.json \
             || { echo "::error::the runner-manifest.json asset differs from the candidate" >&2; exit 1; }
+          if [ -f candidate/install.sh ]; then
+            cmp -s readback/install.sh candidate/install.sh \
+              || { echo "::error::the install.sh asset is missing or differs from the candidate" >&2; exit 1; }
+          fi
 
       - name: Report the verified release state
         env:

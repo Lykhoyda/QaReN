@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ensure-qaren.sh --install --from-file: a verified tarball installs under a lock,
 # and anything that differs from the plugin's runner-manifest.json or could
-# write outside the runtime directory is refused with nothing installed.
+# write outside the runtime directory is refused with nothing installed. A release's install.sh
+# (scripts/build-release-installer.ts) runs the same installer with its manifest.
 #
 # Run: bash scripts/test/ensure-qaren-install.test.sh
 
@@ -24,11 +25,13 @@ check() {
 }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# A second temporary folder, made later; named here so the trap never removes an inherited path.
+OUTSIDE=
+trap 'chmod 755 "$tmp/read-only-tools" 2>/dev/null; rm -rf "$tmp" ${OUTSIDE:+"$OUTSIDE"}' EXIT
 
 mkdir -p "$tmp/stubs" "$tmp/plugin/scripts" "$tmp/tools" "$tmp/minimal-tools"
 REQUIRED_TOOLS="uname dirname cat tar gzip shasum wc cut tr head du mktemp mkdir mv cp rm find ls sleep perl"
-for tool in $REQUIRED_TOOLS bash node readlink ln python3 chmod grep sort basename seq diff dd; do
+for tool in $REQUIRED_TOOLS bash node readlink ln python3 chmod grep sort basename seq diff dd awk tail; do
   tool_path=$(command -v "$tool") || exit 1
   ln -s "$tool_path" "$tmp/tools/$tool"
   case "$tool" in node | python3) ;; *) ln -s "$tool_path" "$tmp/minimal-tools/$tool" ;; esac
@@ -1082,6 +1085,176 @@ out=$(linux --install --from-file "$tmp/linux.tgz" --link); rc=$?
 check "linux: the right file moves the link" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$LINK")"
 rm -f "$tmp/linux-flipped.tgz" "$tmp/linux-malformed.tgz"
 check "linux never downloads" no "$([ -e "$tmp/network" ] && echo yes || echo no)"
+
+# Intent: without a clone or the full plugin, one command installs qaren: a release's install.sh,
+# piped to bash, holding that release's manifest and installer.
+RELEASE_SH="$tmp/install.sh"
+export PATH="$tmp/stubs:$HOME/bin:$tmp/tools"
+rm -f "$tmp/stubs/qaren"
+REAL_MKTEMP=$(command -v mktemp)
+# The two stand-ins write only into their own fixed folders, never one named from HOME, and each
+# refuses when that folder or file leads elsewhere. mktemp -d, the form install.sh uses, makes its
+# folder there, so what is left in it was not cleaned up; macOS mktemp ignores TMPDIR. A template
+# names its own folder, which must resolve to one inside this test's temporary folder. The space in
+# the folders' names is there on purpose.
+mkdir -p "$tmp/stub work area/temps" "$tmp/stub work area/downloads" "$tmp/stub-elsewhere" &&
+  TEST_ROOT=$(cd -P "$tmp" && pwd -P) &&
+  STUB_TEMPS=$(cd -P "$tmp/stub work area/temps" && pwd -P) &&
+  STUB_DOWNLOADS=$(cd -P "$tmp/stub work area/downloads" && pwd -P) ||
+  { echo "cannot set up the stand-in folders" >&2; exit 1; }
+guard='[ "$(cd -P "$d" && pwd -P)" = "$d" ] || { echo "stub: $d leads elsewhere; nothing written" >&2; exit 3; }'
+cat > "$tmp/stubs/mktemp" <<STUB
+#!/bin/sh
+d="$STUB_TEMPS"
+case "\$#:\$1" in
+  0:) $guard; exec "$REAL_MKTEMP" "\$d/XXXXXX" ;;
+  1:-d) $guard; exec "$REAL_MKTEMP" -d "\$d/XXXXXX" ;;
+  2:-d)
+    parent=\$(cd -P "\${2%/*}" && pwd -P) || exit 3
+    case "\$2:\$parent/" in
+      /*:"$TEST_ROOT"/*) exec "$REAL_MKTEMP" -d "\$parent/\${2##*/}" ;;
+    esac ;;
+esac
+echo "stub: mktemp \$* would write outside the test; nothing written" >&2
+exit 3
+STUB
+printf '#!/bin/sh\nd="%s"\n%s\n[ ! -L "$d/downloads" ] || { echo "stub: $d/downloads is a link; nothing written" >&2; exit 3; }\necho download >> "$d/downloads"\nexec cat "%s/served"\n' \
+  "$STUB_DOWNLOADS" "$guard" "$tmp" > "$tmp/stubs/curl"
+chmod +x "$tmp/stubs/mktemp" "$tmp/stubs/curl"
+
+# Refusal, with a second temporary folder where each stand-in's own one should be.
+for name in mktemp curl; do
+  case "$name" in mktemp) dir="$STUB_TEMPS" ;; curl) dir="$STUB_DOWNLOADS" ;; esac
+  mv "$dir" "$dir.kept" && ln -s "$tmp/stub-elsewhere" "$dir" ||
+    { echo "cannot swap $dir for a link" >&2; exit 1; }
+  "$tmp/stubs/$name" -d > /dev/null 2>&1
+  check "stand-in $name: refuses a folder that leads elsewhere" "3 " "$? $(echo "$tmp/stub-elsewhere"/* | grep -v '\*$')"
+  rm "$dir" && mv "$dir.kept" "$dir" || { echo "cannot restore $dir" >&2; exit 1; }
+done
+# A template is refused in a second temporary folder outside this test's, named directly or by a link.
+OUTSIDE=$("$REAL_MKTEMP" -d) && ln -s "$OUTSIDE" "$tmp/stub-outside" ||
+  { echo "cannot set up the second temporary folder" >&2; exit 1; }
+for parent in "$OUTSIDE" "$tmp/stub-outside"; do
+  "$tmp/stubs/mktemp" -d "$parent/.staging.XXXXXX" > /dev/null 2>&1
+  check "stand-in mktemp: refuses a template in ${parent##*/}" "3 " "$? $(echo "$OUTSIDE"/.staging.* | grep -v '\*$')"
+done
+rm -rf "$OUTSIDE" "$tmp/stub-outside"
+ln -s "$tmp/stub-elsewhere/leak" "$STUB_DOWNLOADS/downloads"
+"$tmp/stubs/curl" > /dev/null 2>&1
+check "stand-in curl: refuses a log that leads elsewhere" "3 no" "$? $([ -e "$tmp/stub-elsewhere/leak" ] && echo yes || echo no)"
+rm "$STUB_DOWNLOADS/downloads"
+write_manifest "$tmp/good.tgz"
+node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/plugin/runner-manifest.json" \
+  --installer "$tmp/plugin/scripts/ensure-qaren.sh" --out "$RELEASE_SH"
+check "install.sh: generated" 0 "$?"
+
+from_stdin() { bash -s -- "$@" < "$RELEASE_SH" 2>"$tmp/stderr"; }
+downloads() { [ -f "$STUB_DOWNLOADS/downloads" ] && wc -l < "$STUB_DOWNLOADS/downloads" | tr -d ' ' || echo 0; }
+temp_left() { for d in "$STUB_TEMPS"/*; do [ ! -e "$d" ] || echo "$d"; done; }
+forget_stub_writes() { rm -rf "$STUB_DOWNLOADS/downloads" "$STUB_TEMPS"/*; }
+link_of() { [ -L "$1" ] && readlink "$1" || echo none; }
+links() { echo "$(link_of "$HOME/bin/qaren") $(link_of "$HOME/.local/bin/qaren")"; }
+
+reset_home
+forget_stub_writes
+cp "$tmp/good.tgz" "$tmp/served"
+out=$(from_stdin); rc=$?
+check "install.sh: read from stdin installs" "0 $REAL_DEST/bin/qaren" "$rc $out"
+check "install.sh: links onto PATH" "$REAL_DEST/bin/qaren" "$(readlink "$HOME/bin/qaren")"
+check "install.sh: leaves no temporary folder" "" "$(temp_left)"
+out=$(from_stdin); rc=$?
+check "install.sh: a second run downloads nothing" "0 1" "$rc $(downloads)"
+out=$(from_stdin --link); rc=$?
+check "install.sh: options reach the installer" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$HOME/.local/bin/qaren")"
+
+# The two removal lines the README gives, run as written.
+removal=$(awk '/^```sh$/ { in_block = 1; block = ""; next } /^```$/ { if (in_block && block ~ /rm -r "[$]h\/runtime"/) printf "%s", block; in_block = 0; next } in_block { block = block $0 "\n" }' "$ROOT/README.md")
+check "removal: the README has the lines" yes "$([ -n "$removal" ] && echo yes || echo no)"
+# The explicit link is first on PATH, so the automatic one is reached only after it is gone.
+check "removal: setup has both links" "$REAL_DEST/bin/qaren $REAL_DEST/bin/qaren" "$(links)"
+PATH="$HOME/.local/bin:$PATH" bash -c "$removal" > /dev/null 2>&1
+check "removal: exits clean" 0 "$?"
+check "removal: neither link nor the runtime is left" "none none no" \
+  "$(links) $([ -e "$HOME/.qaren/runtime" ] && echo yes || echo no)"
+
+reset_home
+printf '#!/bin/sh\necho other\n' > "$HOME/bin/qaren"; chmod 755 "$HOME/bin/qaren"
+from_stdin > /dev/null
+check "removal: setup installs beside another program's qaren" "0 yes" "$? $([ -x "$DEST/bin/qaren" ] && echo yes || echo no)"
+bash -c "$removal" > /dev/null 2>&1
+check "removal: another program's qaren stays" "other no" \
+  "$("$HOME/bin/qaren") $([ -e "$DEST" ] && echo yes || echo no)"
+
+# Another home's install, ahead on PATH: the install keeps its link, and so does the removal.
+reset_home
+FOREIGN="$tmp/foreign/.qaren/runtime/$VERSION/bin/qaren"
+# It has to run, or `command -v` skips it and the removal never looks at it.
+mkdir -p "${FOREIGN%/*}"; printf '#!/bin/sh\n' > "$FOREIGN"; chmod 755 "$FOREIGN"
+ln -s "$FOREIGN" "$HOME/bin/qaren"
+from_stdin --link > /dev/null
+check "removal: setup keeps another home's link and adds this one's" "0 $FOREIGN $REAL_DEST/bin/qaren" "$? $(links)"
+bash -c "$removal" > /dev/null 2>&1
+check "removal: another home's link stays and this home's goes" "$FOREIGN none" "$(links)"
+
+reset_home
+CUSTOM="${REAL_DEST%/.qaren/runtime/*}/custom/runtime/$VERSION/bin/qaren"
+QAREN_HOME="$HOME/custom" from_stdin > /dev/null
+check "removal: setup links the custom home's qaren" "0 $CUSTOM none" "$? $(links)"
+QAREN_HOME="$HOME/custom" bash -c "$removal" > /dev/null 2>&1
+check "removal: a custom QAREN_HOME is the one removed" "none none no" \
+  "$(links) $([ -e "$HOME/custom/runtime" ] && echo yes || echo no)"
+
+# A home the installer would refuse, or a runtime that is no folder: nothing is removed.
+reset_home
+mkdir -p "$HOME/work/runtime/$VERSION/bin" "$HOME/filehome"
+printf 'keep\n' > "$HOME/filehome/runtime"
+KEPT="${REAL_DEST%/.qaren/runtime/*}/work/runtime/$VERSION/bin/qaren"
+ln -s "$KEPT" "$HOME/bin/qaren"
+(cd "$HOME/work" && QAREN_HOME=. bash -c "$removal" > /dev/null 2>&1)
+check "removal: a relative QAREN_HOME removes nothing" "yes $KEPT none" \
+  "$([ -d "$HOME/work/runtime" ] && echo yes || echo no) $(links)"
+QAREN_HOME="$HOME/filehome" bash -c "$removal" > /dev/null 2>&1
+check "removal: a runtime that is a file stays" keep "$(cat "$HOME/filehome/runtime")"
+
+reset_home
+(umask 077; from_stdin > /dev/null)
+check "install.sh: a stricter umask is kept" "0 000" \
+  "$? $(for d in "$HOME/.qaren" "$HOME/.qaren/runtime" "$DEST"; do perl -e '@s = stat $ARGV[0]; print @s ? sprintf("%o", $s[2] & 077) : "missing"' "$d"; done)"
+
+reset_home
+forget_stub_writes
+cp "$tmp/good.tgz" "$tmp/served"
+perl -e 'open my $f, "+<", $ARGV[0] or die; seek $f, 100, 0; read $f, my $b, 1; seek $f, 100, 0; print $f chr(ord($b) ^ 1)' "$tmp/served"
+out=$(from_stdin); rc=$?
+check "install.sh: one changed byte refuses and installs nothing" "1 yes no" \
+  "$rc $(grep -q "does not match the manifest" "$tmp/stderr" && echo yes || echo no) $([ -e "$DEST" ] && echo yes || echo no)"
+check "install.sh: a refusal leaves no temporary folder" "" "$(temp_left)"
+
+# A download cut anywhere runs nothing: no download, no temporary folder, nothing in HOME. Every
+# cut inside the last line is tried, up to the one that drops the closing brace.
+cp "$tmp/good.tgz" "$tmp/served"
+size=$(wc -c < "$RELEASE_SH" | tr -d ' ')
+last=$(tail -n 1 "$RELEASE_SH" | wc -c | tr -d ' ')
+ran=""
+reset_home
+forget_stub_writes
+cuts="100 $((size / 4)) $((size / 2)) $((size * 3 / 4))"
+for ((cut = size - last - 3; cut <= size - 2; cut++)); do cuts="$cuts $cut"; done
+for cut in $cuts; do
+  head -c "$cut" "$RELEASE_SH" | bash -s -- --from-file "$tmp/good.tgz" > /dev/null 2>&1
+  { [ ! -e "$HOME/.qaren" ] && [ "$(downloads)" = 0 ] && [ -z "$(temp_left)" ]; } || ran="$ran $cut"
+done
+check "install.sh: a cut-off download runs nothing" "" "$ran"
+
+printf '{"assets":{}}\n' > "$tmp/no-version.json"
+node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/no-version.json" \
+  --installer "$SCRIPT" --out "$tmp/refused.sh" > /dev/null 2>&1
+check "generator: a manifest without a version is refused" "1 no" "$? $([ -e "$tmp/refused.sh" ] && echo yes || echo no)"
+printf 'echo\nQAREN_ENSURE_EOF\n' > "$tmp/marker.sh"
+node "$ROOT/scripts/build-release-installer.ts" --manifest "$tmp/plugin/runner-manifest.json" \
+  --installer "$tmp/marker.sh" --out "$tmp/refused.sh" > /dev/null 2>&1
+check "generator: an installer that would end its own heredoc is refused" "1 no" "$? $([ -e "$tmp/refused.sh" ] && echo yes || echo no)"
+rm -f "$tmp/stubs/mktemp" "$tmp/stubs/curl"
 
 chmod 755 "$tmp/read-only-tools"
 [ -f "$tmp/sleep-pids" ] && kill $(cat "$tmp/sleep-pids") 2>/dev/null

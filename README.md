@@ -205,7 +205,32 @@ the details. If the installed plugin has no QaReN tarball yet, use the
 
 ### Install the CLI from a release tag
 
-If you installed the skills-only Claude Plugin Directory bundle (which ships no installer script), install the matching `qaren` CLI release directly in your terminal. Replace `<version>` with the plugin version (for example `2.5.1`):
+The skills-only Claude Plugin Directory bundle ships no installer script, so install the `qaren` CLI in your terminal. One command installs the latest release for your user, without a clone or the full plugin:
+
+```sh
+curl -fsSL https://github.com/Lykhoyda/QaReN/releases/latest/download/install.sh | bash
+```
+
+It runs on Apple silicon Macs and on x86_64 Linux with glibc 2.35 or newer, each with Node 24 or newer and as a regular user. Releases do not carry a Linux build yet, so on Linux it stops and names the source install. Releases up to and including 2.7.0 have no `install.sh`; use [the clone below](#releases-up-to-270) for those.
+
+- **One exact release**, for CI or to match the plugin's version: `https://github.com/Lykhoyda/QaReN/releases/download/v<version>/install.sh`. In CI, run `set -o pipefail` first, because a failed download otherwise exits 0.
+- **Read it first:** download the file, read it, then run `bash install.sh`. Installer options go after `bash -s --` when piping, such as `--link` to link `~/.local/bin/qaren`; a file there that is not a QaReN link is kept.
+- **What is verified:** the script holds the SHA-256 and byte length of its release's download and installs nothing that differs. The script itself is vouched for only by GitHub over HTTPS.
+- **Confirm** with `qaren --version`. **Update** by running the same command again. An older version's folder stays, and `qaren doctor` names the command that deletes it.
+- **Remove** with these two lines, which act on the QaReN home in `QAREN_HOME`, else `~/.qaren`. The first removes only links into that home, so another program's or another home's `qaren` stays. The second deletes every version installed there, source builds included, and keeps run records:
+
+```sh
+h=${QAREN_HOME:-$HOME/.qaren} rt=; [[ $h == /?* ]] && rt=$(cd -P "$h/runtime" && pwd -P); [ -n "$rt" ] && for l in "$HOME/.local/bin/qaren" ''; do hash -r; l=${l:-$(command -v qaren)}; case "$(readlink "$l")" in "$rt"/*) rm "$l" ;; esac; done
+[ -n "$rt" ] && rm -r "$h/runtime"
+```
+
+Neither line removes anything when `QAREN_HOME` is not an absolute path or its `runtime` is not a folder. If `runtime` is itself a link to other storage, the second line removes only that link.
+
+The files land under `~/.qaren/runtime/<version>/` and `qaren` is linked onto `PATH`. See the [installation contract](packages/qaren-cli/README.md#plugin-runtime-installation) for PATH linking and existing-command protection.
+
+#### Releases up to 2.7.0
+
+On an Apple silicon Mac, clone the release's tag. Replace `<version>` with the plugin version (for example `2.5.1`):
 
 ```sh
 d=$(mktemp -d) &&
@@ -214,7 +239,7 @@ d=$(mktemp -d) &&
   rm -rf "$d"
 ```
 
-The installer downloads the Apple silicon macOS release tarball from GitHub Releases, verifies its SHA-256 and byte length against the tag's `runner-manifest.json`, unpacks it under `~/.qaren/runtime/<version>/`, links `qaren` onto `PATH`, and removes the temporary clone. Confirm with `qaren --version`. See the [installation contract](packages/qaren-cli/README.md#plugin-runtime-installation) for PATH linking and existing-command protection.
+The installer verifies the download against the tag's `runner-manifest.json` in the same way, and the last line removes the temporary clone.
 
 ### Install from source
 

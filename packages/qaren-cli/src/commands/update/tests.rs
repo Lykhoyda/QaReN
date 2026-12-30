@@ -998,10 +998,14 @@ fn outside_a_checkout_it_compares_with_the_latest_release() {
         "{summary}"
     );
     assert!(summary.contains("  · Add `Double tap`\n"), "{summary}");
+    // Intent: without the full plugin, qaren installs with one command and no clone.
     assert!(
-        summary.contains("--branch v2.6.0 https://github.com/Lykhoyda/QaReN.git"),
+        summary.contains(
+            "  Claude Plugin Directory bundle or no plugin\n    update the bundle in Claude Code, then install the CLI\n    curl -fsSL https://github.com/Lykhoyda/QaReN/releases/latest/download/install.sh | bash\n"
+        ),
         "{summary}"
     );
+    assert!(!summary.contains("git clone"), "{summary}");
     for command in [
         "claude plugin marketplace update qaren\n",
         "claude plugin update qaren@qaren",

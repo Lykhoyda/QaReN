@@ -7,6 +7,9 @@ use super::process::{run_bounded, RunError};
 
 pub const LATEST_URL: &str = "https://api.github.com/repos/Lykhoyda/QaReN/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/Lykhoyda/QaReN/releases/";
+/// Installs the latest release without the plugin; releases after 2.7.0 carry their own install.sh.
+pub const ONE_COMMAND_INSTALL: &str =
+    "curl -fsSL https://github.com/Lykhoyda/QaReN/releases/latest/download/install.sh | bash";
 /// The whole release read, the API request and its fallback together.
 pub const RELEASE_READ_BUDGET: Duration = Duration::from_secs(5);
 // Below this a second request could not finish; the read ends as unknown instead.

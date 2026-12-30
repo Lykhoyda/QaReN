@@ -9,7 +9,14 @@
 // itself — and one that forgot to is caught here instead of masked. `shell: bash`
 // gets `bash --noprofile --norc -eo pipefail`, as GitHub documents.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -341,6 +348,9 @@ export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
   const stateDir = join(root, 'gh-state');
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(stateDir, 'assets'), { recursive: true });
+  // The stand-in refuses a download outside `root`, so the steps' temporary files go inside it.
+  const tempDir = join(root, 'tmp');
+  mkdirSync(tempDir, { recursive: true });
   const assetPath = (tag: string, name: string) =>
     join(stateDir, 'assets', tag.replace(/[^\w.-]/g, '_'), name);
   const state: GhState = {
@@ -372,6 +382,8 @@ export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       GH_STUB_STATE: stateDir,
+      GH_STUB_WRITE_ROOT: realpathSync(root),
+      TMPDIR: tempDir,
       ...(seed.gitDir ? { GH_STUB_GIT_DIR: seed.gitDir } : {}),
     },
     calls: () =>

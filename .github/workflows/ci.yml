@@ -296,6 +296,16 @@ jobs:
           # The installer never relinks another home's qaren, so the next step's fresh home needs this link gone.
           LINKED=$(command -v qaren || true)
           if [ -n "$LINKED" ] && [ "$(readlink "$LINKED")" = "$BIN" ]; then rm "$LINKED"; fi
+          # The release's install.sh, read by bash from stdin as its one command does. It carries its
+          # manifest. /bin leads PATH so that on macOS every bash it starts is 3.2.
+          node scripts/build-release-installer.ts --manifest "$PLUGIN/runner-manifest.json" \
+            --installer "$PLUGIN/scripts/ensure-qaren.sh" --out "$RUNNER_TEMP/install.sh"
+          export HOME="$RUNNER_TEMP/home-install-sh"
+          export PATH="$HOME/.local/bin:/bin:/usr/bin:$PATH"
+          mkdir -p "$HOME/.local/bin"
+          /bin/bash -s -- --from-file "$TARBALL" < "$RUNNER_TEMP/install.sh"
+          GOT=$(env -u QAREN_RUNTIME qaren --version)
+          [ "$GOT" = "qaren $V" ] || { echo "::error::after install.sh, qaren from PATH printed '$GOT'" >&2; exit 1; }
       - name: Source install links qaren onto PATH, finds its runtime through the link, and qaren update --force reinstalls it
         run: |
           # The toolchain stays where the runner installed it; only the install home is fresh.
@@ -384,6 +394,16 @@ jobs:
           [ "$KIB" -lt 262144 ] || { echo "::error::the runtime unpacks to $KIB KiB, above half the 512 MiB ceiling" >&2; exit 1; }
           LINKED=$(command -v qaren || true)
           if [ -n "$LINKED" ] && [ "$(readlink "$LINKED")" = "$BIN" ]; then rm "$LINKED"; fi
+          # The release's install.sh, read by bash from stdin as its one command does. It carries its
+          # manifest. /bin leads PATH so that on macOS every bash it starts is 3.2.
+          node scripts/build-release-installer.ts --manifest "$PLUGIN/runner-manifest.json" \
+            --installer "$PLUGIN/scripts/ensure-qaren.sh" --out "$RUNNER_TEMP/install.sh"
+          export HOME="$RUNNER_TEMP/home-install-sh"
+          export PATH="$HOME/.local/bin:/bin:/usr/bin:$PATH"
+          mkdir -p "$HOME/.local/bin"
+          /bin/bash -s -- --from-file "$TARBALL" < "$RUNNER_TEMP/install.sh"
+          GOT=$(env -u QAREN_RUNTIME qaren --version)
+          [ "$GOT" = "qaren $V" ] || { echo "::error::after install.sh, qaren from PATH printed '$GOT'" >&2; exit 1; }
       - name: Source install links qaren onto PATH and doctor reads the Linux host
         run: |
           umask 022

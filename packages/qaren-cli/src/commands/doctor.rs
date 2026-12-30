@@ -1,6 +1,7 @@
 use crate::adapters::{android, ios, pnpm};
 use crate::buildplan::FolderRule;
 use crate::commands::prepare::missing_android_sdk;
+use crate::commands::update::release::ONE_COMMAND_INSTALL;
 use crate::commands::update::{dev_version, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST};
 use crate::config::{AndroidConfig, CheckConfig, DEFAULT_CONFIG_PATH};
 use crate::exec::{CmdSpec, Runner};
@@ -1446,7 +1447,9 @@ fn evaluate_path(hits: &[PathBuf], exe: Option<&Path>, runtime_root: &Path) -> C
             first.display(),
             runtime_root.display()
         ));
-        fixes.push(format!("install it with `{INSTALL}`"));
+        fixes.push(format!(
+            "install it with `{INSTALL}`, or without the full plugin `{ONE_COMMAND_INSTALL}`"
+        ));
     }
     if problems.is_empty() {
         Check::pass(
@@ -1459,7 +1462,9 @@ fn evaluate_path(hits: &[PathBuf], exe: Option<&Path>, runtime_root: &Path) -> C
 }
 
 fn installed_build(exe: Option<&Path>, runtime_root: &Path, path_first: Option<&Path>) -> Check {
-    let reinstall = format!("reinstall: `{INSTALL}`, or `qaren update` from a checkout");
+    let reinstall = format!(
+        "reinstall: `{INSTALL}`, without the full plugin `{ONE_COMMAND_INSTALL}`, or `qaren update` from a checkout"
+    );
     let Some(exe) = exe else {
         return Check::fail(
             "installed-build",
@@ -2933,6 +2938,9 @@ mod tests {
             "{}",
             check.detail
         );
+        // Intent: people without the full plugin have no <plugin>/scripts folder.
+        let fix = check.fix.unwrap();
+        assert!(fix.contains(ONE_COMMAND_INSTALL), "{fix}");
     }
 
     #[test]
@@ -2966,6 +2974,9 @@ mod tests {
         let check = installed_build(Some(&exe), &root, Some(&exe));
         assert_eq!(check.status, Status::Fail);
         assert!(check.detail.contains("walk.js"), "{}", check.detail);
+        // Intent: the reinstall hint works without the full plugin.
+        let fix = check.fix.unwrap();
+        assert!(fix.contains(ONE_COMMAND_INSTALL), "{fix}");
     }
 
     #[test]
