@@ -9,7 +9,8 @@ import {
   preparePlan,
   readPreparedPlan,
 } from '../../../dist/qa/plan.js';
-import { preflightPlan } from '../../../dist/qa/preflight.js';
+import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
+import { preflightPlan, type PreflightResult } from '../../../dist/qa/preflight.js';
 import { JevError } from '../../../dist/qa/questions.js';
 import { choice, scriptedJudge } from './judgment-fixtures.ts';
 
@@ -536,6 +537,49 @@ test('installed-app preflight refuses every line that needs the model, at its ow
   ]);
   const quoted = await preflightPlan('1. Tap "A"\n✓ "Done"', throwingJudge(), { quotedOnly: true });
   assert.ok(quoted.ok && quoted.jevRequired === false && quoted.jev.calls === 0);
+});
+
+// Intent: a dry run of a development-build plan asks no model; it names the lines the model would read instead, and
+// such a line hides no refusal the run gives for another line.
+test('a dry run names the lines that need the model and still refuses every other line, without a model call', async () => {
+  const judge = scriptedJudge(() => assert.fail('no question may be asked'));
+  const dryRun = async (plan: string, platform: 'ios' | 'android') =>
+    (await parseInputPreflight(
+      {
+        v: 1,
+        phase: 'plan-preflight',
+        plan,
+        platform,
+        appId: 'com.example.fixture',
+        inputProtocol: 1,
+        inputs: {},
+        dryRun: true,
+      },
+      judge,
+    )) as PreflightResult;
+  const mixed = await dryRun(
+    '1. Wait for "Claims"\n2. ✓ "Claims overview"\n3. Tap the first claim\n✓ the total is right',
+    'ios',
+  );
+  assert.ok(mixed.ok, JSON.stringify(mixed));
+  assert.deepEqual(mixed.modelLines, [2, 3, 4]);
+  const quoted = await dryRun('1. Wait for "Claims"\n✓ "Claims overview"', 'ios');
+  assert.ok(quoted.ok && quoted.modelLines === undefined && quoted.jevRequired === false);
+  for (const [platform, line, code, lines] of [
+    ['ios', 'Wait for "Total" within 60 s', 'PLAN_UNPARSEABLE', [2]],
+    ['ios', 'Wait for the app to restart', 'PLAN_UNPARSEABLE', [2]],
+    [
+      'android',
+      'Fail the next request to "/claims" with status 500',
+      'REQUEST_FAULT_PLATFORM_UNSUPPORTED',
+      undefined,
+    ],
+  ] as const) {
+    const refused = await dryRun(`1. Visit the claims\n2. ${line}\n✓ "Claims"`, platform);
+    assert.ok(!refused.ok, line);
+    assert.deepEqual([refused.code, refused.refused?.map((entry) => entry.line)], [code, lines]);
+  }
+  assert.equal(judge.requests.length, 0);
 });
 
 // Intent: the Open link step. The model must never read an app link, nor turn one into a Tap.

@@ -92,7 +92,7 @@ pub struct RunRequest {
     pub continuation: Option<crate::continuation::Request>,
     // --team: the Apple development team that signs QaReN's runner on a physical iPhone.
     pub team: Option<String>,
-    // qaren check --installed-app --dry-run: stop before the first device read.
+    // qaren check --dry-run: stop before the first device read.
     pub dry_run: bool,
     // The system this check runs on (std::env::consts::OS); iOS checks need macOS.
     pub host_os: &'static str,
@@ -293,6 +293,7 @@ pub fn validate_boot_device(
 pub fn run(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let inputs = crate::redact::capture_input_scope()
         .unwrap_or_else(|| std::sync::Arc::new(crate::redact::InputValues::capture()));
+    let _scope = req.dry_run.then(crate::redact::DryRunScope::enter);
     crate::redact::with_input_scope(inputs, || run_scoped(runner, req))
 }
 
@@ -367,6 +368,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     }
     receipt.preflight_jev = preflight_jev;
     receipt.machine = named;
+    receipt.dry_run = req.dry_run;
     crate::commands::finish_host(runner, &mut receipt, host_start, &helpers);
     receipt
 }
@@ -422,12 +424,69 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
     )
 }
 
+const NOT_CHECKED_IOS_BUILD: &str =
+    "the simulator, the Git worktree, the Xcode tools, the dependencies, the native build, Metro";
+const NOT_CHECKED_ANDROID_BUILD: &str = "the Android device, the Git worktree, the Android tools, the dependencies, the native build, Metro";
+const NOT_CHECKED_IPHONE_APP: &str =
+    "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing";
+const NOT_CHECKED_SIMULATOR_APP: &str =
+    "the simulator, the installed app, its version, the Git worktree, the Xcode tools";
+const NOT_CHECKED_EMULATOR_APP: &str =
+    "the emulator, the installed app, its version, the Git worktree, the Android tools";
+const NOT_CHECKED_APK: &str = ", the APK file";
+const NOT_CHECKED_SIGN_IN: &str = ", the saved sign-in";
+const NEEDS_MODEL_TAIL: &str = ": a dry run sends nothing to the model, so the run can still refuse there; to have a line checked now, quote its target, or write the check as \u{2713} \"text\" without a number";
+const NO_KEY_HEAD: &str = "the model must read ";
+const NO_KEY_TAIL: &str = " of the plan, and no usable TYPESAFE_API_KEY is set";
+
+// A dry run's own words and line numbers, which masking leaves alone: a short key or input value that spells one of
+// them would otherwise hide what was not checked. Only a whole text of one of these forms counts.
+pub fn is_dry_run_fact(pointer: &str, text: &str) -> bool {
+    fn names_lines(text: &str) -> bool {
+        text.strip_prefix("lines ")
+            .or_else(|| text.strip_prefix("line "))
+            .is_some_and(|numbers| {
+                numbers
+                    .split(", ")
+                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    }
+    match pointer {
+        "/outcomes/not_checked" => {
+            let text = text.strip_suffix(NOT_CHECKED_SIGN_IN).unwrap_or(text);
+            let text = text.strip_suffix(NOT_CHECKED_APK).unwrap_or(text);
+            [
+                NOT_CHECKED_IOS_BUILD,
+                NOT_CHECKED_ANDROID_BUILD,
+                NOT_CHECKED_IPHONE_APP,
+                NOT_CHECKED_SIMULATOR_APP,
+                NOT_CHECKED_EMULATOR_APP,
+            ]
+            .contains(&text)
+        }
+        "/outcomes/needs_model" => text.strip_suffix(NEEDS_MODEL_TAIL).is_some_and(names_lines),
+        "/failure/detail" => text
+            .strip_prefix(NO_KEY_HEAD)
+            .and_then(|text| text.strip_suffix(NO_KEY_TAIL))
+            .is_some_and(names_lines),
+        _ => false,
+    }
+}
+
 // Returned before any device read, lease or run folder, so it names what only the run itself can check.
-fn dry_run_receipt(runner: &dyn Runner, req: &RunRequest, physical: bool) -> Receipt {
+fn dry_run_receipt(
+    runner: &dyn Runner,
+    req: &RunRequest,
+    physical: bool,
+    login: bool,
+    model_lines: &[u64],
+) -> Receipt {
     let not_checked = match req.platform {
-        Platform::Ios if physical => "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing",
-        Platform::Ios => "the simulator, the installed app, its version, the Git worktree, the Xcode tools",
-        Platform::Android => "the emulator, the installed app, its version, the Git worktree, the Android tools",
+        Platform::Ios if !req.installed_app => NOT_CHECKED_IOS_BUILD,
+        Platform::Android if !req.installed_app => NOT_CHECKED_ANDROID_BUILD,
+        Platform::Ios if physical => NOT_CHECKED_IPHONE_APP,
+        Platform::Ios => NOT_CHECKED_SIMULATOR_APP,
+        Platform::Android => NOT_CHECKED_EMULATOR_APP,
     };
     let mut receipt = Receipt::new(
         verb(req),
@@ -436,12 +495,57 @@ fn dry_run_receipt(runner: &dyn Runner, req: &RunRequest, physical: bool) -> Rec
         "planned",
         timefmt::iso8601_utc(runner.now_epoch_ms()),
     );
+    let mut not_checked = not_checked.to_string();
+    if req.app_file.is_some() {
+        not_checked.push_str(NOT_CHECKED_APK);
+    }
+    if login {
+        not_checked.push_str(NOT_CHECKED_SIGN_IN);
+    }
     receipt
         .outcomes
-        .insert("not_checked".to_string(), not_checked.to_string());
+        .insert("not_checked".to_string(), not_checked);
+    if !model_lines.is_empty() {
+        receipt.outcomes.insert(
+            "needs_model".to_string(),
+            format!("{}{NEEDS_MODEL_TAIL}", named_lines(model_lines)),
+        );
+    }
     receipt.next_action = "re-run without --dry-run to test the app".to_string();
     events::stage("preflight", StageState::Passed, None, None);
     receipt
+}
+
+fn named_lines(lines: &[u64]) -> String {
+    let numbers: Vec<String> = lines.iter().map(u64::to_string).collect();
+    format!(
+        "line{} {}",
+        if lines.len() == 1 { "" } else { "s" },
+        numbers.join(", ")
+    )
+}
+
+const JEV_NEXT_ACTION: &str = "this plan has phrase or unrecognised lines that need Jev: set a valid TYPESAFE_API_KEY, or quote every target and \u{2713} line";
+
+// The run's own refusal when its readiness probe has no key to send; the dry run knows it without a call.
+fn model_key_missing(runner: &dyn Runner, model_lines: &[u64]) -> Option<Failure> {
+    let usable = runner.env_var_os("TYPESAFE_API_KEY").is_some_and(|key| {
+        let key = key.to_string_lossy();
+        !crate::redact::is_blank_key(&key) && !key.contains(['\r', '\n'])
+    });
+    (!model_lines.is_empty() && !usable).then(|| {
+        let mut failure = Failure::new(
+            "preflight",
+            FailureCode::JevUnreachable,
+            "",
+            JEV_NEXT_ACTION,
+        );
+        failure.detail = crate::redact::OutputText::from_generated(format!(
+            "{NO_KEY_HEAD}{}{NO_KEY_TAIL}",
+            named_lines(model_lines)
+        ));
+        failure
+    })
 }
 
 // Returned before a run record exists, so each next step reaches the receipt as written.
@@ -785,7 +889,7 @@ fn run_inner(
         eprintln!("{notice}");
     }
     let login_snapshot = inventory.get("loginSnapshot").cloned();
-    let (prepared, required_app) = preflight_inputs(
+    let (prepared, required_app, model_lines) = preflight_inputs(
         runner,
         &node,
         &req.runtime_dir,
@@ -803,6 +907,7 @@ fn run_inner(
         mock,
         inherited_history && req.platform == Platform::Android,
         matches!(continued_from, Some(Ok(_))) && req.platform == Platform::Android,
+        req.dry_run,
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -855,7 +960,16 @@ fn run_inner(
         }
     }
     if req.dry_run {
-        return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
+        if let Some(failure) = model_key_missing(runner, &model_lines) {
+            return Err(failure);
+        }
+        return Ok(dry_run_receipt(
+            runner,
+            req,
+            physical_udid.is_some(),
+            config.login_block.is_some(),
+            &model_lines,
+        ));
     }
     refuse_ios_off_macos(req.host_os, req.platform)?;
     if req.platform == Platform::Ios && !req.installed_app {
@@ -6603,13 +6717,14 @@ fn preflight_inputs(
     mock: Option<&MockScenarioName>,
     private_history: bool,
     continued: bool,
-) -> Result<(Value, Option<RequiredApp>), Failure> {
+    dry_run: bool,
+) -> Result<(Value, Option<RequiredApp>, Vec<u64>), Failure> {
     let unavailable = || {
         Failure::new(
             "preflight",
             FailureCode::JevUnreachable,
             "the fixed Jev probe or plan judgments did not succeed",
-            "this plan has phrase or unrecognised lines that need Jev: set a valid TYPESAFE_API_KEY, or quote every target and ✓ line",
+            JEV_NEXT_ACTION,
         )
     };
     let mut request = serde_json::json!({ "v": 1, "phase": "plan-preflight", "plan": plan, "platform": platform_str(platform), "appId": config.app_id });
@@ -6630,6 +6745,9 @@ fn preflight_inputs(
     // The core refuses the restart line here: a kept app has no new process to wait for.
     if continued {
         request["continued"] = Value::Bool(true);
+    }
+    if dry_run {
+        request["dryRun"] = Value::Bool(true);
     }
     // The core masks these in the lines it sends to Jev.
     if !config.private_texts().is_empty() {
@@ -6654,7 +6772,7 @@ fn preflight_inputs(
     // The core decides whether the plan needs Jev; a missing key fails its probe before any device.
     let mut spec = core::private_preflight_spec(node, runtime);
     // Without the key no core, however old, can probe Jev or judge a plan line after private text.
-    if private_history {
+    if private_history || dry_run {
         spec = spec.env_remove("TYPESAFE_API_KEY");
     }
     let output = runner.run_private(&spec, &bytes);
@@ -6668,7 +6786,7 @@ fn preflight_inputs(
             accounting,
             unavailable,
         )
-        .map(|prepared| (prepared, None));
+        .map(|prepared| (prepared, None, Vec::new()));
     }
     if output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());
@@ -6721,6 +6839,7 @@ fn preflight_inputs(
                         && !(quoted_only && key == "requiredApp")
                         && !(hidden.is_some() && key == "screenContent")
                         && !(key == "navigationOnly" && navigation_targets.is_some())
+                        && !(dry_run && key == "modelLines")
                 })
             })
         {
@@ -6737,15 +6856,20 @@ fn preflight_inputs(
             .filter(|p| p.get("blocks").is_some_and(Value::is_array));
         // An absent or non-boolean jevRequired counts as required, so an older core cannot skip the probe.
         let jev_required = value.get("jevRequired").and_then(Value::as_bool) != Some(false);
+        let model_lines: Vec<u64> = value
+            .get("modelLines")
+            .and_then(|lines| serde_json::from_value(lines.clone()).ok())
+            .unwrap_or_default();
         if let (Some(prepared), Some(jev)) = (prepared, accounting.as_ref()) {
             if prepared.get("hash").and_then(Value::as_str) == Some(&sha256_hex(plan.as_bytes()))
                 && (!jev_required
+                    || (dry_run && !model_lines.is_empty())
                     || jev
                         .call_details
                         .iter()
                         .any(|c| c.scope == "preflight" && c.outcome == "ok"))
             {
-                return Ok((prepared.clone(), required_app));
+                return Ok((prepared.clone(), required_app, model_lines));
             }
         }
         return Err(unavailable());

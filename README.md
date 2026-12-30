@@ -316,7 +316,8 @@ rejection is not guaranteed.
 qaren check --plan-file plan.md --json      # check the working tree
 qaren check --mock-scenario <name> --plan-file plan.md --json   # start the app in one of its own mock scenarios
 qaren check --installed-app --plan-file plan.md --json   # test the build already installed
-qaren check --installed-app --dry-run --plan-file plan.md --json   # check that plan without a device
+qaren check --dry-run --plan-file plan.md --json                   # check a plan without a device
+qaren check --installed-app --dry-run --plan-file plan.md --json   # the same for an installed build
 qaren check --installed-app --navigation-only --plan-file plan.md --json   # only navigate it
 qaren watch --latest                        # follow a run from a second terminal
 qaren pr <number|url> --plan-file plan.md --json

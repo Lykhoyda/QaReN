@@ -4,11 +4,108 @@ pub(crate) fn set_redaction_key(key: Option<String>) {
     let _ = REDACTION_KEY.set(key);
 }
 
-pub fn redact_api_key(raw: &str) -> String {
-    match REDACTION_KEY.get() {
-        Some(key) => redact_known_key(raw, key.as_deref()),
-        None => redact_known_key(raw, std::env::var("TYPESAFE_API_KEY").ok().as_deref()),
+std::thread_local!(static DRY_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+// Held for a `check --dry-run`, where a blank key counts as none: masking it would rewrite every space of the answer.
+pub struct DryRunScope(bool);
+
+impl DryRunScope {
+    pub fn enter() -> Self {
+        Self(DRY_RUN.replace(true))
     }
+}
+
+impl Drop for DryRunScope {
+    fn drop(&mut self) {
+        DRY_RUN.set(self.0);
+    }
+}
+
+fn api_key() -> Option<String> {
+    let key = match REDACTION_KEY.get() {
+        Some(key) => key.clone(),
+        None => std::env::var("TYPESAFE_API_KEY").ok(),
+    };
+    key.filter(|key| !(DRY_RUN.get() && is_blank_key(key)))
+}
+
+pub fn redact_api_key(raw: &str) -> String {
+    redact_known_key(raw, api_key().as_deref())
+}
+
+pub(crate) fn redact_receipt_api_key(json: String) -> String {
+    redact_receipt_key(json, api_key().as_deref())
+}
+
+// Value by value: over the serialized receipt a short key such as "0" also rewrites numbers and JSON syntax. The
+// fields kept here hold QaReN's own constants and clock; the maps listed here take member names from data, such as a
+// lock folder's, and every other member name is a fixed field name.
+fn redact_receipt_key(json: String, key: Option<&str>) -> String {
+    const KEPT: [&str; 7] = [
+        "/schema",
+        "/verb",
+        "/result",
+        "/phase",
+        "/emitted_at",
+        "/failure/phase",
+        "/failure/code",
+    ];
+    const NAMED_BY_DATA: [&str; 6] = [
+        "/outcomes",
+        "/cleanup",
+        "/artifacts",
+        "/timings_ms",
+        "/build/fingerprint_parts",
+        "/continuation/verifiers",
+    ];
+    fn mask(value: &mut serde_json::Value, path: &str, key: &str) {
+        match value {
+            serde_json::Value::String(text)
+                if !KEPT.contains(&path) && !crate::run::is_dry_run_fact(path, text) =>
+            {
+                *text = redact_known_key(text, Some(key));
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter_mut().enumerate() {
+                    mask(item, &format!("{path}/{index}"), key);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(name, mut item)| {
+                        let child = format!("{path}/{name}");
+                        mask(&mut item, &child, key);
+                        let fact = item
+                            .as_str()
+                            .is_some_and(|text| crate::run::is_dry_run_fact(&child, text));
+                        if NAMED_BY_DATA.contains(&path) && !fact {
+                            (redact_known_key(&name, Some(key)), item)
+                        } else {
+                            (name, item)
+                        }
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    let Some(key) = key.filter(|key| !is_blank_key(key)) else {
+        return json;
+    };
+    // A text that cannot be read back is masked whole rather than printed with the key.
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return redact_known_key(&json, Some(key));
+    };
+    mask(&mut value, "", key);
+    serde_json::to_string_pretty(&value).unwrap_or_else(|_| redact_known_key(&json, Some(key)))
+}
+
+// JavaScript's trim set, which is what the core's Jev client calls a blank key: unlike Rust's, it takes U+FEFF and
+// leaves U+0085.
+pub(crate) fn is_blank_key(key: &str) -> bool {
+    key.chars()
+        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
 pub fn redact_known_key(raw: &str, key: Option<&str>) -> String {
@@ -54,6 +151,11 @@ pub struct OutputText(String);
 impl OutputText {
     pub fn from_output(raw: &str) -> Self {
         Self(redact_secrets(raw))
+    }
+
+    // For words and numbers QaReN wrote itself, with nothing read from the project or the machine.
+    pub(crate) fn from_generated(text: String) -> Self {
+        Self(text)
     }
 
     pub(crate) fn from_admission(summary: &crate::core::AdmissionSummary) -> Self {
@@ -169,6 +271,14 @@ fn closed_facts(root: &serde_json::Value) -> Vec<String> {
 
 // Ledger and receipt evidence only; operational records must preserve exact identities.
 pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String> {
+    durable_receipt_json(value, false)
+}
+
+// A dry run's own words are exempt from input masking. The command decides that, never a text's wording.
+pub(crate) fn durable_receipt_json<T: serde::Serialize>(
+    value: &T,
+    dry_run: bool,
+) -> serde_json::Result<String> {
     let mut projected = serde_json::to_value(value)?;
     let mut media = Vec::new();
     // Closed evidence contains no input even when a phase or status happens to spell one.
@@ -305,6 +415,23 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
                 {
                     media.push((format!("{pointer}/{index}"), summary.note().into()));
                 }
+            }
+        }
+    }
+    for pointer in [
+        "/outcomes/not_checked",
+        "/outcomes/needs_model",
+        "/failure/detail",
+    ]
+    .into_iter()
+    .filter(|_| dry_run)
+    {
+        if let Some(text) = projected
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+        {
+            if crate::run::is_dry_run_fact(pointer, text) {
+                media.push((pointer.into(), text.into()));
             }
         }
     }
@@ -856,6 +983,36 @@ mod tests {
             redact_secrets("TYPESAFE_API_KEY=secret"),
             "TYPESAFE_API_KEY=<redacted>"
         );
+    }
+
+    #[test]
+    fn a_short_key_is_masked_in_variable_receipt_data_and_leaves_its_numbers_and_fixed_words() {
+        let mut receipt = crate::receipt::Receipt::new(
+            "status",
+            "demo-key-1",
+            crate::receipt::ReceiptResult::Unknown,
+            "status",
+            "2026-12-29T20:09:00Z".into(),
+        );
+        receipt.commands_executed = 10;
+        receipt.next_action = "check demo-key-1".into();
+        receipt
+            .cleanup
+            .insert("lock:ios-demo-key".into(), "removed".into());
+        let safe = super::redact_receipt_key(durable_json(&receipt).unwrap(), Some("demo-key"));
+        let read: serde_json::Value = serde_json::from_str(&safe).unwrap();
+        assert_eq!(read["run_id"], "[REDACTED_SECRET]-1");
+        assert_eq!(read["next_action"], "check [REDACTED_SECRET]-1");
+        assert_eq!(read["cleanup"]["lock:ios-[REDACTED_SECRET]"], "removed");
+        // "0" and "s" are in the numbers, the field names and the fixed words.
+        for key in ["0", "s"] {
+            let safe = super::redact_receipt_key(durable_json(&receipt).unwrap(), Some(key));
+            let read: serde_json::Value = serde_json::from_str(&safe).unwrap();
+            assert_eq!(read["commands_executed"], 10, "{key}");
+            assert_eq!(read["emitted_at"], "2026-12-29T20:09:00Z", "{key}");
+            assert_eq!(read["schema"], "qaren/1", "{key}");
+            assert_eq!(read["result"], "unknown", "{key}");
+        }
     }
 
     #[test]

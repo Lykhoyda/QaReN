@@ -319,6 +319,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
   // Sent only for an Android check that continues on the kept app.
   if (value.continued !== undefined && (value.continued !== true || platform !== 'android'))
     throw invalid();
+  if (value.dryRun !== undefined && value.dryRun !== true) throw invalid();
   const targets = navigationTargets(value.navigationOnly, value.quotedOnly === true);
   if (targets === 'invalid') throw invalid();
   const listed = parsePrivateOnScreen(value.privateOnScreen);
@@ -335,6 +336,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
       quotedOnly: value.quotedOnly === true,
       comparesRequiredApp: value.requiredApp === true,
       withheld: value.privateHistory === true,
+      dryRun: value.dryRun === true,
       ...(targets ? { navigationOnly: { targets } } : {}),
     });
     // Decided here, before admission reads the phone, so a plan that acts never reaches the device.

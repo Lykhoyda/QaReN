@@ -1472,6 +1472,17 @@ export function planLinkRefusals(markdown: string): RefusedLine[] {
   return refused.some((entry) => isLinkRefusal(entry.reason)) ? refused : [];
 }
 
+// A dry run asks no model: each line only the model can read stands as a described check, so every other rule still runs.
+export function parsePlanOffline(markdown: string): ParsedPlan {
+  const pending: RefusedLine[] = [];
+  scanPlan(markdown, new Map(), pending);
+  const unread = pending.map(({ line, text }): [number, Step | Check] => [
+    line,
+    { kind: 'check', text, literal: false },
+  ]);
+  return scanPlan(markdown, new Map(unread));
+}
+
 export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<ParsedPlan> {
   const links = planLinkRefusals(markdown);
   if (links.length) return { refused: links };

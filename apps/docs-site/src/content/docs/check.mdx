@@ -67,6 +67,7 @@ startup, lock checks, builds and cleanup, follow the authoritative
 | `--record`                      | Records the walk locally; nothing is uploaded. See [Record a check](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#record-a-check). |
 | `--mock-scenario <name>`        | Starts a development build on an iOS simulator or a booted Android emulator in a mock scenario the app itself implements, and marks the result as mocked. Not for `--installed-app`, `--continue-from`, a physical device or a plan with request fault lines. See [Launch in a named mock scenario](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#launch-in-a-named-mock-scenario). |
 | `--pace <seconds>`              | For a run a person watches: waits before each tap, scroll, swipe, Back, Open link or dialog step until 1 to 10 whole seconds have passed since the last step that acted or waited. See [Pace a run for a person](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#pace-a-run-for-a-person). |
+| `--dry-run`                     | Checks the flags, config, inputs and plan without a device or a model call, then stops. Works with and without `--installed-app`. See [Check a plan without a device](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan-without-a-device). |
 | `--json`                        | Accepted for scripts; the receipt is always JSON on stdout.                        |
 
 ## The receipt
@@ -76,7 +77,7 @@ The fields you read most:
 
 | Field                  | Meaning                                                                    |
 | ---------------------- | -------------------------------------------------------------------------- |
-| `result`               | `pass`, `fail`, `failed` or `refused`                                      |
+| `result`               | `pass`, `fail`, `failed` or `refused`; `planned` for `--dry-run`            |
 | `run_id`               | The run's ID; artifact paths are in the receipt              |
 | `failure.code`         | The typed failure or refusal code                                          |
 | `failure.detail`       | What happened                                                              |
