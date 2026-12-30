@@ -1474,13 +1474,23 @@ const ABSENCE_MATCH: Record<AbsenceMatch, string> = {
   toast: 'in a toast',
 };
 
-// Recovery hides the dev menu and its button for a Wait or Tap; nothing leaves the launcher or its tutorial for the plan.
-const clearFrontStep = (front: Screen['front']): string =>
-  front === 'app' || front === 'dialog'
-    ? 'add a step before this line that answers or closes what is in front of the app'
-    : front === 'picker'
-      ? 'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run'
-      : 'put a Wait or Tap line before this line; those lines clear what is in front of the app';
+const CLEAR_FRONT = {
+  answer: 'add a step before this line that answers or closes what is in front of the app',
+  picker:
+    'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run',
+  recovers:
+    'put a Wait or Tap line before this line; those lines clear what is in front of the app',
+  byHand: 'close what is in front of the app before you re-run',
+} as const;
+
+// answers: a line may answer a prompt. recovers: a Wait or Tap clears the dev menu, its button and an error overlay on
+// its way, which the saved login block's own lines do not. Nothing in a plan leaves the launcher or its tutorial.
+function clearFrontStep(front: Screen['front'], answers: boolean, recovers: boolean): string {
+  if (front === 'picker') return CLEAR_FRONT.picker;
+  if (front === 'app' || front === 'dialog')
+    return answers ? CLEAR_FRONT.answer : CLEAR_FRONT.byHand;
+  return answers && recovers ? CLEAR_FRONT.recovers : CLEAR_FRONT.byHand;
+}
 
 // The next action of a check QaReN could not decide, in fixed words: the failure's own text keeps the cause. Another
 // text replaces the check only where it proves the same thing: one that merely shows would pass over a real fault.
@@ -1497,15 +1507,15 @@ const UNSURE_CHECK_NEXT = {
 // The fixed advice a saved login block's failure may hand to the step it interrupted; no other words of it may.
 const SAVED_LOGIN_ADVICE: ReadonlySet<string | undefined> = new Set([
   ...Object.values(UNSURE_CHECK_NEXT),
-  ...(['app', 'picker', 'dev-menu'] as const).map(clearFrontStep),
+  ...Object.values(CLEAR_FRONT),
   KEYBOARD_CLOSED_FIRST,
 ]);
 
-function absenceUnsureNext(evidence: AbsenceEvidence | undefined, front: Screen['front']): string {
+function absenceUnsureNext(evidence: AbsenceEvidence | undefined, clearFront: string): string {
   // The reads did not finish, so another check would not be decided either.
   if (!evidence || evidence.verdict === 'present') return UNSURE_CHECK_NEXT.read;
   if (evidence.verdict === 'unsure' && evidence.cause === 'anchor') return UNSURE_CHECK_NEXT.anchor;
-  if (evidence.verdict === 'unsure' && evidence.cause === 'front') return clearFrontStep(front);
+  if (evidence.verdict === 'unsure' && evidence.cause === 'front') return clearFront;
   return UNSURE_CHECK_NEXT.absent;
 }
 
@@ -1959,6 +1969,8 @@ async function walkBlockScoped(
     !navigating &&
     screen?.front === 'app' &&
     loginWall(screen, deps.login.marker);
+  const clearFront = (front: Screen['front']): string =>
+    clearFrontStep(front, !deps.readOnly && !navigating, opts.recover !== false);
   const loginNeverBegan = (item: Item, screen: Screen): string =>
     !loginsBegun.has(item) && (loginSeen.has(item) || loginShows(screen))
       ? `; ${LOGIN_NEVER_BEGAN}`
@@ -6287,7 +6299,7 @@ async function walkBlockScoped(
     const why = absenceUnsure(item.text, evidence, screen.front, anchor, privacy);
     return withSuggestion(
       failed(item, 1, why, screen, shot),
-      absenceUnsureNext(evidence, screen.front),
+      absenceUnsureNext(evidence, clearFront(screen.front)),
     );
   };
   // Whether the shown keyboard alone explains a finished miss, by the last admitted read. It makes no
@@ -8043,7 +8055,7 @@ async function walkBlockScoped(
         const kind = verdict?.verdict === 'unsure' ? verdict.kind : undefined;
         const front = gap === 'front' ? view?.front : undefined;
         const suggestion = front
-          ? clearFrontStep(front)
+          ? clearFront(front)
           : gap === 'offscreen' || gap === 'under-keyboard' || gap === 'covered'
             ? 'add a step before this line that brings the control into view'
             : kind

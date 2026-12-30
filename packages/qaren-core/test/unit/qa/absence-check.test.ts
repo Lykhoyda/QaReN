@@ -13,6 +13,7 @@ import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
+import { navigationOnly } from '../../../dist/qa/interaction-policy.js';
 import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
 import { loadBlock, readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
 import {
@@ -368,6 +369,7 @@ const RUN_AGAIN = 'Re-run once; if it repeats, report the failure with the run i
 // No line of a plan leaves the launcher, so a Wait alone would be advice that cannot work.
 const BACK_TO_THE_APP =
   'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run';
+const CLOSE_BY_HAND = 'close what is in front of the app before you re-run';
 
 test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the step to take', async () => {
   const cases: [Screen, RegExp, string][] = [
@@ -433,13 +435,15 @@ test('an unsure check in the saved login block carries its step to the interrupt
     offscreen: true,
     visibilityEvidence: 'offscreen',
   });
-  for (const [wall, next] of [
+  for (const [checked, next] of [
     [view([welcome, expired, hiddenPromo]), PROVE_IT_GONE],
     [view([expired]), OTHER_SCREEN],
+    // The block's own Wait and Tap clear nothing.
+    [view([welcome, expired], { front: 'dev-menu' }), CLOSE_BY_HAND],
   ] as const) {
     let reads = 0;
-    // The third read is the login's own Wait; each other one shows the screen its check stays unsure on.
-    const device = app(() => (reads++ === 2 ? view([welcome, expired]) : wall));
+    // The third read is the login's own Wait; its check reads after it.
+    const device = app(() => (reads++ < 3 ? view([welcome, expired]) : checked));
     device.deps.login = {
       marker: { text: 'Session expired' },
       block: { ...blocks(PLAN)[0], slug: 'login' },
@@ -450,6 +454,25 @@ test('an unsure check in the saved login block carries its step to the interrupt
     assert.match(seenOf(ledger), /the login block did not pass: .*CHECK_UNSURE/);
     assert.equal(ledger.failure?.suggestion, `in the saved login block: ${next}`);
   }
+});
+
+test('a plan that may answer nothing is told to close what is in front before the next run', async () => {
+  for (const [front, next] of [
+    ['dialog', CLOSE_BY_HAND],
+    ['dev-menu', CLOSE_BY_HAND],
+    ['picker', BACK_TO_THE_APP],
+  ] as const)
+    for (const limit of [
+      { readOnly: true },
+      { interaction: navigationOnly([]) },
+    ] as Partial<WalkerDeps>[]) {
+      let reads = 0;
+      const device = app(() => (reads++ === 0 ? home : view([welcome], { front })));
+      const ledger = await ledgerOf(PLAN, { ...device.deps, ...limit });
+      assert.equal(ledger.verdict, 'FAIL');
+      assert.equal(ledger.failure?.suggestion, next, `${front} ${Object.keys(limit)[0]}`);
+      assert.deepEqual(device.actions, []);
+    }
 });
 
 test('a sighting with no time left for a pass fails definitely; a late absent or stalled read does not', async () => {

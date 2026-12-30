@@ -636,7 +636,7 @@ fn faults_that_are_not_named_keep_the_general_refusal_for_the_selected_file() {
         let next = failure.next_action.to_string();
         // An unread key in a file that contains `!` lands here too, unnamed.
         assert!(
-            next.ends_with("; if the file has a key that is not listed here, a newer QaReN may read it: `qaren update --check` looks for one"),
+            next.ends_with("; if a key comes from documentation newer than this QaReN, `qaren update --check` looks for a newer version"),
             "{next}"
         );
         assert!(

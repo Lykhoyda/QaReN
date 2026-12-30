@@ -753,7 +753,7 @@ a run record or a device lease exists.
 | A key that reads as a key of exactly one other block: a top-level `attach_seconds` or `attachSeconds` | `SCENARIO_INVALID` | where the key is and where that name is read: the top level has a key for `attach_seconds`, which is read only under `deadlines:` |
 | Any other key its block does not read, such as `build` under `android:` (a name read in two other blocks) | `SCENARIO_INVALID` | its position in its block (`key 3 of 4 at the top level`) and the `qaren` version that read the file; `next_action` also says to update QaReN if a newer version reads that key, and that `qaren update --check` looks for one |
 | A value that fails its rule: `ios.build`, `registryAuthEnv`, `packageManager`, `metroPort`, a deadline outside 30 through 7200 seconds, a blank `appId`, `nodePath`, `loginBlock`, `loginMarker` | `SCENARIO_INVALID` (`ios.build` in phase `validate`) | the key and the rule, never the value; `next_action` gives the rule to meet |
-| Anything else: a missing `appId`, a value of the wrong type (a quoted or fractional deadline, a bad `video` value), a key written twice, a number too large to read, more than one YAML document | `SCENARIO_INVALID` | "does not parse as check configuration"; `next_action` lists the keys and says that a newer QaReN may read a key that is not listed, which `qaren update --check` looks for |
+| Anything else: a missing `appId`, a value of the wrong type (a quoted or fractional deadline, a bad `video` value), a key written twice, a number too large to read, more than one YAML document | `SCENARIO_INVALID` | "does not parse as check configuration"; `next_action` lists the main keys and says that `qaren update --check` looks for a newer version if a key comes from documentation newer than this QaReN |
 
 A key fault is stated as a fact about the file. The refusal does not say how
 to edit it: whether to move, respell or remove a key is the author's call, and
@@ -4112,13 +4112,14 @@ top-level `next_action`, always equal) and its `recovery` (`failure.recovery`
 and the top-level `recovery`, always equal) are written last, from the run's
 final state. Both next actions start with the explanation and `; ` (subject to
 [input value masking](#input-value-masking), like any receipt text) and go on
-in complete sentences. For two Taps a fixed plan edit stands in front of the
-review: when QaReN closed the keyboard before the Tap, to delete the line if it
-only closes the keyboard, or to replace it with a Tap on plain text when the
-next step needs the keyboard closed; with `press-retry-keyboard-closed`, to add
-a Tap on plain text before the Tap that only closed the keyboard. For a Tap of
-the saved login block the edit starts with `in the saved login block:`. Nothing
-in them comes from the app or
+in complete sentences. In two cases a fixed plan edit stands in front of the
+review. When QaReN closed the keyboard before the Tap, it is to delete the line
+if it only closes the keyboard, or to replace it with a Tap on plain text when
+the next step needs the keyboard closed. With `press-retry-keyboard-closed`, it
+is to add a Tap on plain text before the failed line: a scroll view took the
+touch of its Tap, or of a decline QaReN tapped for it, to close the keyboard.
+For a Tap of the saved login block the edit starts with
+`in the saved login block:`. Nothing in them comes from the app or
 the plan: a ledger `suggestion` stays in `failure.suggestion` and is not repeated in them
 (`report.md` still shows it as a suggested plan edit).
 
@@ -5145,12 +5146,18 @@ kept it unsure and re-run. For an absence check, that text is one that shows
 only when the checked text is gone; for a quoted check, one that proves the
 same; for a phrase check, the exact text in quotes. An absence check says
 instead to add a Wait for the anchor screen when that was not on the last read,
-to clear what was in front of the app (for the development launcher or its
-tutorial, to return to the app and add a Wait), or to re-run once when a read
-did not finish. A quoted check also says to re-run once when the read after
-recovery did not finish. When the check is a step of the saved login block that
+to clear what was in front of the app, or to re-run once when a read did not
+finish. A quoted check also says to re-run once when the read after recovery did
+not finish. When the check is a step of the saved login block that
 [recovery](#step-recovery) replayed, the next action starts with
 `in the saved login block:`.
+
+How to clear it depends on what was in front. A dialog needs a step that answers
+it. The development menu, its button or an error overlay needs a Wait or Tap,
+whose recovery clears it. The development launcher or its tutorial needs a
+return to the app and then a Wait. A read-only or navigation-only plan answers
+nothing, and the steps of a saved login block start no recovery, so there the
+next action is to close it before the next run.
 
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,
@@ -8090,7 +8097,7 @@ the outcome and, where a plan edit applies, gives a suggestion:
 | --- | --- | --- |
 | Pass | One matching native control is on screen and not covered | None |
 | `FIELD_ABSENT` | The app is in front, native and React reads are complete, and no element carries the testID | Quote the control's exact testID or open the screen that shows it first |
-| `front` | The app is not in front | Answer or close a system dialog first; for other front surfaces add a Wait or Tap before the field line |
+| `front` | The app is not in front | Answer or close a system dialog first. For the development menu, its button or an error overlay, add a Wait or Tap before the field line. For the development launcher or its tutorial, return to the app and add a Wait for the intended screen. Where the plan's own lines cannot clear it ([when](#absence-checks)), close it before the next run |
 | `capture` | No complete native read proves presence or absence | No plan edit applies |
 | `ambiguous` | More than one identity carries the testID | Give the control a unique testID |
 | `react-only` | The testID appears only in React, not on a native control, and no single iOS native wrapper stands for it | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |

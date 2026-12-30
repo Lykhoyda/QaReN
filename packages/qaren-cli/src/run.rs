@@ -8657,7 +8657,8 @@ mod uncertain_ladder_tests {
         let unclean = Kept { lease: true, metro: true, simulator: true, ..Kept::default() };
         const STILL: &str = "No effect was observed within the window";
         const DELETE: &str = "if this line only closes the keyboard, delete it, or replace it with a Tap on plain text, such as a heading, when the next step needs the keyboard closed. For this run, ";
-        const HEADING: &str = "before the Tap that only closed the keyboard, add a Tap on plain text, such as a heading. For this run, ";
+        // The keyboard may have closed under a decline QaReN tapped for a check, so the advice names the line, not a Tap.
+        const HEADING: &str = "before this line, add a Tap on plain text, such as a heading. For this run, ";
         let closed_first = Some("keyboard_closed_first");
         assert_eq!(next("press-retry-no-effect", closed_first, clean), format!("{STILL}; {DELETE}{REVIEW}{STOP}"));
         assert_eq!(next("press-retry-no-effect", closed_first, unclean), format!("{STILL}; {DELETE}{REVIEW} {CLEANUP}{RESULT}{STOP}"));
