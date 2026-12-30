@@ -14,13 +14,14 @@ import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { RunInputs } from '../../../dist/qa/inputs.js';
 import { createJev } from '../../../dist/qa/jev.js';
 import type { WalkResult } from '../../../dist/qa/ledger.js';
-import { parsePrivateOnScreen } from '../../../dist/qa/listed-private.js';
+import { lineEdges, parsePrivateOnScreen } from '../../../dist/qa/listed-private.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import { matchPrivate, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Judge } from '../../../dist/qa/questions.js';
 import { type NativeNode, join, type Screen } from '../../../dist/qa/screen.js';
 import { decodePng } from '../../../dist/qa/tap-pixels.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { setRedactionKey } from '../../../dist/util/redact.js';
 import { choice, element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen } from './keyboard-edge-fixtures.ts';
 import { keyboardClosed, layout, reading } from './paint-cover-fixtures.ts';
@@ -812,11 +813,75 @@ test('the reader ends only when its log has taken the last line', async (t) => {
   assert.ok(log.endsWith('a finished line\nbye •••'), log.slice(-60));
 });
 
-test('a stored identity that ends in the first word of a listed text is hidden whole in the log', () => {
-  const privacy = new ObservedPrivacy();
-  privacy.listTexts(['Hood Lane']);
+test('a stored identity over two lines takes no third line of its write from the log', () => {
+  const privacy = new ObservedPrivacy(['Ann']);
   privacy.withholdScreens({ cause: 'run-policy', pictures: false });
-  privacy.maskStoredIdentities(['Robin Marian Hood']);
+  privacy.maskStoredIdentities(['123']);
   const log = privacy.logMask();
-  assert.equal(log('by Robin Marian Hood\n') + log('Lane left\n'), 'by •••\n••• left\n');
+  assert.equal(log('begin '), '');
+  assert.equal(log('1\n23 left\nprogress\n'), '•••\n•••\nprogress\n');
+  // Only the mask on the name makes the digits one identity: signs between digits do not part them.
+  assert.equal(log('1\nAnn23\nprogress\n'), '•••\nprogress\n');
+});
+
+test('blank lines add nothing to the first words that wait for the rest of a listed text', () => {
+  assert.deepEqual(lineEdges('Robin ', ' \u200b\n', ['Robin Hood']), [0, 'Robin ']);
+});
+
+// The rule for core.log: a finished line leaves the reader as masks over each of its writes leave it, or with nothing of
+// it to read. The next step then reads what it always read, or finds nothing.
+test('every finished line of the log is masked write by write or hidden whole', (t) => {
+  t.after(() => setRedactionKey(undefined));
+  let state = 2385;
+  const below = (most: number): number => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 16) % most;
+  };
+  const pick = <T>(list: readonly T[]): T => list[below(list.length)];
+  const names = ['Robin', 'Hood', 'Li', 'Ann', 'Zoë', 'Bo', 'al', 'Moore', 'AB'];
+  const words = ['by', 'left', 'critical', 'xLi', 'Basic', 'token=', 'a private key', '1', '23'];
+  const some = (most: number): string[] => [
+    ...new Set(
+      Array.from({ length: below(4) }, () =>
+        Array.from({ length: 1 + below(most) }, () => pick(names)).join(' '),
+      ),
+    ),
+  ];
+  const linesOf = (text: string): string[] => text.split(/(?<=[\n\r])/);
+  for (let run = 0; run < 3000; run += 1) {
+    // Whole lines and one-word texts leave nothing to hide beyond the masks.
+    const whole = run % 4 === 0;
+    const key = pick(['', 'AB', 'z', 'Robin', 'Hood Robin']);
+    setRedactionKey(key);
+    const listed = some(whole ? 1 : 3);
+    const inputs = some(2);
+    const typed = some(2);
+    const privacy = new ObservedPrivacy(typed);
+    privacy.listTexts(listed);
+    privacy.classifyInputs(inputs, []);
+    if (run % 3 === 0) {
+      privacy.withholdScreens({ cause: 'run-policy', pictures: false });
+      privacy.maskStoredIdentities([...some(2), '123']);
+    }
+    const text = Array.from(
+      { length: 2 + below(10) },
+      () => pick(below(3) ? names : words) + pick([' ', ' ', ' ', '', '\n', '\n  ', '\r\n']),
+    ).join('');
+    const cuts = Array.from({ length: below(4) }, () => below(text.length)).sort((a, b) => a - b);
+    const writes = whole
+      ? linesOf(text)
+      : [0, ...cuts].map((from, i) => text.slice(from, cuts[i] ?? text.length));
+    const log = privacy.logMask();
+    const shown = writes.map((write) => log(write)).join('') + log('', true);
+    const masked = writes.map((write) => privacy.redact(write)).join('');
+    const facts = JSON.stringify({ key, listed, inputs, typed, writes, masked, shown });
+    if (whole) assert.equal(shown.replaceAll('[private key]', ''), masked, facts);
+    let next = 0;
+    // The mention that makes the next step withhold the whole log stands before its line.
+    for (const line of linesOf(shown.replaceAll('[private key]', '')))
+      if (/[^•\s]/u.test(line)) {
+        next = linesOf(masked).indexOf(line, next) + 1;
+        assert.ok(next, facts);
+      }
+  }
 });

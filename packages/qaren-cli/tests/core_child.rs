@@ -3679,6 +3679,29 @@ fn check_log_after_secure_promotion(later: &str) {
     std::fs::remove_dir_all(repo).unwrap();
 }
 
+// The log helper takes the model key and the GitHub tokens from this process, which the other tests share. So a test that
+// saves a core.log runs again in a process of its own, once for each key, where no setting from outside reaches it. True
+// says that this is such a process.
+fn in_own_process(test: &str, keys: &[&str]) -> bool {
+    const OWN_PROCESS: &str = "CORE_LOG_TEST_PROCESS";
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return true;
+    }
+    for key in keys {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact"])
+            .env(OWN_PROCESS, "1")
+            .env("TYPESAFE_API_KEY", key)
+            .env("GH_TOKEN", "qx7Robin")
+            .env("GITHUB_TOKEN", "Hoodqx8")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&[run.stdout, run.stderr].concat()).into_owned();
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+    false
+}
+
 // The core.log a reader leaves after these writes. The session only writes: it stands for the work on an app, which needs
 // a device. The log helper is the real one, since a masked text must survive both steps on its way to the saved file.
 fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String {
@@ -3712,7 +3735,7 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String 
         core.to_str().unwrap(),
         &pieces,
     ];
-    let key = std::env::var("TYPESAFE_API_KEY").unwrap_or_default();
+    let key = std::env::var("TYPESAFE_API_KEY").unwrap();
     // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
     let spec = CmdSpec::new("core-walk", "node", &args, 20)
         .env("TYPESAFE_API_KEY", &key)
@@ -3763,66 +3786,47 @@ fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String 
 
 #[test]
 fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input() {
-    // The log helper takes the model key and the GitHub tokens from this process, which the other tests share, so each
-    // key gets a process of its own.
-    let model_key = std::env::var("TYPESAFE_API_KEY").unwrap_or_default();
-    if std::env::var("GH_TOKEN").as_deref() != Ok("qx7Robin") {
-        let test =
-            "core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input";
-        for key in ["AB", "z"] {
-            let run = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([test, "--exact"])
-                .env("TYPESAFE_API_KEY", key)
-                .env("GH_TOKEN", "qx7Robin")
-                .env("GITHUB_TOKEN", "Hoodqx8")
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&[run.stdout, run.stderr].concat()).into_owned();
-            assert!(run.status.success() && said.contains("1 passed"), "{said}");
-        }
+    let test =
+        "core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input";
+    if !in_own_process(test, &["AB", "z"]) {
         return;
     }
     type Cut = (&'static [&'static [u8]], &'static str);
-    // A line in pieces that holds private text is hidden whole. First words at its end get a mask of their own.
+    // Hidden whole: a line in pieces that holds private text, and two lines that share a name when a mask on one of them
+    // takes the words by which the log step knows the other.
     let cuts: &[Cut] = &[
         (&[b"Hello Robin", b" Hood left\n"], "•••\n"),
         (&[b"Hello Rob", b"in Hood left\n"], "•••\n"),
         (&[b"Hello Zo\xc3", b"\xab Hood left\n"], "•••\n"),
-        (&[b"by Rob", b"in\nHood left\n"], "•••\n••• left\n"),
+        // First words of a name, whole again, so the log step knows them.
+        (&[b"by Zo\xc3", b"\xab\n", b"today\n"], "by •••\ntoday\n"),
+        (&[b"by Rob", b"in\nHood left\n"], "•••\n•••\n"),
         (&[b"no name", b" here\n"], "no name here\n"),
-        (&[b"Hello Robin\n", b"Hood left\n"], "Hello •••\n••• left\n"),
+        (&[b"Hello Robin\n", b"Hood left\n"], "•••\n•••\n"),
         (
             &[b"by Robin\n", b"van\n", b"Hood left\n"],
-            "by •••\n•••\n••• left\n",
+            "•••\n•••\n•••\n",
         ),
-        (&[b"by Robin\r", b"Hood left\n"], "by •••\r••• left\n"),
-        (
-            &[b"by Robin\n", b"\n  Hood left\n"],
-            "by •••\n\n  ••• left\n",
-        ),
-        (
-            &[b"by Lady Robin\n", b"van Dyke left\n"],
-            "by ••• •••\n••• ••• left\n",
-        ),
+        (&[b"by Robin\r", b"Hood left\n"], "•••\r•••\n"),
+        (&[b"by Robin\n", b"\n  Hood left\n"], "•••\n\n  •••\n"),
+        (&[b"by Lady Robin\n", b"van Dyke left\n"], "•••\n•••\n"),
         (&[b"by Al\n", b"Moore left\n"], "by •••\n••• left\n"),
         (
             &[b"\xf0\x9f\x99\x82 by Robin\n", b"Hood left\n"],
-            "\u{1f642} by •••\n••• left\n",
+            "•••\n•••\n",
         ),
         (
             &[b"by Robin, critical\n", b"Moore left\n"],
             "by •••, critical\nMoore left\n",
         ),
-        (&[b"ok\nby Lady Bo\n", b"left\n"], "ok\nby •••\nleft\n"),
-        (&[b"by Robin\n", b"\n", b"left\n"], "by •••\n\nleft\n"),
         (
-            &[b"by Robin\n  van\n", b"Hood left\n"],
-            "by •••\n  •••\n••• left\n",
+            &[b"by Robin, crit", b"ical\n", b"Moore left\n"],
+            "•••\nMoore left\n",
         ),
-        (
-            &[b"by Robin\n", b"  van\nHood left\n"],
-            "by •••\n  •••\n••• left\n",
-        ),
+        (&[b"ok\nby Lady Bo\n", b"left\n"], "ok\n•••\nleft\n"),
+        (&[b"by Robin\n", b"\n", b"left\n"], "•••\n\nleft\n"),
+        (&[b"by Robin\n  van\n", b"Hood left\n"], "•••\n  •••\n•••\n"),
+        (&[b"by Robin\n", b"  van\nHood left\n"], "•••\n  •••\n•••\n"),
         (&[b"Hello Robin Hood left\n"], "Hello ••• left\n"),
         (&[b"Hello Robin\nHood left\n"], "Hello ••• left\n"),
         (&[b"no name here\n"], "no name here\n"),
@@ -3832,23 +3836,16 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         ),
         (&[b"bye Robin", b" Hood"], "•••"),
     ];
-    let overlapped: &[Cut] = &[(&[b"by Lady Robin\n", b"Hood left\n"], "by •••\n••• left\n")];
+    let overlapped: &[Cut] = &[(&[b"by Lady Robin\n", b"Hood left\n"], "•••\n•••\n")];
+    // The mask on the first word leaves the second one, which begins the name that goes on.
+    let left_over: &[Cut] = &[(&[b"by Lady Robin\n", b"van Dyke left\n"], "•••\n•••\n")];
     // A name begins inside the word before another name.
     let joined: &[Cut] = &[
-        (
-            &[b"by JimRobin Al\n", b"Moore left\n"],
-            "by Jim•••\n••• left\n",
-        ),
-        (
-            &[b"by Jim_Robin Al\n", b"Moore left\n"],
-            "by Jim_•••\n••• left\n",
-        ),
+        (&[b"by JimRobin Al\n", b"Moore left\n"], "•••\n•••\n"),
+        (&[b"by Jim_Robin Al\n", b"Moore left\n"], "•••\n•••\n"),
     ];
     // Only the input's mask leaves the last word whole.
-    let behind: &[Cut] = &[(
-        &[b"by ABRobinA", b"l\n", b"Moore left\n"],
-        "•••\n••• left\n",
-    )];
+    let behind: &[Cut] = &[(&[b"by ABRobinA", b"l\n", b"Moore left\n"], "•••\n•••\n")];
     let blank: &[Cut] = &[(&[b"by Ann LeeBo\n\nBo left\n"], "by ••••••\n\n••• left\n")];
     // A text over the lines of a write is masked as one, and the lines beside it stay.
     let beside: &[Cut] = &[
@@ -3874,14 +3871,8 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         ),
     ];
     let masked_beside_token: &[Cut] = &[
-        (
-            &[b"by qx7Robin van\n", b"Hood left\n"],
-            "by ••• •••\n••• left\n",
-        ),
-        (
-            &[b"by Robin van\n", b"Hoodqx8 left\n"],
-            "by ••• •••\n••• left\n",
-        ),
+        (&[b"by qx7Robin van\n", b"Hood left\n"], "•••\n•••\n"),
+        (&[b"by Robin van\n", b"Hoodqx8 left\n"], "•••\n•••\n"),
     ];
     // A line inside the write ends with the first words of a name, which share a word with another name.
     let inner: &[Cut] = &[(&[b"by Ro", b"bin Hood Al\nleft\n"], "•••\nleft\n")];
@@ -3889,17 +3880,14 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
     let follows: &[Cut] = &[
         (
             &[b"by Robin\n", b"van\n", b"Hood left\n"],
-            "by •••\n•••\n••• left\n",
+            "by •••\n•••\n•••\n",
         ),
-        (
-            &[b"by Robin\n", b"  Lee Bo left\n"],
-            "by •••\n  ••• ••• left\n",
-        ),
+        (&[b"by Robin\n", b"  Lee Bo left\n"], "by •••\n  •••\n"),
     ];
     // The input ends in a zero-width space, which is not drawn.
     let invisible: &[Cut] = &[(
         &[b"Hello Jo Li\xe2\x80\x8b\n", b"Wang left\n"],
-        "Hello •••\n••• left\n",
+        "•••\n•••\n",
     )];
     let together: &[Cut] = &[(&[b"Saved Ann ", b"Lee Bo Wu today\n"], "•••\n")];
     let repeated: &[Cut] = &[
@@ -3920,7 +3908,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[b"Saved ABa", b"ker today\n"], "•••\n"),
         (&[b"Saved Ann DAB", b"Al today\n"], "•••\n"),
         (&[b"by Li Li LiA", b"B left\n"], "•••\n"),
-        (&[b"by AB\n", b"tenant left\n"], "by •••\n••• left\n"),
+        (&[b"by AB\n", b"tenant left\n"], "•••\n•••\n"),
         (&[b"Saved AB today\n"], "Saved ••• today\n"),
     ];
     let key_listed: &[&str] = &["AB tenant", "Ann AB", "Baker", "Ann DA", "Al", "Li Li"];
@@ -3938,6 +3926,18 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         "Bo \u{37a}Lee",
     ];
     let several = &[longer, &["Rob", "Robin"]].concat();
+    // The name's last word announces a value, which the log step hides by that word.
+    let announced: &[Cut] = &[
+        (&[b"by Robin\n", b"Basic SAMPLE left\n"], "•••\n•••\n"),
+        (&[b"by Robin\n", b"Bearer SAMPLE left\n"], "•••\n•••\n"),
+        (&[b"by Robin\n", b"token= SAMPLE left\n"], "•••\n•••\n"),
+        (
+            &[b"by Robin\n", b"today Basic SAMPLE\n"],
+            "•••\ntoday Basic <redacted>\n",
+        ),
+        (&[b"by Ro", b"bin Basic SAMPLE left\n"], "•••\n"),
+    ];
+    let announcing: &[&str] = &["Robin", "Robin Basic", "Robin Bearer", "Robin token="];
     // The log step keeps a line of 65,535 bytes with its break and drops a longer one.
     let long = |start: &str, bytes: usize| -> Vec<u8> {
         let end = " Robin\n";
@@ -3949,7 +3949,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
     };
     let (masked, kept, dropped) = (long("Bo ", 65_529), long("", 65_535), long("", 65_536));
     let kept_shown = format!("{} •••\n••• left\n", "x".repeat(65_535 - " Robin\n".len()));
-    let dropped_shown = "[oversized log line withheld]\n••• left\n";
+    let dropped_shown = "[oversized log line withheld]\n•••\n";
     // The first line is as long as the dropped one once the reader has masked its first name.
     let limits = [
         (&masked, dropped_shown),
@@ -3964,8 +3964,8 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         .collect();
     // The key is a letter of the first word.
     let letter: &[Cut] = &[
-        (&[b"Hi Eliza\n", b"Hood left\n"], "Hi •••\n••• left\n"),
-        (&[b"Hi Eli", b"za\n", b"Hood left\n"], "•••\n••• left\n"),
+        (&[b"Hi Eliza\n", b"Hood left\n"], "•••\n•••\n"),
+        (&[b"Hi Eli", b"za\n", b"Hood left\n"], "•••\n•••\n"),
     ];
     let mut wrong = vec![];
     let mut rows: Vec<(&[&str], &[&str], &[(&[&[u8]], &str)])> = vec![
@@ -3973,6 +3973,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&["zebra-quartz-7741"], several, cuts),
         (&["Robin"], longer, cuts),
         (&["Lady Rob"], &["Robin Hood"], overlapped),
+        (&["Lady"], &["Lady Robin Hood", "Robin van Dyke"], left_over),
         (&[], &["Robin Al", "Al Moore"], joined),
         (&["ABRobin"], &["Al Moore"], behind),
         (&["Ann Lee"], &["Bo Bo"], blank),
@@ -3999,6 +4000,8 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         ),
         (&[], &["Robin Hood"], token),
         (&["van"], &["Robin van Hood"], masked_beside_token),
+        (&[], announcing, announced),
+        (&["zebra-quartz-7741"], announcing, announced),
     ];
     rows.extend(limits.iter().map(|cut| {
         (
@@ -4007,7 +4010,7 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
             cut.as_slice(),
         )
     }));
-    if model_key == "z" {
+    if std::env::var("TYPESAFE_API_KEY").unwrap() == "z" {
         rows = vec![
             (&[], &["Eliza Hood"], letter),
             (&["quartz-7741"], &["Eliza", "Eliza Hood"], letter),
@@ -4041,6 +4044,10 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
 // A word of the mention is private too: it begins a listed text, or it is an input.
 #[test]
 fn core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover() {
+    let test = "core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover";
+    if !in_own_process(test, &["AB"]) {
+        return;
+    }
     let whole: &[&[u8]] = &[b"an earlier line\n", b"a private key\n", b"a later line\n"];
     let cut: &[&[u8]] = &[b"an earlier line\n", b"a private k", b"ey\na later line\n"];
     // Another text of the line is masked beside the mention.
