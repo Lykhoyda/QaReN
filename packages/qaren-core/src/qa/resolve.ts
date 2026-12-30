@@ -13,7 +13,8 @@ import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
-import { hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
+import { accessoryBarOf, hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
+import type { HostTypography } from './host-typography.js';
 import { inside, isRaised, letsTouchesThrough, mayLieOver, paintOrder } from './react-hit-test.js';
 import {
   type Element,
@@ -30,11 +31,13 @@ import {
   keyboardCoversElement,
   contributesLiteralText,
   describe,
+  dockedBarOf,
   elementFrame,
   elementViewport,
   forwardedInputOf,
   ordinaryKindOf,
   isScrollContainer,
+  possibleDockedBarOf,
   reportsNotScrollable,
   isWindow,
   drawnBelow,
@@ -1120,36 +1123,45 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
 // The drag margin above the iOS keyboard keeps a finger off its edge; it hides nothing. So a Wait counts an element
 // centred there as seen when a reading of every view shows the keyboard drawn below that centre and no other view over
 // it, not even a narrow or same-window view, which clearanceBand skips.
+// An app's bar docked on the keyboard stands in that margin too, in a window over the app's. There the keyboard starts
+// where the bar ends, and the band says nothing: the app's rows behind the bar and iOS's own views around it cut it.
 function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
-  const drawnTop = screen.keyboardDrawnTop;
+  const possible = screen.everyView === 'assumed' ? possibleDockedBarOf(element) : undefined;
+  const bar = dockedBarOf(element) ?? possible;
+  const drawnTop = bar ? bar.y + bar.height : screen.keyboardDrawnTop;
   const frame = elementFrame(element);
+  const viewport = elementViewport(element);
   const app = applicationFrame(screen);
-  if (
-    !screen.everyView ||
-    drawnTop === undefined ||
-    !frame ||
-    !app ||
-    !inKeyboardMarginOnly(element, screen)
-  )
-    return false;
+  if (!screen.everyView || drawnTop === undefined || !frame || !viewport || !app) return false;
   const x = frame.x + frame.width / 2;
   const y = frame.y + frame.height / 2;
-  if (y >= drawnTop) return false;
+  const inMargin = bar
+    ? screen.keyboardVisible === true && inside(bar, x, y) && inside(viewport, x, y)
+    : inKeyboardMarginOnly(element, screen);
+  if (!inMargin || y >= drawnTop) return false;
   // An ordinary reading does not tell a view over the element from one under it.
   if (screen.everyView === 'assumed') return true;
   // The app's, not the element's own clip: a bar can cover a short list whole.
-  const open = { ...app, height: drawnTop - app.y };
+  const open = bar ?? { ...app, height: drawnTop - app.y };
+  // A reading of every view lists the bottom window first, so what comes before the bar's own lies behind the bar.
+  const window = bar && ancestorsOf(element).find(isWindow);
+  if (bar && !window) return false;
+  const behind = window ? screen.elements.indexOf(window) : 0;
+  const seeThrough = bar ? keyboardViewsOver(bar, screen) : [];
   const inAlert = insideAlert(element);
-  const touch = reactTouchAt(screen, x, y);
+  const touch = reactTouchAt(screen, x, y, bar);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
   if (!inAlert && !touch?.onTop(element)) return false;
   const ownIcons = touch?.ownIcons(element) ?? [];
   const listedAt = screen.elements.indexOf(element);
+  // A row of the bar can be scrolled so that a word stands partly outside the screen, where no view holds it whole.
+  const shown = bar ? clip(frame, viewport) : frame;
   return !screen.elements.some((other, i) => {
     // iOS alone proves only a row listed under the element to be its content: it can list a field inside the element and
     // a view drawn over it the same way, both beside the element and inside its frame.
     if (
       other === element ||
+      i < behind ||
       other.kind === 'text' ||
       other.offscreen ||
       ancestorsOf(other).includes(element) ||
@@ -1159,37 +1171,87 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     if (inAlert && behindAppAlert(other, screen)) return false;
     const rect = elementFrame(other);
     if (!rect || !pointInside(x, y, rect)) return false;
+    // React's answer above says nothing of a window over the bar's, where an app can show a banner.
+    if (window && !ancestorsOf(other).includes(window)) return !seeThrough.includes(other);
     // Neither of these tells a cover, so React's answer above stands for both. iOS lists see-through views of the whole
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
-    if (holds(rect, open) || (i < listedAt && holds(rect, frame))) return false;
+    if ((!bar && holds(rect, open)) || (i < listedAt && holds(rect, shown))) return false;
     // iOS lists the shapes an SVG draws under the SVG's own row, in frames React does not report.
     const drawnBy = ancestorsOf(other).flatMap((holder) => elementFrame(holder) ?? []);
     if (drawnBy.some((holder) => ownIcons.some((icon) => nearRect(holder, icon)))) return false;
     // The element is on top, so a view that would take the touch without it lies under it or is its own content.
-    return !touch?.takenBy(other) && !inScrollIndicator(other);
+    return !touch?.takenBy(other) && !inScrollIndicator(other, screen);
   });
 }
 
-// Which of the app's views lies on top at a point, of those that take touches; undefined without React's evidence.
-function reactTouchAt(screen: Screen, x: number, y: number) {
+/**
+ * The see-through views of iOS's own that span a docked [bar] from the keyboard's window: those that hold the keyboard,
+ * and beside it one without a name that keeps the bar's place. A library can put an app's panel in that window too. Of
+ * two that could keep the place one is the app's, and nothing tells which, so neither counts.
+ */
+function keyboardViewsOver(bar: Rect, screen: Screen): readonly Element[] {
+  const keyboard = screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
+  const holders = keyboard ? ancestorsOf(keyboard) : [];
+  const places = screen.elements.filter((e) => {
+    const [holder] = ancestorsOf(e);
+    const rect = elementFrame(e);
+    if (e.testID || e.label || !rect || !nearRect(rect, bar)) return false;
+    return holders.includes(holder) && !isWindow(holder);
+  });
+  return places.length === 1 ? [...holders, ...places] : holders;
+}
+
+// iOS cuts what such a view holds at the view's own frame, and React's layout does not say so.
+const cutsOff = ({ hosts, typography }: ReactHostEvidence, host: number): boolean =>
+  typography?.nodes[host].hostType === 'RCTScrollView' || hosts[host].clips === true;
+
+// Of the [views] on the app's bars that have an element's frame, those that can be its own. React lists the words of
+// every bar, docked or not, and different words can have one frame. So where a view has the element's words, a text with
+// others is not its own. A text that an app labels, or that React's reader could not read whole, has no words here.
+function withOwnWords(element: Element, views: HostTypography['nodes']): HostTypography['nodes'] {
+  const words = ({ text, accessibility }: (typeof views)[number]) =>
+    text.kind === 'block' && accessibility?.authoredLabel === 'absent'
+      ? text.content.trim()
+      : undefined;
+  const own = element.label?.trim();
+  if (!own || !views.some((view) => words(view) === own)) return views;
+  return views.filter((view) => [own, undefined].includes(words(view)));
+}
+
+// Which of the app's views lies on top at a point, of those that take touches; undefined without React's evidence. With
+// the frame of a docked [bar], only what the app's bars hold: React tells the words of each bar, not which one is docked.
+function reactTouchAt(screen: Screen, x: number, y: number, bar?: Rect) {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
   const app = applicationFrame(screen);
   if (!app || !evidence?.complete || !typography?.complete) return undefined;
-  // On iOS a React frame is its native frame without the window's origin.
-  const native = (rect: Rect) => ({ ...rect, x: rect.x + app.x, y: rect.y + app.y });
+  // On iOS a React frame is its native frame without the window's origin, or without that of the bar that holds it.
+  const origin = bar ?? app;
+  const native = (rect: Rect) => ({ ...rect, x: rect.x + origin.x, y: rect.y + origin.y });
+  const barOf = (host: number) => (bar ? accessoryBarOf(typography, host) : undefined);
+  const nodes = bar
+    ? typography.nodes.filter(({ hostIndex }) => barOf(hostIndex) !== undefined)
+    : typography.nodes;
   // Every view at the point that can be the element's, since a cover can share the element's frame.
-  const viewsOf = (element: Element) =>
-    typography.nodes.filter(
+  const viewsOf = (element: Element) => {
+    const views = nodes.filter(
       ({ hostIndex, rect }) =>
         rect &&
         pointInside(x, y, native(rect)) &&
         // iOS reports a field inside its border, so a testID needs no equal frame.
         (element.testID
           ? evidence.hosts[hostIndex].testID === element.testID
-          : sameFrame(rect, elementFrame(element), { scale: 1, x: app.x, y: app.y, tolerance: 0 })),
+          : sameFrame(rect, elementFrame(element), {
+              scale: 1,
+              x: origin.x,
+              y: origin.y,
+              // The bar's corner is added to frames that are already rounded.
+              tolerance: bar ? 0.001 : 0,
+            })),
     );
+    return bar && !element.testID ? withOwnWords(element, views) : views;
+  };
   // For an element React does not list the answer is no.
   const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
     const views = viewsOf(element);
@@ -1201,7 +1263,14 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
   const takesTouch = (host: number) =>
     pointerEvents(host) !== 'box-none' &&
     hostPath(typography, host)?.some((at) => pointerEvents(at) === 'none') === false;
-  const taking = typography.nodes.filter(
+  // iOS lists a word at its whole frame, also where a view of the bar that holds the word cuts it off.
+  const cutOnBar = (host: number) =>
+    hostPath(typography, host)?.some((holder) => {
+      const { rect } = typography.nodes[holder];
+      const cuts = barOf(holder) !== undefined && cutsOff(evidence, holder);
+      return cuts && !(rect && pointInside(x, y, native(rect)));
+    });
+  const taking = nodes.filter(
     ({ hostIndex, rect, text }) =>
       // A view with no measured frame may lie anywhere; a text has none.
       (rect ? pointInside(x, y, native(rect)) : text.kind === 'none') && takesTouch(hostIndex),
@@ -1210,7 +1279,12 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
     onTop: (element: Element) =>
       everyViewOf(
         element,
-        (host) => !taking.some(({ hostIndex }) => mayLieOver(evidence, hostIndex, host)),
+        (host) =>
+          !cutOnBar(host) &&
+          !taking.some(
+            ({ hostIndex }) =>
+              barOf(hostIndex) === barOf(host) && mayLieOver(evidence, hostIndex, host),
+          ),
       ),
     // The element's own view takes touches, so it would be on top if nothing lay over it.
     takenBy: (element: Element) => everyViewOf(element, takesTouch),
@@ -1229,23 +1303,33 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
 }
 
 // iOS lists a scroll view's two indicators as see-through strips 30 pt thick directly under it, each holding a 3 pt
-// thumb. Told by frame, since their labels follow the device's language.
-function inScrollIndicator(element: Element): boolean {
-  const unnamed = (e: Element, thickness: number) => {
+// thumb along its outer edge. In a small list a strip is thinner, such as 22 pt in a row 44 pt high; then only that
+// thumb tells it from a cover. Told by frame, since their labels follow the device's language.
+function inScrollIndicator(element: Element, screen: Screen): boolean {
+  // Reported frames carry float rounding.
+  const same = (a: number, b: number) => Math.abs(a - b) < 0.001;
+  const thickness = (e: Element): number | undefined => {
     const frame = elementFrame(e);
-    return (
-      nativeTypeOf(e) === 'Other' &&
-      !e.testID &&
-      !!frame &&
-      // Reported frames carry float rounding.
-      Math.abs(Math.min(frame.width, frame.height) - thickness) < 0.001
-    );
+    return nativeTypeOf(e) === 'Other' && !e.testID && frame
+      ? Math.min(frame.width, frame.height)
+      : undefined;
   };
-  const strip = (e?: Element) => {
+  const isThumb = (e: Element) => same(thickness(e) ?? 0, 3);
+  const holdsOnlyThumb = (e: Element): boolean => {
+    const held = screen.elements.filter((other) => ancestorsOf(other)[0] === e);
+    const [strip, thumb] = [e, held[0]].map((view) => view && elementFrame(view));
+    if (held.length !== 1 || !strip || !thumb || !isThumb(held[0])) return false;
+    return strip.height < strip.width
+      ? same(thumb.height, 3) && same(thumb.y + 3, strip.y + strip.height)
+      : same(thumb.width, 3) && same(thumb.x + 3, strip.x + strip.width);
+  };
+  const isStrip = (e?: Element): boolean => {
     const [list] = e ? ancestorsOf(e) : [];
-    return !!e && !!list && isScrollContainer(list) && unnamed(e, 30);
+    const thick = e && thickness(e);
+    if (!e || !list || !isScrollContainer(list) || !thick) return false;
+    return same(thick, 30) || (thick < 30 && holdsOnlyThumb(e));
   };
-  return strip(element) || (unnamed(element, 3) && strip(ancestorsOf(element)[0]));
+  return isStrip(element) || (isThumb(element) && isStrip(ancestorsOf(element)[0]));
 }
 
 function presenceCovered(
@@ -1373,30 +1457,32 @@ function modalFrames(
 }
 
 // Each React view of one read in the order React Native draws them, with its frame where iOS shows it: undefined for a
-// view without a frame, or in a sheet whose place nothing tells. No answer without a paint order.
+// view without a frame, or in a sheet whose place nothing tells. No answer without a paint order. With the frame of a
+// docked [bar], only what the app's bars hold has a frame, and [barOf] tells which bar holds it.
 function placedViews(
   evidence: ReactHostEvidence | undefined,
   screen: Screen,
   everyView: boolean,
   app: Rect,
+  bar?: Rect,
 ) {
   const typography = evidence?.typography;
   const paint = evidence?.complete && typography?.complete ? paintOrder(evidence) : undefined;
   if (!evidence || !typography || !paint) return undefined;
   const places = modalFrames(evidence.hosts, typography, screen, app, everyView);
+  const barOf = typography.nodes.map((_, host) => bar && accessoryBarOf(typography, host));
   // On iOS a React frame is its native frame without the origin of the window, or of what holds it.
   const frames = typography.nodes.map(({ rect }, host) => {
-    const from = places.origins[host];
+    const from = bar ? (barOf[host] === undefined ? undefined : bar) : places.origins[host];
     return rect && from && { ...rect, x: rect.x + from.x, y: rect.y + from.y };
   });
-  // iOS cuts what such a view holds at the view's own frame, and React's layout does not say so.
-  const cuts = (host: number): boolean =>
-    typography.nodes[host].hostType === 'RCTScrollView' || evidence.hosts[host].clips === true;
-  return { evidence, typography, paint, frames, cuts, ...places };
+  const cuts = (host: number): boolean => cutsOff(evidence, host);
+  return { evidence, typography, paint, frames, cuts, barOf, ...places };
 }
 
 // The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is empty when
-// React lists no view for the element or for what holds it on iOS, so every view there may be the later one.
+// React lists no view for the element or for what holds it on iOS, so every view there may be the later one. For an
+// element on a docked bar only what the app's bars hold counts, each bar by itself: no modal lies over such a bar.
 function laterViews(
   element: Element,
   evidence: ReactHostEvidence | undefined,
@@ -1408,11 +1494,12 @@ function laterViews(
 ):
   | { own: number[]; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
   | undefined {
-  const placed = placedViews(evidence, screen, everyView, app);
+  const bar = dockedBarOf(element);
+  const placed = placedViews(evidence, screen, everyView, app, bar);
   if (!evidence || !placed) return undefined;
-  const { typography, paint, frames, cuts, modalOf, placeOf, shown, shrunk } = placed;
-  const containers = [app, ...[...shown.values()].flatMap((frame) => frame ?? [])];
-  const lost = [...shown.keys()].filter((place) => !shown.get(place));
+  const { typography, paint, frames, cuts, barOf, modalOf, placeOf, shown, shrunk } = placed;
+  const containers = bar ? [bar] : [app, ...[...shown.values()].flatMap((frame) => frame ?? [])];
+  const lost = bar ? [] : [...shown.keys()].filter((place) => !shown.get(place));
   const at = (host: number) => !!frames[host] && inside(frames[host], x, y);
   const hosts = frames.map((_, host) => host);
   const framed = (frame: Rect) =>
@@ -1425,8 +1512,9 @@ function laterViews(
     const unseen = named.filter((host) => lost.includes(placeOf[host]!));
     if (unseen.length) return unseen;
     const frame = elementFrame(element);
-    const same = frame ? framed(frame) : [];
-    if (same.length) return same;
+    const same = (frame ? framed(frame) : []).map((host) => typography.nodes[host]);
+    if (same.length)
+      return (bar ? withOwnWords(element, same) : same).map(({ hostIndex }) => hostIndex);
     // iOS lists rows React does not, such as a native header's title: what holds the row stands for it.
     for (const holder of ancestorsOf(element)) {
       const held = elementFrame(holder);
@@ -1439,7 +1527,8 @@ function laterViews(
   const own = ownViews();
   const place = new Map(paint.order.map((host, index) => [host, index]));
   if (own.some((host) => !place.has(host))) return undefined;
-  const last = Math.max(-1, ...own.map((host) => place.get(host)!));
+  const ownBeside = (host: number) => own.filter((held) => barOf[held] === barOf[host]);
+  const last = (host: number) => Math.max(-1, ...ownBeside(host).map((held) => place.get(held)!));
   const lineage = (host: number) => hostPath(typography, host) ?? [];
   const around = new Set(own.flatMap((host) => lineage(host).filter((held) => held !== host)));
   const cut = (host: number) =>
@@ -1449,8 +1538,9 @@ function laterViews(
     );
   const later = paint.order.filter(
     (host) =>
-      place.get(host)! > last &&
       at(host) &&
+      place.get(host)! > last(host) &&
+      (!own.length || ownBeside(host).length > 0) &&
       !lineage(host).some((held) => own.includes(held)) &&
       !cut(host),
   );
@@ -1459,7 +1549,7 @@ function laterViews(
       !own.length ||
       own.some((host) => [placeOf[host], modalOf[host]].includes(held)) ||
       // Without a place in the order it may be the last one drawn.
-      !(place.get(held)! < last),
+      !(place.get(held)! < last(held)),
   );
   return {
     own,
@@ -1468,11 +1558,18 @@ function laterViews(
       type: typography.nodes[host].hostType ?? '',
       frame: frames[host]!,
       around: around.has(host),
-      beneath: framed(frames[host]!).filter((same) => !later.includes(same)).length,
+      beneath: framed(frames[host]!).filter(
+        (same) => barOf[same] === barOf[host] && !later.includes(same),
+      ).length,
     })),
     unplaced: paint.unknown.some(at) || missing.length > 0,
     shrunk: missing.some(shrunk),
-    aroundFrames: own.length ? [...around].flatMap((host) => frames[host] ?? []) : containers,
+    // React Native draws empty containers last over every screen, but over no docked bar.
+    aroundFrames: bar
+      ? []
+      : own.length
+        ? [...around].flatMap((host) => frames[host] ?? [])
+        : containers,
   };
 }
 
@@ -1540,7 +1637,8 @@ export interface RaisedCover {
  * The view that takes a tap at the middle of an element on iOS because a zIndex raises it over the element, as the row
  * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. `clear` when the read
  * shows no such view, although one that iOS lists nowhere, or that no zIndex raises, may still take the tap. No answer
- * when the read is incomplete or does not hold the element. [at] as for paintCover.
+ * when the read is incomplete or does not hold the element, nor for an element on a bar docked on the keyboard: a Tap
+ * closes the keyboard first, and the bar goes with it. [at] as for paintCover.
  */
 export function raisedCover(
   element: Element,
@@ -1553,6 +1651,7 @@ export function raisedCover(
   const app = applicationFrame(screen);
   const frame = elementFrame(element);
   if (insideAlert(element) || !evidence || !typography || !app || !frame) return undefined;
+  if (dockedBarOf(element)) return undefined;
   const x = at?.x ?? frame.x + frame.width / 2;
   const y = at?.y ?? frame.y + frame.height / 2;
   const drawn = laterViews(element, evidence, screen, !layout, app, x, y);
@@ -2942,14 +3041,30 @@ function textIdentities(quoted: string, screen: Screen): number {
 
 // The single elements whose own text is the quoted text.
 function equalTextCarriers(quoted: string, screen: Screen): Element[] {
-  return literalTextProjection(screen).elements.filter(
+  const carriers = literalTextProjection(screen).elements.filter(
     (e) =>
       contributesLiteralText(e) &&
       (e.kind === 'input' && e.value !== undefined
         ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
         : e.label) === quoted,
   );
+  return [...new Set(carriers.flatMap((carrier) => wordsOnBar(carrier, screen)))];
 }
+
+// On a docked bar, what holds the words of a [carrier]. The iOS runner names a view without a label after the first one
+// it finds inside, in view or not, and React's role for that one can reach the view as well. So the view around a row
+// stays in sight under a word that is scrolled out of the row.
+function wordsOnBar(carrier: Element, screen: Screen): Element[] {
+  if (carrier.nativeKind !== 'other' || !onDockedBar(carrier)) return [carrier];
+  const named = screen.elements.filter(
+    (e) => e.label === carrier.label && ancestorsOf(e).includes(carrier),
+  );
+  const own = named.filter((e) => !named.some((inner) => ancestorsOf(inner).includes(e)));
+  return own.length ? own : [carrier];
+}
+
+const onDockedBar = (element: Element): boolean =>
+  !!(dockedBarOf(element) ?? possibleDockedBarOf(element));
 
 export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHits): LiteralVerdict {
   if (target.quoted === undefined) return 'fail';
@@ -3212,9 +3327,9 @@ export function waitCover(
 }
 
 // Whether a reading of every view could count a Wait's target as seen where this ordinary one does not: right above the
-// iOS keyboard.
+// iOS keyboard, or on an app's bar docked on it.
 export function everyViewMayShow(target: Target, screen: Screen, hits?: OverlayHits): boolean {
-  if (screen.keyboardDrawnTop === undefined) return false;
+  if (screen.keyboardDrawnTop === undefined && !screen.elements.some(onDockedBar)) return false;
   const listed = { ...screen, everyView: screen.everyView ?? ('assumed' as const) };
   try {
     return targetVisible(target, listed, hits) || !!wrapperPresence(target, listed, hits);

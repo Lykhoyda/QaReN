@@ -74,6 +74,14 @@ export function hostPath(snapshot: HostTypography, start: number): number[] | un
   return path;
 }
 
+// The InputAccessoryView that holds a host, if any. iOS shows such a bar on the keyboard, while React lays out what it
+// holds from the bar's own corner and the bar itself where it stands among the app's views.
+export function accessoryBarOf(snapshot: HostTypography, host: number): number | undefined {
+  return hostPath(snapshot, host)?.find(
+    (at) => at !== host && snapshot.nodes[at].hostType === 'RCTInputAccessoryView',
+  );
+}
+
 export interface ModalCoverFacts {
   // Absent when the cover is proven.
   refused?: 'evidence-incomplete' | 'no-association' | 'modal-count' | 'associated-outside';
