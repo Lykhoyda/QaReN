@@ -17,7 +17,8 @@ export type ListCover =
 
 /** A list that iOS lists, and where the drag for it touches down, both from the origin that React measures from. */
 export interface ListedDrag {
-  list: Rect;
+  // Undefined when the target is in no list that iOS lists. Then the drag is for the web page where it touches down.
+  list: Rect | undefined;
   // The list's testID, when no other element that iOS lists has it.
   testID?: string;
   sideways: boolean;
@@ -120,8 +121,8 @@ export function listCover(
   const grouped = (list: number) =>
     lineage[list].some((at) => nodes[at].accessibility?.accessible === 'true');
   // iOS does not list the scroll view of a web page.
-  const holdsWebPage = (cover: number) =>
-    all.some((host) => holds(cover, host) && typeOf(host).includes('WebView'));
+  const isWebPage = (host: number) => typeOf(host).includes('WebView');
+  const holdsWebPage = (cover: number) => all.some((host) => holds(cover, host) && isWebPage(host));
 
   // The outermost view that takes a touch on this point of the list, or the outermost one with a testID.
   const viewOver = (list: number, x: number, y: number): number | 'unresolved' | undefined => {
@@ -216,16 +217,21 @@ export function listCover(
   // The list drawn last is the one in front.
   const lists = paint.order.filter(isList).reverse();
   if (drag) {
-    const { testID } = drag;
+    const { list, testID } = drag;
     const same = all.filter((host) => testID !== undefined && hosts[host].testID === testID);
-    const placed = (host: number) => sameFrame(nodes[host].rect, drag.list, SAME_PLACE);
+    const placed = (host: number) => {
+      const { rect } = nodes[host];
+      return list ? sameFrame(rect, list, SAME_PLACE) : !!rect && inside(rect, drag.x, drag.y);
+    };
     // iOS lists a pager as a scroll view too, often at the frame of the list on its page.
     const pagers = all.filter((host) => isPager(typeOf(host)));
     const [known] = same;
     const sure = same.length === 1 && (isList(known) || (pagers.includes(known) && placed(known)));
     const candidates = sure
       ? same
-      : [...lists, ...paint.unknown.filter(isList), ...(drag.sideways ? pagers : [])];
+      : list
+        ? [...lists, ...paint.unknown.filter(isList), ...(drag.sideways ? pagers : [])]
+        : all.filter(isWebPage);
     if (candidates.some((host) => !nodes[host].rect || paint.unknown.includes(host)))
       return undefined;
     const listed = candidates.filter(placed);
@@ -248,7 +254,7 @@ export function listCover(
     // React may keep a list at the same place on a page that does not show, and does not say which one shows. A list
     // in a group is not the one that iOS lists.
     const scrolled =
-      [listed.filter(free), sure ? [] : pagers.filter(placed), listed].find(
+      [listed.filter(free), sure || !list ? [] : pagers.filter(placed), listed].find(
         ({ length }) => length,
       ) ?? [];
     const covers = scrolled.flatMap((host) => {

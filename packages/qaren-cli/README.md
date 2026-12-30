@@ -6062,6 +6062,12 @@ list the target yet. Where the views that iOS lists leave no room for a drag, th
 asks about the point where a drag on the whole list would start. It names a cover there
 instead of refusing with `SCROLL_BAND_TOO_SMALL`.
 
+iOS lists the text of a web page, but not the page as something that scrolls. When the
+target turns up in a web page while the step waits for a cover to leave, the step asks
+about the point where a drag without a list starts, about 62% of the way down the screen.
+It drags once a web page lies there with nothing over it, also when the cover is still
+open behind the page.
+
 The step keeps the centred window drag, or its drag on the list that iOS lists, when no
 layout read has named a cover:
 
@@ -6075,11 +6081,18 @@ layout read has named a cover:
   sheet over such a list still counts.
 - A native sheet of another library than `react-native-screens` or
   `@lodev09/react-native-true-sheet`, unless React lays it out over the list.
-- A list that iOS lists, under a view that React does not prove to take the touch, such
-  as one that Reanimated styles, because React does not know its opacity on the phone, a
-  text, or a native view of another library. A drag can then still land on that view. The
-  step does name another view between it and the list that is sure to take the touch,
-  but not under a web page.
+- A list that iOS lists, under a view that React does not prove to take the touch. This is
+  any view that Reanimated styles, such as a dimmed background that it fades in, because
+  React does not know its opacity on the phone. It is also a picture, a text, or a native
+  view of another library, such as a blurred layer from `expo-blur` or the `Pressable` of
+  `react-native-gesture-handler`. A drag can then still land on that view. It can close the
+  view, and the step can then pass on the uncovered list; or the step fails and does not
+  name the view. The step does name another view between it and the list that is sure to
+  take the touch, but not under a web page.
+- A target in a web page, before the step has named a cover. The drag starts about 62% of
+  the way down the screen, so beside a web page that begins lower it can land on another
+  view and close it. Once the step has named a cover, it sends no drag beside such a page:
+  it fails with `SCROLL_CONTAINER_UNREACHABLE` and names that cover, even if it has left.
 - A list that iOS lists, inside a page that scrolls up and down and holds the cover too:
   an up or down drag scrolls that page, and that may bring the target.
 - A list that iOS lists, while React has another list at the same place that nothing

@@ -492,7 +492,7 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       count: 1,
     },
-    // Version 119: the app takes a view with a testID and no size as measured. Version 121: a text without a size too.
+    // Version 119: the app takes a view with a testID and no size as measured. Version 124: a text without a size too.
     {
       from: '              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;\n',
       to: "              if ((measured.flat = measured.requiredMeasurement && !(width && height)) && measured.hostType !== 'RCTText') flat = 1;\n",
@@ -564,7 +564,7 @@ export const DECLARED_EDITS: EditList = {
         '          if (touchKnown && touch.draw.clips) host.clips = true;\n',
       count: 1,
     },
-    // Version 121: a host says when it is faded out, or when Reanimated may have faded it.
+    // Version 124: a host says when it is faded out, or when Reanimated may have faded it.
     {
       from: '          if (touchKnown && touch.draw.clips) host.clips = true;\n',
       to:

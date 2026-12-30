@@ -1018,21 +1018,20 @@ interface UntilDrag {
 // Undefined when the reading lost the frame of the list. Where what lies in front leaves the list no room for a drag, so
 // that the step sends none, the drag asked about is the one that the whole list would get.
 function listedDrag(
-  { direction, distance, within }: UntilDrag,
-  list: Element,
+  { list, direction, distance, within }: UntilDrag,
   target: Target,
   screen: Screen,
   reads: NonNullable<WalkerDeps['coverReads']>,
 ): ListedDrag | undefined {
-  const frame = elementFrame(list);
+  const frame = list && elementFrame(list);
   const start =
     reads.dragStart(direction, distance, within) ??
     reads.dragStart(direction, distance, scrollUntilStartBand(target, screen));
-  if (!frame || !start) return undefined;
-  const { x, y } = elementWindowOrigin(list) ?? { x: 0, y: 0 };
-  const { testID } = list;
+  if ((list && !frame) || !start) return undefined;
+  const { x, y } = elementWindowOrigin(list ?? screen.elements[0]) ?? { x: 0, y: 0 };
+  const testID = list?.testID;
   return {
-    list: { ...frame, x: frame.x - x, y: frame.y - y },
+    list: frame && { ...frame, x: frame.x - x, y: frame.y - y },
     testID: screen.elements.filter((e) => e.testID === testID).length === 1 ? testID : undefined,
     sideways: direction === 'left' || direction === 'right',
     x: start.x1 - x,
@@ -4902,7 +4901,8 @@ async function walkBlockScoped(
     return look ? 'looked' : undefined;
   };
   // What covers the list a quoted Scroll until would drag on iOS, as listCover answers. [drag] is the drag for a list that
-  // iOS lists; [held] says that the step waits for a cover of such a list.
+  // iOS lists; [held] says that the step waits for a cover of such a list. The target may meanwhile show in a web page, so
+  // in no list: the drag for it must not land on that cover either.
   const listCovered = async (
     target: Target,
     screen: Screen,
@@ -4914,10 +4914,10 @@ async function walkBlockScoped(
     const listed = screen.elements.some(isScrollContainer);
     // A cover that iOS left the list out for is gone once iOS lists the list, also when nothing tells more.
     const untold = listed && !held ? 'clear' : undefined;
-    const list = drag?.list && listedDrag(drag, drag.list, target, screen, reads);
-    if (listed && !list) return untold;
+    const asked = drag && (drag.list || held) ? listedDrag(drag, target, screen, reads) : undefined;
+    if (listed && !asked) return untold;
     const layout = await layoutRead(reads);
-    return (layout && listCover(target, screen, layout, list)) ?? untold;
+    return (layout && listCover(target, screen, layout, asked)) ?? untold;
   };
   // The screenshot of a passed Wait, and whether another view may hide the element it counted.
   const coverNote = async (

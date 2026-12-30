@@ -658,6 +658,53 @@ for (const [name, web] of [
     await holds(covered, shown, await uncovered(), 'the view "loading"');
   });
 
+// The bug: the step named the clear view behind a web page that was loading. iOS then listed the target in that page, so
+// in no list, and the step asked no more: it gave up after 15 s, also when the clear view was gone.
+const namedView = overScreen('loading', CLEAR);
+const webPage =
+  (frame: Frame, targetY = 2_000): Cover =>
+  (state) => {
+    const fading = { ...CLEAR, fade: 'unknown' } as const;
+    const panel = add(state, at(state, 'app-root'), 'RCTView', null, frame, fading);
+    add(state, panel, 'RNCWebView', null, frame);
+    const page = state.rows.push([1, 'WebView', null, frame]) - 1;
+    state.rows.push([page, 'StaticText', TARGET, [20, targetY, 90, 21]]);
+  };
+const LOADED: Frame = [0, 400, 402, 474];
+for (const [name, behind] of [
+  ['over the clear view that the step has named', namedView],
+  ['once the clear view that the step has named is gone', () => {}],
+] as [string, Cover][])
+  test(`a web page gets the drag for a target in it ${name}`, async () => {
+    const page = (targetY: number) =>
+      uncovered((state) => {
+        behind(state);
+        webPage(LOADED, targetY)(state);
+      });
+    const [covered, loaded] = [await uncovered(namedView), await page(2_000)];
+    const scrolled = await page(600);
+    const { outcome, drags } = await walk(DOWN, (sent, ms) =>
+      sent ? scrolled : ms < 2_000 ? covered : loaded,
+    );
+    assert.deepEqual([outcome, drags], ['pass', ['scroll down']]);
+  });
+for (const [name, views] of [
+  ['lies over that page', [webPage(LOADED), namedView]],
+  ['takes the touch beside that page', [namedView, webPage([0, 600, 402, 274])]],
+] as [string, Cover[]][])
+  test(`a clear view that the step has named holds the drag for a target in a web page while it ${name}`, async () => {
+    const staying = await uncovered((state) => views.forEach((view) => view(state)));
+    await holds(await uncovered(namedView), staying, await uncovered(), 'the view "loading"');
+  });
+test('a clear view that the step has named holds the drag while a read loses the frame of a web page', async () => {
+  const less = await uncovered((state) => {
+    namedView(state);
+    webPage(LOADED)(state);
+  });
+  delete less.layout!.typography!.nodes.find(({ hostType }) => hostType === 'RNCWebView')!.rect;
+  await holds(await uncovered(namedView), less, await uncovered(), 'the view "loading"');
+});
+
 test('a React Native Modal that the list renders holds the drag while a read loses its frames', async () => {
   const state = recorded('list');
   modalIn('RCTScrollContentView')(state);
