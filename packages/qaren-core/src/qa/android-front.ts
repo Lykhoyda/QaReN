@@ -21,10 +21,13 @@ import {
   confirmRestoredAndroidHome,
   frontNeedsHome,
   frontReason,
+  judgeOpeningFront,
   parseHomeActivity,
   type BackFront,
+  type FrontRead,
   type FrontWord,
   type HomeActivity,
+  type OpeningStep,
 } from '../domain/front-window.js';
 import { resolveAndroidLifecycleTarget } from '../handlers/app-lifecycle.js';
 import { androidAppProcess } from '../handlers/device-session.js';
@@ -93,15 +96,37 @@ async function readFocus(serial: string, deps: AndroidFrontDeps): Promise<FocusR
   }
 }
 
+export type AndroidFrontRefusalCode =
+  | 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT'
+  | 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT'
+  | 'ANDROID_WALK_LAUNCHER_IN_FRONT'
+  | 'ANDROID_WALK_OTHER_APP_IN_FRONT'
+  | 'ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT';
+
 const FRONT_REFUSALS = {
   launcher: 'ANDROID_WALK_LAUNCHER_IN_FRONT',
   'other-app': 'ANDROID_WALK_OTHER_APP_IN_FRONT',
   'system-dialog': 'ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT',
-} as const satisfies Record<FrontWord, string>;
+} as const satisfies Record<FrontWord, AndroidFrontRefusalCode>;
 
 export interface AndroidFailureFront {
   clause: string;
-  refusal: { code: string; message: string };
+  refusal: { code: AndroidFrontRefusalCode; message: string };
+}
+
+/** An opening's refusal in full: only the launcher in front leaves open what became of the app. */
+export function openingRefusalMessage(
+  { code, message }: AndroidFailureFront['refusal'],
+  waitedMs: number,
+  appAlive?: boolean,
+): string {
+  if (code !== FRONT_REFUSALS.launcher) return message;
+  const app = appAlive === undefined ? 'unknown' : appAlive ? 'running' : 'not running';
+  return `${message}; app: ${app}; ${openingWaited(waitedMs)}`;
+}
+
+export function openingWaited(waitedMs: number): string {
+  return `waited ${Math.round(waitedMs / 1_000)} s`;
 }
 
 // An advisory observation on a failure already decided by the walker. Neither an app
@@ -130,9 +155,26 @@ async function nameFront(
   appId: string,
   deps: AndroidFrontDeps,
 ): Promise<AndroidFailureFront | undefined> {
-  let named = classifyFront(focus, appId, undefined);
-  if (named.front === 'unknown' && frontNeedsHome(focus, appId))
-    named = classifyFront(focus, appId, await homeActivity(serial, deps));
+  return describeFront(await classifyFocus(focus, serial, appId, deps), focus, serial);
+}
+
+async function classifyFocus(
+  focus: FocusRead,
+  serial: string,
+  appId: string,
+  deps: AndroidFrontDeps,
+): Promise<FrontRead> {
+  const named = classifyFront(focus, appId, undefined);
+  return named.front === 'unknown' && frontNeedsHome(focus, appId)
+    ? classifyFront(focus, appId, await homeActivity(serial, deps))
+    : named;
+}
+
+function describeFront(
+  named: FrontRead,
+  focus: FocusRead,
+  serial: string,
+): AndroidFailureFront | undefined {
   if (named.front === 'app' || named.front === 'unknown') return undefined;
   if (named.notResponding !== undefined) {
     const message = `front: ${named.front}${frontReason(named)}`;
@@ -151,6 +193,67 @@ async function nameFront(
       code: prompt ? 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT' : FRONT_REFUSALS[named.front],
       message: `front: ${named.front}${owner}${prompt ? '; reason: play-protect-prompt' : ''}${policy}`,
     },
+  };
+}
+
+// A just booted device can take seconds for one adb read, so the opening allows more than the walk's one second.
+const OPENING_READ_MS = 5_000;
+
+export interface AndroidOpeningFront {
+  step: OpeningStep;
+  front: FrontRead['front'];
+  // Read only with the launcher in front; undefined also when the read failed or ran out of time.
+  appAlive?: boolean;
+  named?: AndroidFailureFront;
+}
+
+/**
+ * What is in front while the runner cannot read the app that was just launched, and what the opening does
+ * about it. Read-only; undefined when the deadline has passed before the first read.
+ */
+export async function readAndroidOpeningFront(
+  serial: string,
+  appId: string,
+  deadline: number,
+  deps: AndroidFrontDeps = DEFAULT_DEPS,
+): Promise<AndroidOpeningFront | undefined> {
+  if (!(performance.now() < deadline)) return undefined;
+  const expired = new Error('Android opening read expired');
+  const within = async <T>(read: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await withDeadline(
+        Math.min(deadline, performance.now() + OPENING_READ_MS),
+        expired,
+        read,
+      );
+    } catch (error) {
+      if (error === expired) return undefined;
+      throw error;
+    }
+  };
+  const focus = await within(() => readFocus(serial, deps));
+  // Telling the launcher from another app can take a second adb read, which gets its own time.
+  const seen =
+    focus &&
+    (await within(async () => {
+      const read = await classifyFocus(focus, serial, appId, deps);
+      return { read, named: describeFront(read, focus, serial) };
+    }));
+  const read: BackFront = seen?.read ?? { front: 'unknown' };
+  const appAlive =
+    read.front === 'launcher'
+      ? await within(() =>
+          deps.process(appId, serial).catch((error: unknown) => {
+            if (isAbort(error)) throw error;
+            return undefined;
+          }),
+        )
+      : undefined;
+  return {
+    step: judgeOpeningFront({ ...read, appAlive }),
+    front: read.front,
+    ...(appAlive === undefined ? {} : { appAlive }),
+    ...(seen?.named ? { named: seen.named } : {}),
   };
 }
 

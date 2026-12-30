@@ -102,6 +102,7 @@ import {
   isAppRunning,
 } from '../handlers/device-session.js';
 import {
+  openingRefusalMessage,
   readAndroidFailureFront,
   readAndroidFrontAfterBack,
   recoverAndroidFront,
@@ -2456,17 +2457,24 @@ async function walkRequest(
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
       const hold = error.meta.androidFrontHold;
-      if (front)
+      const unreadMs = error.meta.androidOpeningUnreadMs;
+      if (front) {
+        const message =
+          typeof unreadMs === 'number'
+            ? openingRefusalMessage(front.refusal, unreadMs)
+            : front.refusal.message;
         return refuse(
           front.refusal.code,
-          typeof hold === 'string'
-            ? `${front.refusal.message}; hold: ${hold}`
-            : front.refusal.message,
+          typeof hold === 'string' ? `${message}; hold: ${hold}` : message,
           release,
           undefined,
           mock && hold === 'runner-stale' ? { remedy: 'stale-front' } : {},
         );
+      }
     }
+    // Fixed words and a number of seconds only, so a run with private inputs keeps this message whole.
+    if (error instanceof HandlerError && error.meta?.androidOpeningRefusal === true)
+      return refuse(error.code, error.message, release);
     return refuseCaught(error, release);
   }
   if (stop.stopping)

@@ -572,19 +572,76 @@ fn a_failed_walk_on_a_supplied_apk_names_the_apk_as_a_possible_cause() {
 fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
     let words =
         "an APK built from older or other native code than this JavaScript can cause this failure";
-    for (code, expected, named) in [
+    let device = FailureCode::DeviceUnavailable;
+    for (code, message, expected, named) in [
         (
             "PRESS_NOT_REGISTERED",
+            "walk refused",
             FailureCode::PressNotRegistered,
             true,
         ),
         (
             "TARGET_NOT_FOUND_AFTER_LAUNCH",
+            "walk refused",
             FailureCode::CoreRefused,
             true,
         ),
-        ("JEV_UNREACHABLE", FailureCode::JevUnreachable, false),
-        ("RUN_CANCELLED", FailureCode::RunCancelled, false),
+        (
+            "JEV_UNREACHABLE",
+            "walk refused",
+            FailureCode::JevUnreachable,
+            false,
+        ),
+        (
+            "RUN_CANCELLED",
+            "walk refused",
+            FailureCode::RunCancelled,
+            false,
+        ),
+        // The app never got ready, ended behind the launcher, or its own process hangs.
+        (
+            "ANDROID_APP_NOT_READY",
+            "the app was opened, but QaReN could not read its screen; front: app; waited 60 s",
+            device,
+            true,
+        ),
+        (
+            "ANDROID_WALK_LAUNCHER_IN_FRONT",
+            "front: launcher; app: not running; waited 11 s",
+            device,
+            true,
+        ),
+        (
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT",
+            "front: system-dialog; reason: not-responding; process: app-under-test",
+            device,
+            true,
+        ),
+        // These say nothing about the app under test.
+        (
+            "ANDROID_WALK_LAUNCHER_IN_FRONT",
+            "front: launcher",
+            device,
+            false,
+        ),
+        (
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT",
+            "front: system-dialog; reason: not-responding; process: system-ui",
+            device,
+            false,
+        ),
+        (
+            "ANDROID_WALK_OTHER_APP_IN_FRONT",
+            "front: other-app",
+            device,
+            false,
+        ),
+        (
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",
+            "front: system-dialog (com.android.vending); reason: play-protect-prompt",
+            device,
+            false,
+        ),
     ] {
         let (repo, app) = app_repo();
         let apk = supplied_apk(&repo);
@@ -594,7 +651,7 @@ fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
         script_android_reuse_launch(&mut mock, 0);
         script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
         let refusal = serde_json::json!({
-            "verdict": "REFUSED", "code": code, "message": "walk refused"
+            "verdict": "REFUSED", "code": code, "message": message
         });
         let stdout = format!(
             "{}\n{}\n",
@@ -605,19 +662,23 @@ fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
 
         let receipt = run(&mut mock, &req);
 
-        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
-        assert_eq!(receipt.failure.as_ref().unwrap().code, expected, "{code}");
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}: {message}");
+        assert_eq!(
+            receipt.failure.as_ref().unwrap().code,
+            expected,
+            "{code}: {message}"
+        );
         assert_eq!(
             receipt.next_action.contains(words),
             named,
-            "{code}: {}",
+            "{code}: {message}: {}",
             receipt.next_action
         );
         let report =
             std::fs::read_to_string(req.runs_root.join(&receipt.run_id).join("report.md")).unwrap();
-        assert!(report.contains(APK_SHA), "{code}: {report}");
-        assert_eq!(report.contains(words), named, "{code}: {report}");
-        assert_eq!(mock.remaining(), 0, "{code}");
+        assert!(report.contains(APK_SHA), "{code}: {message}: {report}");
+        assert_eq!(report.contains(words), named, "{code}: {message}: {report}");
+        assert_eq!(mock.remaining(), 0, "{code}: {message}");
     }
 }
 

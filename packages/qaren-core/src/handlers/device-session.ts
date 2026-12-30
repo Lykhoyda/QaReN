@@ -6,13 +6,22 @@ import {
   timeLeft,
   sleep,
   withCancellation,
+  withDeadline,
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
 import { appProcessIds, PROCESS_LOOK_MS } from '../domain/app-process.js';
 import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
 import { isMockWalk } from '../domain/mock-world.js';
-import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
+import {
+  admitAndroidOpen,
+  readAndroidOpeningFront,
+  type AndroidFrontRefusalCode,
+  type AndroidOpenAdmission,
+  type AndroidOpeningFront,
+  openingRefusalMessage,
+  openingWaited,
+} from '../qa/android-front.js';
 import type { AndroidFrontHold } from '../qa/walker.js';
 import { promisify } from 'node:util';
 import {
@@ -39,6 +48,8 @@ import {
   reapActiveAndroidRunner,
   startAndroidRunner,
   runAndroid,
+  getAndroidRunnerState,
+  waitForAndroidRunnerHealth,
   consumePendingAndroidUpgradeNote,
 } from '../runners/qaren-android-runner-client.js';
 import { launchApp, resolveAndroidLifecycleTarget } from './app-lifecycle.js';
@@ -77,6 +88,17 @@ const execFile = promisify(execFileCb);
 const IOS_APP_LAUNCH_TIMEOUT_MS = 10_000;
 // AI-523: an open keeps this after its runner start for the launch, the bind and the bundle proof.
 const OPEN_AFTER_RUNNER_MS = IOS_APP_LAUNCH_TIMEOUT_MS + 5_000;
+
+// How long an Android opening goes on trying to read the app, counted from its first try. The runner's own
+// wait for the app is 10 s; just booted emulators took up to 13.5 s to draw an app's first screen.
+const ANDROID_OPENING_WAIT_MS = 60_000;
+const ANDROID_OPENING_PAUSE_MS = 1_000;
+// An Android opening keeps this before its deadline to stop the runner and answer with the cause.
+const ANDROID_OPENING_CLEANUP_MS = 10_000;
+// And this for the read that names what is in front when the tries end.
+const ANDROID_OPENING_LAST_READ_MS = 5_000;
+// A slow device's runner can miss the client's one-second health check, so it counts as gone only after this.
+const ANDROID_OPENING_HEALTH_MS = 5_000;
 
 type SnapshotAction = 'open' | 'close' | 'snapshot';
 
@@ -371,6 +393,65 @@ class AndroidAppLaunchError extends Error {
   }
 }
 
+class AndroidOpeningError extends Error {
+  constructor(
+    readonly code: AndroidFrontRefusalCode | 'ANDROID_APP_NOT_READY',
+    message: string,
+    // How long the opening waited without telling the window, often for lack of time; the walk may still name it.
+    readonly unreadMs?: number,
+  ) {
+    super(message);
+    this.name = 'AndroidOpeningError';
+  }
+}
+
+interface AndroidReadRefusal {
+  message: string;
+  // The runner answered, but it could not read the app's screen.
+  unread: boolean;
+}
+
+const UNREAD_CODES = new Set([
+  'ACTION_CONTEXT_CHANGED',
+  'ACCESSIBILITY_UNAVAILABLE',
+  'NATIVE_CAPTURE_UNAVAILABLE',
+  'SYSTEM_DIALOG_INTERRUPTED',
+]);
+
+function androidReadRefusal(readiness: ToolResult, appId: string): AndroidReadRefusal | undefined {
+  if (!readiness.isError) return undefined;
+  const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
+    error?: string;
+    code?: string;
+    meta?: { code?: string };
+  };
+  const readCode = envelope.code ?? envelope.meta?.code;
+  return {
+    message: `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
+    unread:
+      UNREAD_CODES.has(readCode ?? '') ||
+      (readCode === 'RUNNER_ERROR' && envelope.error === foregroundTimeoutMessage(appId)),
+  };
+}
+
+function androidOpeningError(
+  seen: AndroidOpeningFront | undefined,
+  waitedMs: number,
+): AndroidOpeningError {
+  const front = seen?.front ?? 'unknown';
+  if (!seen?.named)
+    return new AndroidOpeningError(
+      'ANDROID_APP_NOT_READY',
+      `the app was opened, but QaReN could not read its screen; front: ${front}; ${openingWaited(waitedMs)}`,
+      front === 'unknown' ? waitedMs : undefined,
+    );
+  const { refusal } = seen.named;
+  return new AndroidOpeningError(
+    refusal.code,
+    openingRefusalMessage(refusal, waitedMs, seen.appAlive),
+  );
+}
+
 interface DeviceSnapshotDependencies {
   probeAndroidUi?: (deviceId: string, appId: string, readOnly: boolean) => Promise<ToolResult>;
   probeReactNativeUi?: (
@@ -388,6 +469,8 @@ interface DeviceSnapshotDependencies {
     budgetMs: number,
     launch: (() => Promise<void>) | undefined,
   ) => Promise<AndroidOpenAdmission>;
+  readAndroidOpeningFront?: typeof readAndroidOpeningFront;
+  pauseAndroidOpening?: (ms: number) => Promise<void>;
   bindRunner?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -440,6 +523,90 @@ export function createDeviceSnapshotHandler(
       });
     });
   const admitOpen = deps.admitAndroidOpen ?? admitAndroidOpen;
+  const readOpeningFront = deps.readAndroidOpeningFront ?? readAndroidOpeningFront;
+  const pauseOpening = deps.pauseAndroidOpening ?? sleep;
+  const runnerAnswers = async (): Promise<boolean> => {
+    const runner = getAndroidRunnerState();
+    return (
+      runner !== null &&
+      (await waitForAndroidRunnerHealth(runner.hostPort, {
+        timeoutMs: ANDROID_OPENING_HEALTH_MS,
+      }))
+    );
+  };
+  // Tries again only while the runner answers but cannot read the app; any other refusal is the caller's.
+  const readOpenedApp = async (
+    deviceId: string,
+    appId: string,
+    openDeadline: number,
+    attachOnly: boolean,
+  ): Promise<AndroidReadRefusal | undefined> => {
+    const started = performance.now();
+    const elapsed = (): number => performance.now() - started;
+    const lastRead = openDeadline - ANDROID_OPENING_CLEANUP_MS;
+    const limit = Math.min(
+      started + ANDROID_OPENING_WAIT_MS,
+      lastRead - ANDROID_OPENING_LAST_READ_MS,
+    );
+    const cut = new Error('Android opening wait ended');
+    let tries = 1;
+    const note = (line: string): void =>
+      openNote(`open-wait ${line} tries=${tries} ms=${Math.round(elapsed())}`);
+    const readApp = async (
+      read: () => Promise<ToolResult>,
+      before?: AndroidReadRefusal,
+    ): Promise<AndroidReadRefusal | undefined> => {
+      try {
+        return androidReadRefusal(await read(), appId);
+      } catch (error) {
+        const unread =
+          error === cut ||
+          (error instanceof QaDispatchError && error.code === 'ACTION_CONTEXT_CHANGED') ||
+          (error instanceof Error && error.message.startsWith('RUNNER_TIMEOUT'));
+        if (!unread) throw error;
+        // An app too busy to be read and a runner that is gone end a read in the same ways, so only the
+        // runner's own answer tells them apart.
+        if (await interruptible(runnerAnswers))
+          return before ?? { message: (error as Error).message, unread: true };
+        note('runner=not-answering next=stop');
+        return {
+          message:
+            "RN_ANDROID_RUNNER_DOWN: QaReN's Android runner stopped answering while the app was coming up",
+          unread: false,
+        };
+      }
+    };
+    let refusal = await readApp(() =>
+      interruptible(() => probeAndroidUi(deviceId, appId, attachOnly)),
+    );
+    for (; ; tries++) {
+      if (!refusal) {
+        if (tries > 1) note('result=ready');
+        return undefined;
+      }
+      if (!refusal.unread) return refusal;
+      const seen = await interruptible(() => readOpeningFront(deviceId, appId, lastRead));
+      if (!seen) {
+        // An unread refusal means that the runner answered, so the runner is not the cause.
+        note('front=unread next=limit');
+        throw androidOpeningError(undefined, elapsed());
+      }
+      const atLimit = performance.now() + ANDROID_OPENING_PAUSE_MS >= limit;
+      // A mocked app started from here would lose the scenario it was launched with.
+      const next = attachOnly && seen.step === 'bring-forward' ? 'read-again' : seen.step;
+      const step = next !== 'stop' && atLimit ? 'limit' : next;
+      const app =
+        seen.appAlive === undefined ? 'unread' : seen.appAlive ? 'running' : 'not-running';
+      note(`front=${seen.front} app=${app} next=${step}`);
+      if (step === 'stop' || step === 'limit') throw androidOpeningError(seen, elapsed());
+      await interruptible(() => pauseOpening(ANDROID_OPENING_PAUSE_MS));
+      refusal = await readApp(
+        () =>
+          withDeadline(limit, cut, () => probeAndroidUi(deviceId, appId, step !== 'bring-forward')),
+        refusal,
+      );
+    }
+  };
   const ensureIosRunner = deps.ensureIosRunner ?? ensureRunnerForCommand;
   const stopIosRunner = deps.stopIosRunner ?? stopFastRunner;
   const reapAndroidRunner = deps.reapAndroidRunner ?? reapActiveAndroidRunner;
@@ -678,27 +845,17 @@ export function createDeviceSnapshotHandler(
           if (walkOpen) openNote(`launch=${launch ?? 'skipped'}`);
           // An ordinary runner snapshot starts the app's launcher activity when the app is not in front; an
           // attach-only open must read the app it found, never start it.
-          const readiness = await interruptible(() =>
-            probeAndroidUi(deviceId, appId, args.attachOnly === true),
-          );
-          if (readiness.isError) {
-            const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
-              error?: string;
-              code?: string;
-              meta?: { code?: string };
-            };
-            const readCode = envelope.code ?? envelope.meta?.code;
-            androidUiReadRefused =
-              [
-                'ACTION_CONTEXT_CHANGED',
-                'ACCESSIBILITY_UNAVAILABLE',
-                'NATIVE_CAPTURE_UNAVAILABLE',
-                'SYSTEM_DIALOG_INTERRUPTED',
-              ].includes(readCode ?? '') ||
-              (readCode === 'RUNNER_ERROR' && envelope.error === foregroundTimeoutMessage(appId));
-            throw new Error(
-              `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
-            );
+          const refusal = walkOpen
+            ? await readOpenedApp(deviceId, appId, args.openDeadline!, args.attachOnly === true)
+            : androidReadRefusal(
+                await interruptible(() =>
+                  probeAndroidUi(deviceId, appId, args.attachOnly === true),
+                ),
+                appId,
+              );
+          if (refusal) {
+            androidUiReadRefused = refusal.unread;
+            throw new Error(refusal.message);
           }
           if (walkOpen) openNote('readiness=app');
           reactNativeUiReady = deps.probeReactNativeUi
@@ -740,6 +897,14 @@ export function createDeviceSnapshotHandler(
         // an ownership mismatch, a blocked install, an unanswered Play Protect prompt.
         const refusal = runnerStartRefusal(msg);
         if (refusal) return failResult(refusal.text, refusal.code);
+        // A runner that could not be stopped is the more urgent fact, so it keeps the runner's code.
+        if (err instanceof AndroidOpeningError && cleanupFailure === undefined)
+          return failResult(err.message, err.code, {
+            androidOpeningRefusal: true,
+            ...(err.unreadMs === undefined
+              ? {}
+              : { androidUiReadRefused: true, androidOpeningUnreadMs: err.unreadMs }),
+          });
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(
           `Failed to start device runner: ${msg}`,
