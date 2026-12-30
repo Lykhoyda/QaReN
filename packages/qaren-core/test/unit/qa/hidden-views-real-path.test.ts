@@ -451,12 +451,7 @@ const unreadable: Array<[name: string, words: string, front: () => Fiber, kind: 
     () => animated(text('Copper total', { accessible: false })),
     'RCTText',
   ],
-  [
-    'a placeholder',
-    'Type here',
-    () => accessible(field({ placeholder: 'Type here' })),
-    'RCTSinglelineTextInputView',
-  ],
+  ['a placeholder', 'Type here', () => accessible(field({ placeholder: 'Type here' })), 'mounted'],
   [
     'a refresh control title',
     'Pull to refresh',
@@ -2462,6 +2457,13 @@ test('the known limits of the native sheet repair', () => {
       'PASS',
       touchableOpacity({ accessible: false }, text('Save')),
     ),
+    [
+      'a field in a pressable over hidden screens, no view without a size',
+      'Copper refund',
+      () => [iosHome(), pushed(pressable({ accessible: true }, emptyField('')))],
+      'PASS',
+      'ios',
+    ],
     // Right passes not given.
     behindModal(
       'behind a Modal, a link in capitals, words nowhere',
@@ -2496,12 +2498,563 @@ test('the known limits of the native sheet repair', () => {
       'RCTText',
       text(HARBOR, { adjustsFontSizeToFit: true }),
     ),
+  ]);
+});
+
+const pressWrap = (props: Props = {}, ...children: Fiber[]) =>
+  pressable({ accessible: true, accessibilityRole: 'button', onClick() {}, ...props }, ...children);
+const wrappedField = (props: Props = {}, type = 'RCTSinglelineTextInputView') =>
+  host(type, { testID: 'f', accessible: true, text: '', value: '', ...props });
+const smallSheet = () =>
+  host('TrueSheetView', {}, [
+    host('TrueSheetContainerView', {}, [
+      host('TrueSheetContentView', {}, [
+        text('Small card'),
+        pressable({ accessible: true, accessibilityLabel: 'Pick' }),
+      ]),
+    ]),
+  ]);
+
+const sheetAnchorListed: Listed = {
+  window: [0, 0, 402, 874],
+  anchor: 'When to ping',
+  nodes: [
+    ['Other', '', 'sheet-root', [8, 580, 386, 286]],
+    ['StaticText', 'When to ping', '', [28, 612, 273, 24]],
+  ],
+};
+
+const alertInFrontListed: Listed = {
+  window: [0, 0, 402, 874],
+  anchor: 'note-screen',
+  nodes: [
+    ['Other', '', 'note-screen', [10, 20, 200, 40]],
+    ['StaticText', 'New note', '', [10, 20, 200, 40]],
+    ['Element(7)', 'Confirm', '', [40, 300, 320, 180]],
+    ['StaticText', 'Confirm', '', [60, 320, 200, 24]],
+  ],
+};
+
+const inheritedAriaLabelProps = Object.assign(Object.create({ 'aria-label': 'Harbor invoice' }), {
+  testID: 'f',
+  accessible: true,
+  text: '',
+  value: '',
+});
+
+// Intent: the user's priority on bugs found testing their app: a check for absent words settles beside an empty field inside a pressable.
+test('on iOS an empty field in a pressable lets words that are nowhere pass', () =>
+  assertVerdicts([
     [
-      'a field in a pressable over hidden screens, no view without a size',
+      'R1 empty field in Pressable, hidden home, no sheet, nowhere',
       'Copper refund',
-      () => [iosHome(), pushed(pressable({ accessible: true }, emptyField('')))],
+      () => [iosHome(), pushed(pressWrap({}, wrappedField()))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R2 empty multiline field in Pressable, hidden home, nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({}, 'RCTMultilineTextInputView')))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R3 empty field in accessible View (no onPress), hidden home, nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(accessible(text('Plain group'), wrappedField()))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R4 two empty fields in accessible View, hidden home, nowhere',
+      'Copper refund',
+      () => [
+        iosHome(),
+        pushed(accessible(wrappedField({ testID: 'a' }), wrappedField({ testID: 'b' }))),
+      ],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R5 empty field with own label in Pressable, hidden home, nowhere',
+      'Copper refund',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, wrappedField({ accessibilityLabel: 'Policy number' }))),
+      ],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R6 empty field in labelled Pressable, hidden home, no sheet, nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(pressWrap({ accessibilityLabel: 'Policy number' }, wrappedField()))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R7 empty field in Pressable beside zero-size text (nothing hidden), nowhere',
+      'Copper refund',
+      () => [pushed(pressWrap({}, wrappedField()), text('Sent', {}, ZERO))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R8 empty field in Pressable behind open TrueSheet, sized hint, nowhere',
+      'Copper refund',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap({}, wrappedField()),
+          host('RCTView', { testID: 'hint' }, [text('8 digits')], [0, 0, 300, 18]),
+          smallSheet(),
+        ),
+      ],
+      'PASS',
+      'ios',
+    ],
+    [
+      'R9 empty field in Pressable behind open Modal, hidden home, nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField()), modal())],
+      'PASS',
+      'ios',
+    ],
+  ]));
+
+// Intent: settling an empty field must bring no new wrong pass.
+test('a field in a pressable that may hold or show the words never passes them as gone', () =>
+  assertVerdicts([
+    [
+      'S1 placeholder holds words in Pressable',
+      'Harbor invoice',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({ placeholder: 'Harbor invoice' })))],
+      'mounted',
+      'ios',
+    ],
+    [
+      'S2 own accessibilityLabel holds words in Pressable',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, wrappedField({ accessibilityLabel: 'Harbor invoice' }))),
+      ],
+      'mounted',
+      'ios',
+    ],
+    [
+      'S3 own aria-label holds words in Pressable',
+      'Harbor invoice',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({ 'aria-label': 'Harbor invoice' })))],
+      'mounted',
+      'ios',
+    ],
+    [
+      'S4 own spoken value holds words in Pressable',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap(
+            {},
+            wrappedField({ accessibilityValue: { ...NO_VALUE, text: 'Harbor invoice' } }),
+          ),
+        ),
+      ],
+      'mounted',
+      'ios',
+    ],
+    [
+      'S5 placeholder holds words with direction mark',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, wrappedField({ placeholder: 'Har\u200ebor invoice' }))),
+      ],
+      'mounted',
+      'ios',
+    ],
+    [
+      'S6 typed text equals words in Pressable',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, wrappedField({ text: 'Harbor invoice', value: 'Harbor invoice' }))),
+      ],
       'RCTSinglelineTextInputView',
       'ios',
     ],
-  ]);
-});
+    [
+      'S7 typed text is other words in Pressable, checking nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({ text: '12345', value: '12345' })))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S8 uncontrolled field in Pressable, checking nowhere',
+      'Copper refund',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, host('RCTSinglelineTextInputView', { testID: 'f', text: '' }))),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S9 animatedProps on field wrapper in Pressable, checking nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(pressWrap({}, wrap({ animatedProps: {} }, wrappedField())))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S10 accessibilityLabelledBy on field in Pressable, checking nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({ accessibilityLabelledBy: 'lbl' })))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S11 empty field inside labelled non-pressable View, checking label',
+      'Harbor invoice',
+      () => [iosHome(), pushed(labelled(wrappedField()))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S12 empty field inside labelled Pressable behind Modal, checking label',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()), modal()),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S13 empty field inside labelled Pressable behind TrueSheet, checking label',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()), smallSheet()),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S14 unknown native view CustomTextInputView in Pressable, nowhere',
+      'Copper refund',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, host('CustomTextInputView', { text: '', value: '' }))),
+      ],
+      'CustomTextInputView',
+      'ios',
+    ],
+    [
+      'S15a empty-prop field with nested RCTVirtualText child in Pressable',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap(
+            {},
+            host(
+              'RCTSinglelineTextInputView',
+              { testID: 'f', accessible: true, text: '', value: '' },
+              [host('RCTVirtualText', {}, [fiber(6, null, 'Harbor invoice')])],
+            ),
+          ),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S15b empty-prop field with raw HostText child in Pressable',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap(
+            {},
+            host(
+              'RCTSinglelineTextInputView',
+              { testID: 'f', accessible: true, text: '', value: '' },
+              [fiber(6, null, 'Harbor invoice')],
+            ),
+          ),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S16a labelled Pressable field behind accessibilityViewIsModal view',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
+          host('RCTView', { accessibilityViewIsModal: true }, [text('When to ping')]),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+      sheetAnchorListed,
+    ],
+    [
+      'S16b labelled Pressable field behind aria-modal view',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
+          host('RCTView', { 'aria-modal': true }, [text('When to ping')]),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+      sheetAnchorListed,
+    ],
+    [
+      'S16c labelled Pressable field behind RNSModalScreen formSheet',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
+          host('RNSModalScreen', { stackPresentation: 'formSheet' }, [text('When to ping')]),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+      sheetAnchorListed,
+    ],
+    [
+      'S16d labelled Pressable field behind native share sheet',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField())),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+      sheetAnchorListed,
+    ],
+    [
+      'S16e labelled Pressable field behind app Alert',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField())),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+      alertInFrontListed,
+    ],
+    [
+      'S16f nested Pressables: outer labelled Card, inner labelled Harbor invoice',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap(
+            { accessibilityLabel: 'Card' },
+            pressWrap({ accessibilityLabel: 'Harbor invoice' }, wrappedField()),
+          ),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S16g outer unlabelled Pressable, inner labelled View wrapping empty field',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap(
+            {},
+            host('RCTView', { accessibilityLabel: 'Harbor invoice' }, [wrappedField()]),
+          ),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S16h zero-height un-testID labelled Pressable wrapping sized empty field',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          host(
+            'RCTView',
+            { accessible: true, accessibilityLabel: 'Harbor invoice', onClick() {} },
+            [wrappedField()],
+            ZERO,
+          ),
+        ),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S17a numeric aria-label on field in Pressable beside zero-size text',
+      '4210',
+      () => [pushed(text('Sent', {}, ZERO), pressWrap({}, wrappedField({ 'aria-label': 4210 })))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S17b prototype-inherited aria-label on field in Pressable',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, host('RCTSinglelineTextInputView', inheritedAriaLabelProps))),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S17c numeric aria-label on outer Pressable wrapping empty field',
+      '4210',
+      () => [pushed(text('Sent', {}, ZERO), pressWrap({ 'aria-label': 4210 }, wrappedField()))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+    [
+      'S18a root screen (no hidden view): wrapped field placeholder holds words',
+      'Harbor invoice',
+      () => [pushed(pressWrap({}, wrappedField({ placeholder: 'Harbor invoice' })))],
+      'mounted',
+      'ios',
+    ],
+    [
+      'S18b root screen (no hidden view): wrapped field typed value holds words',
+      'Harbor invoice',
+      () => [
+        pushed(pressWrap({}, wrappedField({ text: 'Harbor invoice', value: 'Harbor invoice' }))),
+      ],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
+  ]));
+
+// Intent: Android, unwrapped fields and an empty field on a first screen answer as before.
+test('screens outside the pressable field repair keep their answers', () =>
+  assertVerdicts([
+    [
+      'G1 unwrapped field with other placeholder, hidden home, nowhere',
+      'Copper refund',
+      () => [iosHome(), pushed(wrappedField({ placeholder: 'Type here' }))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'G2 Android empty field in Pressable, hidden home, nowhere',
+      'Copper refund',
+      () => [
+        androidHome(),
+        pushed(pressWrap({}, host('AndroidTextInput', { text: '', value: '' }))),
+      ],
+      'PASS',
+      'android',
+    ],
+    [
+      'G3 Android field in Pressable behind alert, checking nowhere',
+      'Copper refund',
+      () => [androidHome(), lab(pressWrap({}, host('AndroidTextInput', { text: '', value: '' })))],
+      'AndroidTextInput',
+      'android',
+      alert,
+    ],
+    [
+      'G4 root screen (no hidden view): empty wrapped field, words nowhere',
+      'Copper refund',
+      () => [pushed(pressWrap({}, wrappedField({ placeholder: 'Enter ref' })))],
+      'PASS',
+      'ios',
+    ],
+  ]));
+
+// Intent: each wrong pass the app's owner accepted with the repair stays written down.
+test('the known limits of the pressable field repair', () =>
+  assertVerdicts([
+    [
+      'L1 decomposed accent in placeholder of field in Pressable',
+      'Café',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({ placeholder: 'Cafe\u0301' })))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'L2 no-break space in placeholder of field in Pressable',
+      '10 EUR',
+      () => [iosHome(), pushed(pressWrap({}, wrappedField({ placeholder: '10\u00a0EUR' })))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'L3 split over sibling Text and placeholder in Pressable',
+      'Card number',
+      () => [
+        iosHome(),
+        pushed(pressWrap({}, text('Card'), wrappedField({ placeholder: 'number' }))),
+      ],
+      'PASS',
+      'ios',
+    ],
+    [
+      'A3a TouchableOpacity button text above TrueSheet beside empty wrapped field',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap({}, wrappedField()),
+          touchableOpacity({}, text('Harbor invoice')),
+          smallSheet(),
+        ),
+      ],
+      'PASS',
+      'ios',
+      sheetAnchorListed,
+    ],
+    [
+      'A3f second unwrapped typed field above TrueSheet beside empty wrapped field',
+      'Harbor invoice',
+      () => [
+        iosHome(),
+        pushed(
+          pressWrap({}, wrappedField({ testID: 'f1' })),
+          wrappedField({ testID: 'f2', text: 'Harbor invoice', value: 'Harbor invoice' }),
+          smallSheet(),
+        ),
+      ],
+      'PASS',
+      'ios',
+      sheetAnchorListed,
+    ],
+    [
+      'A4f AnimatedPressable (animatedProps on Pressable) with uppercase Text + empty field',
+      'HARBOR INVOICE',
+      () => [
+        iosHome(),
+        pushed(
+          wrap(
+            { animatedProps: {} },
+            pressWrap(
+              {},
+              text('harbor invoice', { style: { textTransform: 'uppercase' } }),
+              wrappedField(),
+            ),
+          ),
+        ),
+      ],
+      'PASS',
+      'ios',
+    ],
+  ]));

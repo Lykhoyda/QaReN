@@ -434,7 +434,7 @@ export const DECLARED_EDITS: EditList = {
         '\n' +
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, path = {};\n' +
+        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView, grouped, path = {};\n' +
         "      host.words = 'unread';\n" +
         '      var apart;\n' +
         '      try {\n' +
@@ -450,7 +450,9 @@ export const DECLARED_EDITS: EditList = {
         '          own = 0;\n' +
         "          if (apart && apart.kind === 'block') plainView = inSight && !control; else apart = null;\n" +
         '        }\n' +
-        '        if (inSight && !apart && !control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
+        '        // iOS folds a field inside an accessible view into that view, so only the app can say the field is empty.\n' +
+        "        if (inSight && !record.child && asked.field.test(said)) for (var at = record.node.parentHostIndex, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (r.node.accessibility && r.node.accessibility.accessible === 'true') grouped = 1;\n" +
+        '        if (inSight && !apart && !control && !grouped && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +
         '            var v = path.reduce(ownData, fiber.memoizedProps);\n' +

@@ -151,6 +151,7 @@ export function absentWordsRequest(quoted: string, platform?: string): string {
     front: scriptLiteral(FRONT),
     over: '/true|modal|sheet/i',
     kinds: String(platform === 'ios' ? OWN_WORDS : /(?!)/),
+    field: String(platform === 'ios' ? new RegExp(`^(?:${INPUT_HOST_TYPES.join('|')})$`) : /(?!)/),
     // Matched against text kind and host type. A nested text's words are its owner's.
     shown: String(platform === 'ios' ? /^(?!.*VirtualText|u.*TT)/ : /(?!)/),
     join: String(platform === 'ios'),

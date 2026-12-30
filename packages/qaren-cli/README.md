@@ -5235,6 +5235,24 @@ On a page where every view with a testID has a size, the check can still pass wh
 is open, also for words that a person can still see above it: animated text and the label of an
 icon.
 
+On iOS a text field inside an accessible view, such as a `Pressable`, is left out of the phone's
+list. The app answers for such a field on any screen, so the check passes when the words are
+nowhere and React holds the field as empty. A label of the `Pressable` around the field does not
+count against it, unless a `Modal`, a sheet, an alert or a view marked as modal may cover the
+`Pressable`, or the `Pressable` has no size. The check stays unsure when the field holds any text
+(typed text is never compared), is not controlled by the app, holds nested text, or when its
+placeholder, label or spoken value holds the words. In these cases it can still pass for words
+that are there:
+
+- words that native code draws in the field while React holds it as empty;
+- a placeholder or label with a decomposed accent or a no-break space, and words split over a text
+  and the field's placeholder;
+- words still in sight above a part-height sheet or a share sheet, on a page where every view with
+  a testID has a size: button text, a native header, styled or animated text, a second field's
+  text or placeholder, SVG text and web page words;
+- styled text inside an animated `Pressable` that gets its label from an animation, also with no
+  sheet open.
+
 Beside a view without a size, the check can still pass for words that are there, also behind an
 open native sheet:
 
@@ -5274,8 +5292,6 @@ The sheet rules have these other limits:
 - Behind a `Modal` or an empty full-window overlay with no other control on the page, the check
   no longer passes beside a pressable link in capitals, a
   gesture button with animated text, or digits next to a progress bar.
-- A page with a text field inside a pressable and no view without a size stays unsure over
-  hidden screens.
 
 On Android a view with a testID and no size leaves React's text not read
 completely.
@@ -5286,8 +5302,9 @@ words only together. On iOS the message also names the testID of a view without 
 says how many there are and names the first; a private testID prints masked. An answer is one of
 two codes, holds the words or does not, or none when the app cannot read the view. The answer for
 a text field can tell QaReN that the field is not empty. For a view in plain sight the app gives
-one only on iOS and only beside a view with a testID and no size, in a run that reads React,
-which needs a development build. One rule holds for every such view,
+one only on iOS, in a run that reads React, which needs a development build: beside a view with a
+testID and no size, or for a text field inside an accessible view. The answer for such a field is
+one of three codes and never its words. One rule holds for every such view,
 whatever else is on the screen. The check stays
 unsure when a hidden text has another view inside it, or differs from the
 quoted words only in letter case, accents or spaces and its style is unknown;

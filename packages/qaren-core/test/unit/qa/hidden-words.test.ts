@@ -155,6 +155,42 @@ const flatView = () => {
   return node;
 };
 
+// Intent: for a field an accessible view holds, the iOS app answers on any screen, with a code and never its words.
+test('a field in an accessible view answers only a code, and only on iOS', async () => {
+  const group = (field: Fiber) => host('RCTView', { accessible: true }, [field]);
+  const bare = () =>
+    host('RCTSinglelineTextInputView', { placeholder: 'Card declined', text: '', value: '' });
+  const seen = await beginOn('ios', 'Card declined', group(bare()));
+  assert.equal(seen.wire.includes('Card declined'), false);
+  assert.deepEqual(
+    seen.tree.hostEvidence.hosts.map((h: Props) => h.words),
+    [undefined, 'match'],
+  );
+  // The React component around the native field passes its props on, as React Native's TextInput does.
+  const composite = () => {
+    const props = { 'aria-label': 'Harbor invoice', text: 'Dear Sam', value: 'Dear Sam' };
+    const field = host('RCTSinglelineTextInputView', props);
+    return host('RCTView', { accessible: true, onClick: () => undefined }, [wrap(props, field)]);
+  };
+  const asked = await beginOn('ios', 'Harbor invoice', composite());
+  const today = await beginOn('ios', undefined, composite());
+  for (const words of ['Dear Sam', 'Harbor invoice'])
+    assert.equal(asked.wire.includes(words), false, words);
+  assert.equal(asked.tree.hostEvidence.hosts.at(-1).words, 'match');
+  assert.deepEqual(unanswered(asked.tree), unanswered(today.tree));
+  for (const [platform, under] of [
+    ['ios', host('RCTView', {}, [bare()])],
+    ['android', group(bare())],
+  ] as const) {
+    const reply = await beginOn(platform, 'Card declined', under);
+    assert.deepEqual(
+      reply.tree.hostEvidence.hosts.map((h: Props) => h.words),
+      [undefined, undefined],
+      platform,
+    );
+  }
+});
+
 // Intent: a text the app joins inside itself answers with one of two codes or not at all, and adds nothing else to
 // the reply.
 test('a text on an animated page answers only a code or nothing, joined or unreadable alike', async () => {
