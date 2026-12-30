@@ -1349,6 +1349,7 @@ fn run_inner(
         build_deadline_ms: None,
         build_limit: None,
         mock_launch,
+        check_video: None,
         host_wait_ms: 0,
         continuation,
     };
@@ -1874,11 +1875,12 @@ fn run_inner(
                 }
             }
         }
+        let recorded = recording_requested && video.is_none();
         // Any exit after this point carries the check's video statement; the normal path replaces it.
-        let mut check_video = pr_state
+        ctx.check_video = pr_state
             .is_none()
             .then(|| CheckVideo::before_walk(req.installed_app, req.record, video.as_ref()));
-        if let Some(check_video) = &check_video {
+        if let Some(check_video) = &ctx.check_video {
             check_video.note(&mut ctx.notes);
         }
         let recording_ready = ctx.runner.now_epoch_ms();
@@ -2497,7 +2499,8 @@ fn run_inner(
         }
         let mut early_cleanup = Vec::new();
         if ctx.record.resources.recorder.is_some() {
-            let outcome = record::stop(ctx.runner, &mut ctx.record, &ctx.runs_root);
+            let (outcome, unusable) =
+                record::stop_after_walk(ctx.runner, &mut ctx.record, &ctx.runs_root);
             let state = if outcome.clean() {
                 StageState::Passed
             } else {
@@ -2506,11 +2509,7 @@ fn run_inner(
             if video.is_none() {
                 events::stage("recording", state, None, None);
             }
-            if !outcome.clean() && video.is_none() {
-                video = Some(VideoStatus::unavailable(
-                    "the recorder did not stop cleanly".into(),
-                ));
-            }
+            video = video.or(unusable);
             early_cleanup.push(("recorder".to_string(), outcome.render()));
         }
         // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
@@ -2584,6 +2583,7 @@ fn run_inner(
             matches!(outcome.verdict, Verdict::Pass),
         );
         cleanup.splice(..0, early_cleanup);
+        place_unfinalized_video(&mut ctx);
         let mut t = ctx.mark("teardown", t);
         let mut app_crash = None;
         let mut waited_ms = 0;
@@ -2916,6 +2916,7 @@ fn run_inner(
                 pr,
                 &run_dir,
                 video,
+                recorded,
                 &outcome,
                 req.platform,
                 recording_from,
@@ -2925,7 +2926,7 @@ fn run_inner(
             video_continuity = continuity;
             tested_older_commit = older;
             published_video = Some(video);
-        } else if check_video == Some(CheckVideo::Unfinalized)
+        } else if matches!(ctx.check_video, Some(CheckVideo::Unfinalized(_)))
             && ctx.runner.cancellation().is_none()
         {
             // A cancelled run refuses the encoder's commands, so the provisional note stays. When no recorder ran, the
@@ -2934,6 +2935,7 @@ fn run_inner(
                 &mut ctx,
                 &run_dir,
                 video,
+                recorded,
                 &outcome,
                 req.platform,
                 recording_from,
@@ -2942,7 +2944,7 @@ fn run_inner(
             );
             let finished = CheckVideo::finished(video, &run_dir, &outcome.ledger);
             finished.note(&mut ctx.notes);
-            check_video = Some(finished);
+            ctx.check_video = Some(finished);
         }
 
         let note = |key: &str| {
@@ -2956,6 +2958,7 @@ fn run_inner(
             Some(machine) => format!("{}, machine {machine}", device.name),
             None => device.name.clone(),
         };
+        let check_video = ctx.check_video.clone();
         let report_input = ReportInput {
             video: published_video
                 .as_ref()
@@ -3371,6 +3374,7 @@ fn finish_video(
     ctx: &mut Ctx,
     run_dir: &Path,
     video: Option<VideoStatus>,
+    recorded: bool,
     outcome: &core::CoreOutcome,
     platform: Platform,
     recording_from: u64,
@@ -3544,7 +3548,49 @@ fn finish_video(
     } else {
         video
     };
-    (video, continuity)
+    (name_what_ended_it(ctx, video, recorded, outcome), continuity)
+}
+
+// A refused walk gets no video whatever the recorder and the encoder do, and a cancelled run refuses the encoder's
+// commands, so a failure of theirs is not the reason. An interruption came first and also rules a video out.
+fn name_what_ended_it(
+    ctx: &Ctx,
+    video: VideoStatus,
+    recorded: bool,
+    outcome: &core::CoreOutcome,
+) -> VideoStatus {
+    if !recorded
+        || video == VideoStatus::Available
+        || video.reason() == Some(record::VideoReason::Interrupted)
+    {
+        return video;
+    }
+    // refusal_ledger leaves out the admission time, so no part of a refused walk's recording is prepared.
+    let refused = outcome.admitted
+        && outcome.ledger.admitted_at_ms.is_none()
+        && matches!(&outcome.verdict, Verdict::Refused { code, .. } if code != "RUN_CANCELLED");
+    if refused {
+        return VideoStatus::unavailable(
+            record::VideoReason::WalkRefused.public_detail().into(),
+        );
+    }
+    match ctx.runner.cancellation() {
+        Some(detail) => VideoStatus::Unavailable {
+            code: record::VideoReason::Cancelled,
+            detail,
+        },
+        None => video,
+    }
+}
+
+// The teardown asks a recorder that did not stop cleanly once more, so only then is it settled where the recording is.
+fn place_unfinalized_video(ctx: &mut Ctx) {
+    if matches!(ctx.check_video, Some(CheckVideo::Unfinalized(_))) {
+        let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+        let video = CheckVideo::Unfinalized(record::locate_raw_capture(&ctx.record, &run_dir));
+        video.note(&mut ctx.notes);
+        ctx.check_video = Some(video);
+    }
 }
 
 // What the recorder wrote after a login replay; `from` and `end` count from the recording's start.
@@ -3623,6 +3669,7 @@ fn finish_pr_video(
     pr: &PrState,
     run_dir: &Path,
     video: Option<VideoStatus>,
+    recorded: bool,
     outcome: &core::CoreOutcome,
     platform: Platform,
     recording_from: u64,
@@ -3633,6 +3680,7 @@ fn finish_pr_video(
         ctx,
         run_dir,
         video,
+        recorded,
         outcome,
         platform,
         recording_from,
@@ -4480,6 +4528,7 @@ fn finish_failed(
         false,
         false,
     );
+    place_unfinalized_video(&mut ctx);
     let mut receipt = ctx.fail(failure);
     for (name, rendered) in cleanup {
         receipt.cleanup.insert(name, rendered);
@@ -8473,6 +8522,7 @@ mod uncertain_ladder_tests {
             build_deadline_ms: None,
             build_limit: None,
             mock_launch: None,
+            check_video: None,
             host_wait_ms: 0,
             continuation: None,
         };

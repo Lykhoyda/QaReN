@@ -20859,14 +20859,8 @@ fn record_leaves_the_core_request_unchanged() {
     assert_eq!(with, without);
 }
 
-// Everything a recorded Android check runs until its walk is over; `walk` gets the admission time and gives the core's lines.
-fn script_recorded_android_walk(
-    mock: &mut MockRunner,
-    repo: &Path,
-    api: u16,
-    exit: i32,
-    walk: impl FnOnce(u64) -> String,
-) {
+// Everything a recorded Android check runs until its recorder runs, or, below API 34, until its walk starts.
+fn script_android_recorder_running(mock: &mut MockRunner, repo: &Path, api: u16) {
     script_android_preflight_api(mock, repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
@@ -20890,6 +20884,17 @@ fn script_recorded_android_walk(
         mock.expect_run("ps", CmdOutput::success("adb shell screenrecord"));
         mock.expect_run("shell pgrep -f", CmdOutput::success("42\n"));
     }
+}
+
+// Everything a recorded Android check runs until its walk is over; `walk` gets the admission time and gives the core's lines.
+fn script_recorded_android_walk(
+    mock: &mut MockRunner,
+    repo: &Path,
+    api: u16,
+    exit: i32,
+    walk: impl FnOnce(u64) -> String,
+) {
+    script_android_recorder_running(mock, repo, api);
     let stdout = walk(mock.now_epoch_ms() + 4_100);
     mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
     script_core_identity(mock);

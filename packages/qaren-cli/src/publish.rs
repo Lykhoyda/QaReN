@@ -1127,11 +1127,10 @@ fn publish_inner(
         };
         let video = effective_video(&pr, video_attached);
         if !retained_finding {
-            publication.video_reason = if video_publication == VideoPublication::Eligible {
-                video.reason()
-            } else {
-                None
-            };
+            publication.video_reason = video.reason().filter(|_| {
+                video_publication == VideoPublication::Eligible
+                    || report::run_ruled_out_video(&video)
+            });
             save(&run_dir, publication)?;
         }
         let ledger: Option<Ledger> = read_json(&run_dir.join("ledger.json")).ok();

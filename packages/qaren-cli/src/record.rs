@@ -27,6 +27,7 @@ const FFMPEG_SECONDS: u64 = 900;
 pub enum VideoReason {
     NotRecorded,
     RecorderFailed,
+    CopyFailed,
     FfmpegMissing,
     EncodeFailed,
     NoPlayableDuration,
@@ -35,6 +36,7 @@ pub enum VideoReason {
     PrivateHistoryWithheld,
     RequestFixtureWithheld,
     Interrupted,
+    WalkRefused,
     NoAdmittedFrame,
     NoWindow,
     NoFrameAfterLogin,
@@ -62,6 +64,7 @@ impl VideoReason {
             "inherited private history withholds recording" => Self::PrivateHistoryWithheld,
             "request fixtures withhold recording" => Self::RequestFixtureWithheld,
             "app continuity was interrupted after admission" => Self::Interrupted,
+            "the walk was refused, and a refused walk gets no video" => Self::WalkRefused,
             "no admitted app frame was recorded" => Self::NoAdmittedFrame,
             "no positive publication window was recorded" => Self::NoWindow,
             "no frame was found between the login and the last line" => Self::NoFrameAfterLogin,
@@ -73,7 +76,11 @@ impl VideoReason {
             | "recorder did not spawn"
             | "recorder identity was not persisted"
             | "could not clear recorder device file"
-            | "the recorder did not stop cleanly" => Self::RecorderFailed,
+            | "the recorder did not stop cleanly"
+            | "the recording was copied from the device, but its cleanup did not finish" => {
+                Self::RecorderFailed
+            }
+            "the recording could not be copied from the device" => Self::CopyFailed,
             _ if detail.starts_with("recording did not start ")
                 || detail.starts_with("recorder did not start (stop: ")
                 || detail.starts_with("recorder identity was not persisted (stop: ") =>
@@ -89,6 +96,7 @@ impl VideoReason {
         match self {
             Self::NotRecorded => "no capture was written",
             Self::RecorderFailed => "the recorder failed",
+            Self::CopyFailed => "the recording could not be copied from the device",
             Self::FfmpegMissing => "ffmpeg",
             Self::EncodeFailed => "encode failed",
             Self::NoPlayableDuration => "ffprobe found no playable duration",
@@ -97,6 +105,7 @@ impl VideoReason {
             Self::PrivateHistoryWithheld => "inherited private history withholds recording",
             Self::RequestFixtureWithheld => "request fixtures withhold recording",
             Self::Interrupted => "app continuity was interrupted after admission",
+            Self::WalkRefused => "the walk was refused, and a refused walk gets no video",
             Self::NoAdmittedFrame => "no admitted app frame was recorded",
             Self::NoWindow => "no positive publication window was recorded",
             Self::NoFrameAfterLogin => "no frame was found between the login and the last line",
@@ -111,6 +120,7 @@ impl VideoReason {
         match self {
             Self::NotRecorded => "not-recorded",
             Self::RecorderFailed => "recorder-failed",
+            Self::CopyFailed => "copy-failed",
             Self::FfmpegMissing => "ffmpeg-missing",
             Self::EncodeFailed => "encode-failed",
             Self::NoPlayableDuration => "no-playable-duration",
@@ -119,6 +129,7 @@ impl VideoReason {
             Self::PrivateHistoryWithheld => "private-history-withheld",
             Self::RequestFixtureWithheld => "request-fixture-withheld",
             Self::Interrupted => "interrupted",
+            Self::WalkRefused => "walk-refused",
             Self::NoAdmittedFrame => "no-admitted-frame",
             Self::NoWindow => "no-window",
             Self::NoFrameAfterLogin => "no-frame-after-login",
@@ -217,6 +228,8 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
         VideoStatus::Unavailable { code: VideoReason::NoFrameAfterLogin, .. } => {
             Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again")
         }
+        VideoStatus::Unavailable { code: VideoReason::WalkRefused, .. } => None,
+        VideoStatus::Unavailable { code: VideoReason::Cancelled, .. } => Some("run the check again"),
         VideoStatus::Unavailable { .. } => Some("run the check again; the run's verdict is not affected"),
     }
 }
@@ -315,6 +328,29 @@ pub(crate) fn raw_capture(media: &Path) -> PathBuf {
         mp4
     } else {
         media.join("raw.mov")
+    }
+}
+
+/// Where the recording is when its run ended before the video was finalized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawCapture {
+    InMedia,
+    OnDevice,
+    NotWritten,
+}
+
+/// Settled only once the recorder was stopped, or its stop was given up. A failed pull can leave part of a file in
+/// media/, so an Android recording counts as there only after the pull is proven complete.
+pub fn locate_raw_capture(record: &RunRecord, run_dir: &Path) -> RawCapture {
+    let unpulled = record.resources.recorder.as_ref().is_some_and(|recorder| {
+        recorder.kind == RecorderKind::AndroidEmulator && recorder.pulled_sha256.is_none()
+    });
+    if unpulled {
+        RawCapture::OnDevice
+    } else if size_of(&raw_capture(&media_dir(run_dir))) > 0 {
+        RawCapture::InMedia
+    } else {
+        RawCapture::NotWritten
     }
 }
 
@@ -586,11 +622,19 @@ fn start_android(
     )))
 }
 
+// The step that an unclean stop did not get past.
+enum StopStep {
+    EndRecorder,
+    CopyRecording,
+    RetireRecorder,
+}
+
 fn stop_android(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
     runs_root: &Path,
     recorder: &RecorderResource,
+    step: &mut StopStep,
 ) -> Outcome {
     if let Err(reason) = record.require_android_cleanup_ownership() {
         return Outcome::Refused(reason.into());
@@ -645,6 +689,7 @@ fn stop_android(
             return outcome;
         }
     }
+    *step = StopStep::CopyRecording;
     let raw = media_dir(&RunRecord::run_dir(runs_root, &record.run_id)).join("raw.mp4");
     if std::fs::create_dir_all(raw.parent().unwrap()).is_err() {
         return Outcome::Unresolved("recorder media directory unavailable".into());
@@ -653,7 +698,9 @@ fn stop_android(
         .pulled_sha256
         .as_ref()
         .is_some_and(|expected| capture_sha256(&raw).is_ok_and(|actual| actual == *expected));
-    if !pulled {
+    if pulled {
+        *step = StopStep::RetireRecorder;
+    } else {
         if runner
             .run(&android::pull_spec(
                 &adb,
@@ -669,6 +716,7 @@ fn stop_android(
                     "pulled recorder media is unreadable; media kept on device".into(),
                 );
             };
+            *step = StopStep::RetireRecorder;
             record.resources.recorder.as_mut().unwrap().pulled_sha256 = Some(digest);
             if record.save(runs_root).is_err() {
                 record.resources.recorder = Some(recorder.clone());
@@ -765,15 +813,43 @@ fn wait_gone(runner: &mut dyn Runner, birth: &crate::runrecord::PidIdentity, bud
     }
 }
 
-// ⑫: SIGINT so the container is finalized; the group is killed only if it will not exit.
 pub fn stop(runner: &mut dyn Runner, record: &mut RunRecord, runs_root: &Path) -> Outcome {
+    stop_after_walk(runner, record, runs_root).0
+}
+
+/// Also says why the recording gives no video, when the stop was not clean.
+pub fn stop_after_walk(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+) -> (Outcome, Option<VideoStatus>) {
+    let mut step = StopStep::EndRecorder;
+    let outcome = stop_recorder(runner, record, runs_root, &mut step);
+    let why = match step {
+        StopStep::EndRecorder => "the recorder did not stop cleanly",
+        StopStep::CopyRecording => "the recording could not be copied from the device",
+        StopStep::RetireRecorder => {
+            "the recording was copied from the device, but its cleanup did not finish"
+        }
+    };
+    let video = (!outcome.clean()).then(|| VideoStatus::unavailable(why.into()));
+    (outcome, video)
+}
+
+// ⑫: SIGINT so the container is finalized; the group is killed only if it will not exit.
+fn stop_recorder(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+    step: &mut StopStep,
+) -> Outcome {
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
     let Some(recorder) = record.resources.recorder.clone() else {
         return Outcome::Absent;
     };
     if recorder.kind == RecorderKind::AndroidEmulator {
-        return stop_android(runner, record, runs_root, &recorder);
+        return stop_android(runner, record, runs_root, &recorder, step);
     }
     let Some(pid) = recorder.pid else {
         return Outcome::Unresolved("recorder spawn identity is unproven".into());
@@ -1158,6 +1234,18 @@ mod tests {
                 "recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed)",
                 VideoReason::RecorderFailed,
             ),
+            (
+                "the recorder did not stop cleanly",
+                VideoReason::RecorderFailed,
+            ),
+            (
+                "the recording was copied from the device, but its cleanup did not finish",
+                VideoReason::RecorderFailed,
+            ),
+            (
+                "the recording could not be copied from the device",
+                VideoReason::CopyFailed,
+            ),
             ("ffmpeg", VideoReason::FfmpegMissing),
             ("encode failed", VideoReason::EncodeFailed),
             (
@@ -1172,6 +1260,10 @@ mod tests {
             (
                 "app continuity was interrupted after admission",
                 VideoReason::Interrupted,
+            ),
+            (
+                "the walk was refused, and a refused walk gets no video",
+                VideoReason::WalkRefused,
             ),
             (
                 "no admitted app frame was recorded",
@@ -1292,6 +1384,12 @@ mod tests {
             video_next_step(&unavailable("recorder did not spawn")),
             Some("run the check again; the run's verdict is not affected")
         );
+        assert_eq!(
+            video_next_step(&unavailable("the walk was refused, and a refused walk gets no video")),
+            None
+        );
+        // A cancellation ends the run as refused, so its step says nothing about the verdict.
+        assert_eq!(video_next_step(&unavailable("received SIGTERM")), Some("run the check again"));
     }
 
     #[test]

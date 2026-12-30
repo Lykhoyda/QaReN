@@ -199,10 +199,10 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
             None,
             None,
             Said {
-                video: "unavailable(no admitted app frame was recorded)",
+                video: "unavailable(the walk was refused, and a refused walk gets no video)",
                 kept: None,
-                next_step: Some("run the check again; the run's verdict is not affected"),
-                report: "- Video unavailable: no admitted app frame was recorded. Next step: run the check again; the run's verdict is not affected",
+                next_step: None,
+                report: "- Video unavailable: the walk was refused, and a refused walk gets no video",
             },
         ),
     ] {
@@ -391,6 +391,35 @@ fn a_recorded_ios_check_whose_recorder_did_not_stop_cleanly_says_so() {
     );
 }
 
+/// Android's recorder is gone, but its recording stays on the device.
+fn script_stop_without_pull(mock: &mut MockRunner, interrupted: CmdOutput) {
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("shell pkill -INT -f", interrupted);
+    mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("pull", CmdOutput::failed(1, "No space left on device"));
+    mock.expect_run("shell [ -e", CmdOutput::success(""));
+}
+
+fn script_stop_with_pull(mock: &mut MockRunner) {
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
+    mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("pull", CmdOutput::success(""));
+    mock.expect_run("shell rm -f", CmdOutput::success(""));
+}
+
+/// The end of a walk whose recording stays on the device: the teardown asks once more, after the recorder is gone.
+fn script_android_end_without_pull(mock: &mut MockRunner) {
+    script_stop_without_pull(mock, CmdOutput::success(""));
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+    script_metro_teardown(mock, EMULATOR, None);
+    script_stop_without_pull(mock, CmdOutput::failed(1, ""));
+    script_borrowed_release(mock, false);
+}
+
 #[test]
 fn a_recorded_android_check_whose_recording_could_not_be_pulled_says_so() {
     let (repo, app) = app_repo();
@@ -399,27 +428,13 @@ fn a_recorded_android_check_whose_recording_could_not_be_pulled_says_so() {
     let mut runner = RecordedCheck(android_mock(), false, false, None);
     let mock = &mut runner.0;
     script_recorded_android_walk(mock, &repo, 34, 0, recorded_check_stdout);
-    let stop_without_pull = |mock: &mut MockRunner, interrupted: CmdOutput| {
-        mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run("shell pkill -INT -f", interrupted);
-        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
-        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
-        mock.expect_run("pull", CmdOutput::failed(1, "No space left on device"));
-        mock.expect_run("shell [ -e", CmdOutput::success(""));
-    };
-    stop_without_pull(mock, CmdOutput::success(""));
-    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
-    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
-    script_metro_teardown(mock, EMULATOR, None);
-    // The teardown asks once more, after the recorder is gone.
-    stop_without_pull(mock, CmdOutput::failed(1, ""));
-    script_borrowed_release(mock, false);
+    script_android_end_without_pull(mock);
 
     let receipt = assert_no_video(
         &mut runner,
         &req,
-        "the recorder did not stop cleanly",
-        "recorder-failed",
+        "the recording could not be copied from the device",
+        "copy-failed",
         "run the check again; the run's verdict is not affected",
     );
     assert!(
@@ -430,49 +445,441 @@ fn a_recorded_android_check_whose_recording_could_not_be_pulled_says_so() {
     assert!(!req.runs_root.join(run_id()).join("media/raw.mp4").exists());
 }
 
-// Intent: a refused walk's result lost the restart of its app, so the pull request run said that no app frame was
-// recorded. The true reason belongs in its receipt, its report and its public comment.
+// Intent, of this test and the next: QA found refused checks that blamed the recording, or advised another run for a
+// video that a refused walk never gets.
 #[test]
-fn a_refused_pull_request_walk_names_the_restart_of_its_app() {
+fn a_refused_check_names_its_refusal_whatever_became_of_its_recording() {
+    let refused = |admitted| walk_ended_at_line_2(admitted, 4, |_| {});
+    for recording in ["encoded on iOS", "not encoded on Android", "not copied on Android"] {
+        let (repo, app) = app_repo();
+        let ios = recording.ends_with("iOS");
+        let mut req = if ios {
+            record_request(&repo, &app)
+        } else {
+            android_request(&repo, &app)
+        };
+        req.record = true;
+        req.hold = Some(false);
+        let device = if ios { MockRunner::new() } else { android_mock() };
+        let mut runner = RecordedCheck(device, false, false, None);
+        let mock = &mut runner.0;
+        match recording {
+            "encoded on iOS" => {
+                let stdout = refused(mock.now_epoch_ms() + 4_100);
+                script_preflight(mock, &repo);
+                script_provision(mock);
+                script_drift_status(mock);
+                script_recorder_start(mock);
+                script_host_probe(mock, UDID, hosts_absent());
+                mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+                script_core_identity(mock);
+                script_recorded_check_teardown(mock);
+                script_whole_encode(mock);
+            }
+            "not encoded on Android" => {
+                script_recorded_android_check(mock, &repo, 34, 4, refused);
+                mock.expect_run("which ffmpeg", CmdOutput::failed(1, ""));
+            }
+            _ => {
+                script_recorded_android_walk(mock, &repo, 34, 4, refused);
+                script_android_end_without_pull(mock);
+            }
+        }
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+        assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
+        assert_eq!(
+            receipt.outcomes["video"],
+            "unavailable(the walk was refused, and a refused walk gets no video)"
+        );
+        assert_eq!(receipt.outcomes["videoReason"], "walk-refused");
+        assert!(!receipt.outcomes.contains_key("video_next_step"));
+        let run_dir = req.runs_root.join(run_id());
+        assert!(!run_dir.join(FILE).exists());
+        assert_eq!(
+            video_lines(&run_dir),
+            ["- Video unavailable: the walk was refused, and a refused walk gets no video"]
+        );
+    }
+}
+
+#[test]
+fn a_refused_check_that_could_not_record_keeps_that_reason() {
+    let (repo, app) = app_repo();
+    let mut req = android_request(&repo, &app);
+    req.record = true;
+    req.hold = Some(false);
+    let mut runner = RecordedCheck(android_mock(), false, false, None);
+    script_recorded_android_check(&mut runner.0, &repo, 33, 4, |admitted| {
+        walk_ended_at_line_2(admitted, 4, |_| {})
+    });
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
+    assert_eq!(receipt.outcomes["videoReason"], "android-unsupported");
+}
+
+#[test]
+fn a_check_refused_before_its_app_was_admitted_still_says_that_no_frame_was_recorded() {
+    let (repo, app) = app_repo();
+    let mut req = android_request(&repo, &app);
+    req.record = true;
+    req.hold = Some(false);
+    let mut runner = RecordedCheck(android_mock(), false, false, None);
+    let mock = &mut runner.0;
+    script_recorded_android_check(mock, &repo, 34, 4, |_| {
+        let refusal = serde_json::json!({"verdict":"REFUSED","code":"PLAN_UNREADABLE","message":"line 1 has no step"});
+        envelope(2, "result", &refusal.to_string()) + "\n"
+    });
+    mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
+    mock.expect_run("ffmpeg", CmdOutput::success(""));
+    mock.expect_run("ffprobe", CmdOutput::success("40.5\n"));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
+    assert_eq!(receipt.outcomes["videoReason"], "no-admitted-frame");
+    assert_eq!(
+        video_lines(&req.runs_root.join(run_id())),
+        ["- Video unavailable: no admitted app frame was recorded. Next step: run the check again; the run's verdict is not affected"]
+    );
+}
+
+#[test]
+fn a_recorded_android_check_whose_device_file_could_not_be_removed_says_the_copy_is_complete() {
+    let (repo, app) = app_repo();
+    let mut req = android_request(&repo, &app);
+    req.record = true;
+    let mut runner = RecordedCheck(android_mock(), false, false, None);
+    let mock = &mut runner.0;
+    script_recorded_android_walk(mock, &repo, 34, 0, recorded_check_stdout);
+    let stop = |mock: &mut MockRunner, interrupted: CmdOutput| {
+        mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+        mock.expect_run("shell pkill -INT -f", interrupted);
+        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    };
+    stop(mock, CmdOutput::success(""));
+    mock.expect_run("pull", CmdOutput::success(""));
+    mock.expect_run("shell rm -f", CmdOutput::failed(1, "Permission denied"));
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+    script_metro_teardown(mock, EMULATOR, None);
+    // The teardown keeps the proven copy and only removes the file.
+    stop(mock, CmdOutput::failed(1, ""));
+    mock.expect_run("shell rm -f", CmdOutput::success(""));
+    script_borrowed_release(mock, false);
+
+    assert_no_video(
+        &mut runner,
+        &req,
+        "the recording was copied from the device, but its cleanup did not finish",
+        "recorder-failed",
+        "run the check again; the run's verdict is not affected",
+    );
+    assert!(req.runs_root.join(run_id()).join("media/raw.mp4").is_file());
+}
+
+// Intent, of this test and the next: review found cancelled checks that sent their reader to media/ while the recording
+// was still on the device.
+#[test]
+fn a_check_cancelled_after_its_walk_says_where_its_recording_is() {
+    for (second_pull, place) in [
+        (
+            false,
+            "the recording can still be on the device; see cleanup.recorder in the receipt",
+        ),
+        (true, "the raw capture is kept in media/"),
+    ] {
+        let (repo, app) = app_repo();
+        let mut req = android_request(&repo, &app);
+        req.record = true;
+        let mut runner = RecordedCheck(android_mock(), false, false, None);
+        let mock = &mut runner.0;
+        script_recorded_android_walk(mock, &repo, 34, 0, recorded_check_stdout);
+        script_stop_without_pull(mock, CmdOutput::success(""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+        script_metro_teardown(mock, EMULATOR, None);
+        if second_pull {
+            script_stop_with_pull(mock);
+        } else {
+            script_stop_without_pull(mock, CmdOutput::failed(1, ""));
+        }
+        script_borrowed_release(mock, false);
+        mock.cancel_after = Some(("shell pkill -INT -f".into(), "received SIGTERM".into()));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_cancelled(&runner, &receipt);
+        let run_dir = req.runs_root.join(run_id());
+        let said = format!("recording started; the run ended before it was finalized; {place}");
+        assert_eq!(receipt.outcomes["video"], format!("unavailable({said})"));
+        assert_eq!(video_lines(&run_dir), [format!("- Video unavailable: {said}")]);
+        assert_eq!(run_dir.join("media/raw.mp4").is_file(), second_pull);
+        assert_eq!(
+            receipt.cleanup["recorder"].contains("media kept on device at "),
+            !second_pull,
+            "{}",
+            receipt.cleanup["recorder"]
+        );
+    }
+}
+
+#[test]
+fn a_check_cancelled_before_its_walk_says_where_its_recording_is() {
+    for (pulled, place) in [
+        (
+            false,
+            "the recording can still be on the device; see cleanup.recorder in the receipt",
+        ),
+        (true, "the raw capture is kept in media/"),
+    ] {
+        let (repo, app) = app_repo();
+        let mut req = android_request(&repo, &app);
+        req.record = true;
+        let mut runner = RecordedCheck(android_mock(), false, false, None);
+        let mock = &mut runner.0;
+        script_android_recorder_running(mock, &repo, 34);
+        script_metro_teardown(mock, EMULATOR, None);
+        if pulled {
+            script_stop_with_pull(mock);
+        } else {
+            script_stop_without_pull(mock, CmdOutput::success(""));
+        }
+        script_borrowed_release(mock, false);
+        mock.cancel_after = Some(("shell pgrep -f".into(), "received SIGTERM".into()));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_cancelled(&runner, &receipt);
+        assert!(!labels(&runner.0).iter().any(|label| label == "core-walk"));
+        assert_eq!(
+            receipt.outcomes["video"],
+            format!("unavailable(recording started; the run ended before it was finalized; {place})")
+        );
+    }
+}
+
+const ENCODING_STEPS: [&str; 4] = ["which ffmpeg", "igndts", "ffprobe", "tpad"];
+
+/// The encoder's commands up to the one after which the run is cancelled.
+fn script_encode_cancelled_after(mock: &mut MockRunner, step: &str) {
+    for (command, output) in [
+        ("which ffmpeg", "/opt/ffmpeg\n"),
+        ("igndts", ""),
+        ("ffprobe", "40.5\n"),
+        ("tpad", ""),
+    ] {
+        mock.expect_run(command, CmdOutput::success(output));
+        if command == step {
+            break;
+        }
+    }
+    mock.cancel_after = Some((step.into(), "received SIGTERM".into()));
+}
+
+// Intent, of this test and the next two: review found that a run cancelled while its video was made advised its reader
+// to install ffmpeg.
+#[test]
+fn a_check_cancelled_while_its_video_is_made_names_the_cancellation() {
+    for step in ENCODING_STEPS {
+        let (repo, app) = app_repo();
+        let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
+        let mock = &mut runner.0;
+        let admitted = mock.now_epoch_ms() + 4_100;
+        script_preflight(mock, &repo);
+        script_provision(mock);
+        script_drift_status(mock);
+        script_recorder_start(mock);
+        script_host_probe(mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
+        script_core_identity(mock);
+        script_recorded_check_teardown(mock);
+        script_encode_cancelled_after(mock, step);
+
+        let receipt = run(&mut runner, &record_request(&repo, &app));
+
+        assert_cancelled(&runner, &receipt);
+        assert_eq!(receipt.outcomes["video"], "unavailable(received SIGTERM)", "{step}");
+        assert_eq!(receipt.outcomes["videoReason"], "cancelled", "{step}");
+        assert_eq!(receipt.outcomes["video_next_step"], "run the check again", "{step}");
+        assert_eq!(
+            video_lines(&repo.join("runs").join(run_id())),
+            ["- Video unavailable: received SIGTERM. Next step: run the check again"],
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn a_video_that_was_complete_before_the_cancellation_stays_available() {
+    let (repo, app) = app_repo();
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
+    let mock = &mut runner.0;
+    let admitted = mock.now_epoch_ms() + 4_100;
+    script_preflight(mock, &repo);
+    script_provision(mock);
+    script_drift_status(mock);
+    script_recorder_start(mock);
+    script_host_probe(mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
+    script_core_identity(mock);
+    script_recorded_check_teardown(mock);
+    script_encode(mock, CmdOutput::success(""));
+    let run_dir = repo.join("runs").join(run_id());
+    let last_probe = format!("nokey=1 {}", run_dir.join(FILE).display());
+    mock.cancel_after = Some((last_probe, "received SIGTERM".into()));
+
+    let receipt = run(&mut runner, &record_request(&repo, &app));
+
+    assert_cancelled(&runner, &receipt);
+    assert_eq!(receipt.outcomes["video"], "available");
+    assert_eq!(receipt.outcomes["video_file"], FILE);
+}
+
+#[test]
+fn a_pull_request_run_cancelled_while_its_video_is_made_names_the_cancellation() {
+    for step in ENCODING_STEPS {
+        let run = recorded_pull_request_run(
+            STRICT,
+            0,
+            |result| result["videoPublication"] = "eligible".into(),
+            |mock| script_encode_cancelled_after(mock, step),
+        );
+        assert_eq!(run.receipt.result, ReceiptResult::Refused, "{step}");
+        run.assert_says("cancelled", "Video not published: received SIGTERM; re-run qaren pr");
+        // qaren publish needs it, so a cancelled run stays unpublished.
+        assert!(!run.run_dir.join("pr.json").exists(), "{step}");
+    }
+}
+
+// The core reports a cancelled walk as refused, but the cancellation is what ended it.
+#[test]
+fn a_pull_request_run_cancelled_during_its_walk_does_not_call_it_refused() {
     let (repo, app) = app_repo();
     let req = pr_request(&repo, &app);
     let run_dir = req.runs_root.join(run_id());
-    let mut runner = Encoding(
-        PrRunner {
-            inner: MockRunner::new(),
-            app: app.clone(),
-            recorder_persisted_before_spawn: None,
-            fail_core_spawn: false,
-            planted_worktree_config: None,
-            worktree_config_planted: false,
-            fail_host_checkpoint: false,
-        },
-        None,
-        0,
-        false,
-    );
+    let mut runner = pull_request_recording(&app);
     let mock = &mut runner.0.inner;
-    let admitted = mock.now_epoch_ms() + 4_100;
+    script_pr_recorder_running(mock, &repo, &run_dir);
+    let cancelled = serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED"});
+    let stdout = format!(
+        "{}\n{}\n{}\n",
+        envelope(2, "admitted", "{}"),
+        envelope(3, "row", &row(1, "step")),
+        envelope(4, "result", &cancelled.to_string())
+    );
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, None);
+    script_core_identity(mock);
+    script_recorder_stop(mock);
+    script_pr_teardown_after_drift(mock);
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+    mock.cancel_after = Some(("-p 9000".into(), "received SIGTERM".into()));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.0.inner.remaining(), 0, "{:?}", labels(&runner.0.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(receipt.outcomes["videoReason"], "cancelled");
+}
+
+fn assert_cancelled(runner: &RecordedCheck, receipt: &qaren::receipt::Receipt) {
+    assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(
+        receipt.failure.as_ref().unwrap().code,
+        FailureCode::RunCancelled
+    );
+}
+
+/// An admitted walk that failed (exit 1) or was refused (exit 4) at line 2, with its result edited.
+fn walk_ended_at_line_2(
+    admitted: u64,
+    exit: i32,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> String {
     let mut messages: Vec<serde_json::Value> = recorded_check_stdout(admitted)
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let result = &mut messages.last_mut().unwrap()["payload"];
-    result["videoPublication"] = "eligible".into();
-    result["publicationInterrupted"] = true.into();
-    result["continuityEvents"] = serde_json::json!([{"signal":"app-process-changed","line":2,"atMs":admitted + 9_000,"counted":true}]);
-    end_at_line_2(&mut messages, 4);
-    let stdout: String = messages
-        .iter()
-        .map(|message| format!("{message}\n"))
-        .collect();
-    script_pr_preflight(mock, &repo, &run_dir.join("wt"));
+    edit(&mut messages.last_mut().unwrap()["payload"]);
+    if exit != 0 {
+        end_at_line_2(&mut messages, exit);
+    }
+    messages.iter().map(|message| format!("{message}\n")).collect()
+}
+
+struct PullRequestRun {
+    receipt: qaren::receipt::Receipt,
+    run_dir: PathBuf,
+    _repo: common::TempRepo,
+}
+
+impl PullRequestRun {
+    /// The receipt and report.md give one reason.
+    fn assert_says(&self, reason: &str, said: &str) {
+        assert_eq!(self.receipt.outcomes["videoReason"], reason);
+        assert_eq!(self.receipt.outcomes["video_summary"], said);
+        assert_eq!(video_lines(&self.run_dir), [format!("- {said}")]);
+    }
+
+    /// pr.json and the public comment give it too.
+    fn assert_publishes(&self, reason: &str, said: &str) {
+        self.assert_says(reason, said);
+        let pr: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(self.run_dir.join("pr.json")).unwrap()).unwrap();
+        assert_eq!(pr["videoReason"], reason);
+        let comment = pr_run_comment(&self.run_dir);
+        assert!(comment.contains(&format!("{said}\n")), "{comment}");
+        assert!(!comment.contains("Video withheld"), "{comment}");
+    }
+}
+
+fn pull_request_recording(app: &Path) -> Encoding {
+    let tools = PrRunner {
+        inner: MockRunner::new(),
+        app: app.to_path_buf(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    Encoding(tools, None, 0, false)
+}
+
+fn script_pr_recorder_running(mock: &mut MockRunner, repo: &Path, run_dir: &Path) {
+    script_pr_preflight(mock, repo, &run_dir.join("wt"));
     script_pr_provision(mock);
     script_pr_provenance_recheck(mock);
     script_drift_status(mock);
     script_recorder_start(mock);
     script_host_probe(mock, UDID, hosts_absent());
-    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+}
+
+/// A recorded pull request run whose walk ends with `exit`; `encode` scripts what the encoder is asked.
+fn recorded_pull_request_run(
+    video_key: &str,
+    exit: i32,
+    edit: impl FnOnce(&mut serde_json::Value),
+    encode: impl FnOnce(&mut MockRunner),
+) -> PullRequestRun {
+    let (repo, app) = app_repo();
+    let req = pr_request(&repo, &app);
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, format!("{config}{video_key}")).unwrap();
+    let run_dir = req.runs_root.join(run_id());
+    let mut runner = pull_request_recording(&app);
+    let mock = &mut runner.0.inner;
+    let stdout = walk_ended_at_line_2(mock.now_epoch_ms() + 4_100, exit, edit);
+    script_pr_recorder_running(mock, &repo, &run_dir);
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
     script_core_identity(mock);
     script_drift_status(mock);
     script_pr_provenance_recheck(mock);
@@ -480,31 +887,113 @@ fn a_refused_pull_request_walk_names_the_restart_of_its_app() {
     script_pr_teardown_after_drift(mock);
     mock.expect_run("du -sk", CmdOutput::success("4\n"));
     mock.expect_run("worktree remove --force", CmdOutput::success(""));
-    mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
-    mock.expect_run("ffmpeg", CmdOutput::success(""));
-    mock.expect_run("ffprobe", CmdOutput::success("40.5\n"));
-    mock.expect_run(
-        "gh pr view https://github.com/o/r/pull/12",
-        pr_view_json(PR_HEAD),
-    );
+    encode(mock);
+    if mock.cancel_after.is_none() {
+        mock.expect_run(
+            "gh pr view https://github.com/o/r/pull/12",
+            pr_view_json(PR_HEAD),
+        );
+    }
 
     let receipt = run(&mut runner, &req);
 
-    assert_eq!(
-        receipt.result,
-        ReceiptResult::Refused,
-        "{:?}",
-        receipt.failure
-    );
     assert_eq!(
         runner.0.inner.remaining(),
         0,
         "{:?}",
         labels(&runner.0.inner)
     );
-    let said = "Video not published: app continuity was interrupted after admission; the app's process changed or stopped at line 2 (signal: app-process-changed, owner: app); check the app's crash log";
-    assert_eq!(receipt.outcomes["video_summary"], said);
-    assert_eq!(video_lines(&run_dir), [format!("- {said}")]);
-    let comment = pr_run_comment(&run_dir);
-    assert!(comment.contains(said), "{comment}");
+    PullRequestRun {
+        receipt,
+        run_dir,
+        _repo: repo,
+    }
+}
+
+fn script_whole_encode(mock: &mut MockRunner) {
+    mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
+    mock.expect_run("ffmpeg", CmdOutput::success(""));
+    mock.expect_run("ffprobe", CmdOutput::success("40.5\n"));
+}
+
+/// The app's process changed at line 2, after admission.
+fn interrupt(result: &mut serde_json::Value) {
+    let at = result["admittedAtMs"].as_u64().unwrap() + 9_000;
+    result["publicationInterrupted"] = true.into();
+    result["continuityEvents"] = serde_json::json!([{"signal":"app-process-changed","line":2,"atMs":at,"counted":true}]);
+}
+
+// Intent: a refused walk's result lost the restart of its app, so the pull request run said that no app frame was
+// recorded. The true reason belongs in its receipt, its report and its public comment.
+#[test]
+fn a_refused_pull_request_walk_names_the_restart_of_its_app() {
+    let run = recorded_pull_request_run(
+        "",
+        4,
+        |result| {
+            result["videoPublication"] = "eligible".into();
+            interrupt(result);
+        },
+        script_whole_encode,
+    );
+    assert_eq!(run.receipt.result, ReceiptResult::Refused, "{:?}", run.receipt.failure);
+    run.assert_publishes(
+        "interrupted",
+        "Video not published: app continuity was interrupted after admission; the app's process changed or stopped at line 2 (signal: app-process-changed, owner: app); check the app's crash log",
+    );
+}
+
+// Intent: refused pull request runs said that no app frame was recorded, although the recording was good and only the
+// refusal ruled its video out.
+#[test]
+fn a_refused_pull_request_walk_names_its_refusal() {
+    for verdict in [Some("eligible"), Some("withheld-privacy"), None] {
+        let run = recorded_pull_request_run(
+            STRICT,
+            4,
+            |result| {
+                let fields = result.as_object_mut().unwrap();
+                fields.remove("videoPublication");
+                if let Some(verdict) = verdict {
+                    fields.insert("videoPublication".into(), verdict.into());
+                }
+            },
+            script_whole_encode,
+        );
+        assert_eq!(run.receipt.result, ReceiptResult::Refused, "{:?}", run.receipt.failure);
+        run.assert_publishes(
+            "walk-refused",
+            "Video not published: the walk was refused, and a refused walk gets no video",
+        );
+    }
+}
+
+// Intent: a crashed pull request run gave the crash as its videoReason and the password field in its summary.
+#[test]
+fn a_crash_with_a_password_field_on_screen_gives_one_reason_everywhere() {
+    for (video_key, strict, non_strict) in [
+        (STRICT, "withheld-privacy", "withheld-secret"),
+        ("video: non-strict\n", "withheld-privacy", "withheld-secret"),
+        ("", "withheld-fill", "withheld-secret"),
+    ] {
+        let run = recorded_pull_request_run(
+            video_key,
+            1,
+            |result| {
+                result["videoPublication"] = strict.into();
+                result["nonStrictPublication"] = non_strict.into();
+                result["mediaWithheld"] = serde_json::json!({
+                    "screenshots": {"reason":"secure-field","line":2,"count":1},
+                    "video": {"reason":"secure-field","line":2},
+                });
+                interrupt(result);
+            },
+            script_whole_encode,
+        );
+        assert_eq!(run.receipt.result, ReceiptResult::Fail, "{:?}", run.receipt.failure);
+        run.assert_publishes(
+            "interrupted",
+            "Video not published: app continuity was interrupted after admission; the app's process changed or stopped at 0:09 after admission (line 2) (signal: app-process-changed, owner: app); times mark observation completion; check the app's crash log",
+        );
+    }
 }

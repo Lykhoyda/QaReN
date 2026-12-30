@@ -842,7 +842,22 @@ fn app_restarted_notice(ledger: &Ledger) -> Option<&'static str> {
     (ledger.attach_restart.is_some() && !ledger.refused_for_ended_app()).then_some(APP_RESTARTED)
 }
 
-fn video_withheld_line(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
+// The run itself ended any chance of a video, so no privacy verdict is why there is none.
+pub(crate) fn run_ruled_out_video(video: &VideoStatus) -> bool {
+    matches!(
+        video.reason(),
+        Some(VideoReason::Interrupted | VideoReason::WalkRefused | VideoReason::Cancelled)
+    )
+}
+
+fn video_withheld_line(
+    ledger: &Ledger,
+    strict: &VideoPublication,
+    video: &VideoStatus,
+) -> Option<String> {
+    if run_ruled_out_video(video) {
+        return None;
+    }
     let reason = video_withholding(ledger, strict)?;
     let listed = ledger
         .media_withheld
@@ -1612,8 +1627,13 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
         VideoStatus::Unavailable { code, detail } => (
             detail.as_str(),
             match code {
+                // A second refused run gets no video either, so there is no step to name.
+                VideoReason::WalkRefused => return Some(format!("Video not published: {detail}")),
                 VideoReason::RecorderFailed | VideoReason::FfmpegMissing => {
                     "check the recorder and ffmpeg on this host"
+                }
+                VideoReason::CopyFailed => {
+                    "check the device connection and the free space on this host, then re-run qaren pr"
                 }
                 VideoReason::Interrupted => {
                     "this run was recorded before QaReN named the interrupting signal"
@@ -1631,7 +1651,7 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
                 VideoReason::EncodeFailed
                 | VideoReason::NoPlayableDuration
                 | VideoReason::TrimFailed => "check ffmpeg and re-run qaren pr",
-                VideoReason::Cancelled => "re-run qaren pr to complete the walk",
+                VideoReason::Cancelled => "re-run qaren pr",
                 VideoReason::RuntimeInputWithheld => {
                     "review the runtime input privacy policy before re-running"
                 }
@@ -1684,7 +1704,7 @@ pub fn public_video_outcome_line(
     strict: &VideoPublication,
     video: &VideoStatus,
 ) -> Option<String> {
-    video_withheld_line(ledger, strict).or_else(|| {
+    video_withheld_line(ledger, strict, video).or_else(|| {
         public_video_unavailable_line(video, ledger).or_else(|| runner_recovery_line(ledger))
     })
 }
@@ -1694,7 +1714,7 @@ pub fn video_outcome_line(
     strict: &VideoPublication,
     video: &VideoStatus,
 ) -> Option<String> {
-    video_withheld_line(ledger, strict).or_else(|| {
+    video_withheld_line(ledger, strict, video).or_else(|| {
         video_unavailable_line(video, Some(ledger)).or_else(|| runner_recovery_line(ledger))
     })
 }
@@ -1726,7 +1746,7 @@ fn runner_recovery_line(ledger: &Ledger) -> Option<String> {
 // The comment's video paragraphs; the description reuses them so the two cannot disagree.
 fn video_lines(input: &ReportInput<'_>, pr: &PrRun<'_>, clean: &dyn Fn(&str) -> String) -> String {
     let mut out = String::new();
-    if let Some(line) = video_withheld_line(input.ledger, pr.video_publication) {
+    if let Some(line) = video_withheld_line(input.ledger, pr.video_publication, pr.video) {
         out.push_str(&format!("{}\n\n", clean(&line)));
         if input.ledger.video_policy == crate::record::VideoPolicy::Undeclared {
             out.push_str(&format!(
