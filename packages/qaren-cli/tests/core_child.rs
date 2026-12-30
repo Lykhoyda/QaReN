@@ -3801,6 +3801,8 @@ fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_tes
         (&[b"Hello Rob", b"in Hood left\n"], "•••\n"),
         (&[b"Hello Zo\xc3", b"\xab Hood left\n"], "•••\n"),
         (&[b"by Zo\xc3", b"\xab\n", b"today\n"], "•••\ntoday\n"),
+        // An empty string between the bytes of a letter adds nothing to them.
+        (&[b"Hello Zo\xc3", b"", b"\xab Hood left\n"], "•••\n"),
         // A string after bytes that end inside a letter: that letter gets no end from later bytes.
         (
             &[b"x\xc3", b"\nZo", b"\xc3", b"\xab Hood left\n"],

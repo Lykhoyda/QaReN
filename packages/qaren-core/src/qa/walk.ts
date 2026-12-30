@@ -272,8 +272,8 @@ export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
     if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array))
       return Reflect.apply(write, process.stderr, [chunk, ...args]);
     // A letter that a write cut is saved as each write alone reads it. The whole letter can part or join words, so it only
-    // says what else to hide. The decoder joins bytes. A string ends their letter, and its own halves join by themselves.
-    const whole = typeof chunk === 'string' ? bytes.end() + chunk : bytes.write(chunk);
+    // says what else to hide. The decoder joins bytes. A string's text ends their letter; its halves join by themselves.
+    const whole = chunk && typeof chunk === 'string' ? bytes.end() + chunk : bytes.write(chunk);
     return write(masked(Buffer.from(chunk).toString(), whole), callback);
   }) as typeof process.stderr.write;
   drainCoreLog = (done) => {
