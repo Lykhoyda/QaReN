@@ -2048,6 +2048,7 @@ export function foreignNodesOnBand(
   band: NonNullable<NativeNode['rect']>,
   screen: Screen,
   leaveOut?: LeaveOut,
+  isText = (other: Element) => other.kind === 'text',
 ): Element[] {
   const lineage = ancestorsOf(container);
   return screen.elements.filter((other) => {
@@ -2056,7 +2057,7 @@ export function foreignNodesOnBand(
       other === container ||
       other.offscreen ||
       !other.hittable ||
-      other.kind === 'text' ||
+      isText(other) ||
       isWindow(other) ||
       lineage.includes(other) ||
       ancestorsOf(other).includes(container)
@@ -2764,7 +2765,7 @@ function selectPlainScrollBand(
   for (const { clipped: _clipped, ...selection } of unproven.sort(byArea))
     if (fits(selection.band)) through.push({ ...selection, distance, unproven: true });
   const [chosen] = through;
-  if (chosen && platform === 'ios' && onlyEmptyToolbars(chosen.container!, chosen.band!, screen)) {
+  if (platform === 'ios' && chosen && onlyEmptyToolbars(chosen, screen, layout)) {
     const { unproven: _unproven, ...selection } = chosen;
     return { ...selection, status: 'clear' };
   }
@@ -2772,32 +2773,29 @@ function selectPlainScrollBand(
 }
 
 // iOS 27.2 lists an empty Toolbar of its own over every page of a stack. No read can prove it a cover, so it alone is no
-// reason for the slower platform-presence read.
+// reason for the slower platform-presence read. Only React's full answer tells it from an app's own Toolbar.
 function onlyEmptyToolbars(
-  container: Element,
-  band: NonNullable<NativeNode['rect']>,
+  { container, band }: PlainScrollBand,
   screen: Screen,
+  layout: ReactHostEvidence | undefined,
 ): boolean {
-  const react = screen.reactHostEvidence;
-  if (react && (!react.complete || react.hosts.some((host) => host.testID === 'Toolbar')))
-    return false;
-  const covers = new Set(frontOverlayFrames(container, band, screen, true).map((c) => c.element));
-  const behind = screen.elements.indexOf(container);
-  return screen.elements.slice(behind + 1).every((other) => {
-    const rect = elementFrame(other);
-    const shared = rect && clip(rect, band);
-    if (!shared || shared.width <= 0 || shared.height <= 0) return true;
-    if (covers.has(other))
-      return (
-        nativeTypeOf(other) === 'Toolbar' &&
+  const react = layout ?? screen.reactHostEvidence;
+  if (!react?.complete || react.hosts.some((host) => host.testID === 'Toolbar')) return false;
+  const at = screen.elements.indexOf(container!);
+  const page = ancestorsOf(container!).slice(0, -1);
+  // The ordinary read lists the app's windows top first, the slower one top last. So a view before the list is certain to
+  // lie behind it only where both share a view below the application.
+  const behind = (other: Element) =>
+    screen.elements.indexOf(other) < at && ancestorsOf(other).some((view) => page.includes(view));
+  // A React role such as header makes a pressable view a text here, but the slower read goes by the native type.
+  const isText = (other: Element) => (other.nativeKind ?? other.kind) === 'text';
+  return foreignNodesOnBand(container!, band!, screen, undefined, isText).every(
+    (other) =>
+      behind(other) ||
+      (nativeTypeOf(other) === 'Toolbar' &&
         other.testID === 'Toolbar' &&
-        emptyLayer(other, rect, band, screen)
-      );
-    // A React role such as header makes a pressable view a text here, and no text counts as a cover. The slower read goes
-    // by the native type and can still prove that view.
-    const textByRole = other.kind === 'text' && (other.nativeKind ?? 'text') !== 'text';
-    return !textByRole || ancestorsOf(other).includes(container);
-  });
+        emptyLayer(other, elementFrame(other)!, band!, screen)),
+  );
 }
 
 // Where a scroll-until drag starts before any front-overlay cut: the target's clearance band, or the

@@ -3964,9 +3964,11 @@ capture to match the cover to its React host. The empty `Toolbar` that iOS 27.2 
 over each whole page of a native stack is no such cover: when nothing else that QaReN
 counts as a cover lies over the list it would drag, the drag goes out without that
 capture. The view must have the native type and the testID `Toolbar`, contain the area
-to drag and hold nothing over it, and React must not hold a view with that testID, nor
-have answered only in part. Any other touchable view over the list, also a small
-button, still brings the capture; plain text does not. A cover proven to take touches
+to drag and hold nothing over it, and React must have answered in full without a view of
+that testID; an installed release build has no React to ask. Any other touchable view over
+the list, also a small button, still brings the capture; plain text does not. A touchable
+view that iOS lists before the list brings it too, where it may stand in a window over the
+app's. A cover proven to take touches
 refuses before dispatch with `SCROLL_CONTAINER_UNREACHABLE`, cause
 `scroll_container_unreachable`, and `scrollBand.status: "unreachable"`,
 suggesting a scroll-until target or removing the step. A cover that stays

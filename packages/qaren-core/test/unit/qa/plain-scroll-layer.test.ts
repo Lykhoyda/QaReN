@@ -10,7 +10,7 @@ import {
   ReactCaptureIncomplete,
 } from '../../../dist/qa/private-input.js';
 import { plainScrollBand } from '../../../dist/qa/resolve.js';
-import { join, type Screen } from '../../../dist/qa/screen.js';
+import { join, type Screen, validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { listStayed } from '../../../dist/qa/scroll-motion.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { walkBlock } from '../../../dist/qa/walker.js';
@@ -29,6 +29,9 @@ interface Layer {
   reactRect?: Rect;
   // Listed after everything else, wherever it starts.
   last?: true;
+  // Stands in the app's top window, not beside the list. The short read leaves that window out where a higher one looks
+  // the same.
+  topWindow?: 'listed' | 'left out';
   // The native type iOS lists it as; else a plain view.
   type?: string;
   // The role React gives it as a pressable view; else React names no role and no press.
@@ -50,18 +53,22 @@ const fixture = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../fixtures/${path}.json`, import.meta.url), 'utf8'))
     .joinArgs;
 const recorded = (name: string) => fixture(`ios-hidden-card/${name}`);
-const screenOf = (args: any): Screen => ({
-  ...join(
-    args.nodes,
-    args.digest,
-    args.front,
-    args.coverage,
-    args.reactHostEvidence,
-    args.nativePresence,
-    args.nativeAcquisition,
-  ),
-  captureCoverage: { native: args.nativeAcquisition, react: args.coverage.react },
-});
+const screenOf = (args: any): Screen => {
+  const react = args.reactHostEvidence && validateReactHostEvidence(args.reactHostEvidence);
+  assert.equal(!react, !args.reactHostEvidence, 'QaReN drops this React evidence as malformed');
+  return {
+    ...join(
+      args.nodes,
+      args.digest,
+      args.front,
+      args.coverage,
+      react,
+      args.nativePresence,
+      args.nativeAcquisition,
+    ),
+    captureCoverage: { native: args.nativeAcquisition, react: args.coverage.react },
+  };
+};
 const isInside = (nodes: any[], container: any, n: any): boolean =>
   n.parentIndex !== undefined &&
   (n.parentIndex === container.index ||
@@ -70,6 +77,18 @@ const isInside = (nodes: any[], container: any, n: any): boolean =>
       container,
       nodes.find((p) => p.index === n.parentIndex),
     ));
+// React names what a view can do in two lists: its host evidence holds only what is true, its pressable views both facts.
+const pressableHost = (role: string) => ({
+  role,
+  roleSource: 'accessibilityRole',
+  capabilities: { press: true },
+});
+const pressableEntry = (role: string, hostIndex: number, testID?: string) => ({
+  role,
+  capabilities: { press: true, fill: false },
+  testID,
+  hostIndex,
+});
 // `join` finds a parent by its place in the list, so an added or removed view moves every number after it.
 const renumber = (nodes: any[]) => {
   const place = new Map(nodes.map((n, i) => [n.index, i]));
@@ -109,16 +128,27 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
     });
   const inside = nodes.find((n: any) => n.index === list.parentIndex);
   const app = nodes.find((n: any) => n.index === inside.parentIndex);
+  // The full read lists the app's windows from the back to the front, the short one the other way round.
+  const top = nodes.findLast((n: any) => n.type === 'Window');
   for (const layer of state.layers ?? []) {
     const { testID, pointerEvents, parentPointerEvents, rect = LAYER, type = 'Other' } = layer;
     for (let i = 0; i < (layer.listed ?? 1); i += 1) {
       const index = nodes.length;
-      const at = rect.y < inside.rect.y && !layer.last ? nodes.indexOf(inside) : index;
+      const at = layer.topWindow
+        ? nodes.indexOf(top) + 1
+        : rect.y < inside.rect.y && !layer.last
+          ? nodes.indexOf(inside)
+          : index;
+      const parent = !layer.topWindow
+        ? app
+        : layer.topWindow === 'listed' || mode === 'presence'
+          ? top
+          : nodes[0];
       nodes.splice(at, 0, {
         ref: `@e${index}`,
         index,
-        parentIndex: app.index,
-        depth: app.depth + 1,
+        parentIndex: parent.index,
+        depth: parent.depth + 1,
         type,
         ...(testID ? { identifier: testID } : { label: 'Backdrop' }),
         enabled: true,
@@ -131,28 +161,20 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
     const parent = host(parentPointerEvents ? { pointerEvents: parentPointerEvents } : {});
     place(parent, null, rect);
     for (let i = 0; i < (layer.views ?? 1); i += 1) {
-      const pressable = layer.role && {
-        role: layer.role,
-        capabilities: { press: true, fill: false },
-      };
       const view = host({
         ...(testID ? { testID } : {}),
         ...(pointerEvents ? { pointerEvents } : {}),
-        ...(pressable ? { ...pressable, roleSource: 'accessibilityRole' } : {}),
+        ...(layer.role ? pressableHost(layer.role) : {}),
       });
       place(view, parent, layer.reactRect ?? rect);
-      if (pressable) args.digest.push({ ...pressable, testID, hostIndex: view });
+      if (layer.role) args.digest.push(pressableEntry(layer.role, view, testID));
     }
   }
   if (state.reactOnlyButton) {
-    const button = {
-      testID: 'qa-hidden-card-open-popup',
-      role: 'button',
-      capabilities: { press: true, fill: false },
-    };
-    const hostIndex = host({ ...button, roleSource: 'host' });
+    const testID = 'qa-hidden-card-open-popup';
+    const hostIndex = host({ testID, ...pressableHost('button') });
     place(hostIndex, null, { x: 16, y: 900, width: 120, height: 44 });
-    args.digest.push({ ...button, text: 'Open popup', hostIndex });
+    args.digest.push({ ...pressableEntry('button', hostIndex, testID), text: 'Open popup' });
   }
   if (mode === 'late') {
     args.digest = [];
@@ -193,19 +215,22 @@ function stackPage({ scrolled, presses }: AppState, edit: (page: Page) => void):
 }
 
 // Walks one `Scroll down` against that app. `drag` is what the app does with it, `cutOff` ends every second read early,
-// `late` lets every read of React's layout run out of time, and `ordinary` replaces the ordinary reading.
+// `late` lets every read of React's layout run out of time, `ordinary` replaces the ordinary reading, and `installed` is
+// a release build, which has no React to ask.
 async function scroll(
   layers: Layer[],
   {
     drag,
     cutOff = false,
     late = false,
+    installed = false,
     reactOnlyButton,
     ordinary = (app) => reading(app, 'ordinary'),
   }: {
     drag: (app: AppState) => void;
     cutOff?: boolean;
     late?: boolean;
+    installed?: boolean;
     reactOnlyButton?: true;
     ordinary?: (app: AppState) => Screen;
   },
@@ -235,18 +260,20 @@ async function scroll(
     if (options?.typography) return reading(app, late ? 'late' : 'layout');
     return options?.platformPresence ? reading(app, 'presence') : ordinary(app);
   };
-  f.deps.coverReads = {
-    layout: async () => {
-      if (late) throw new ReactCaptureIncomplete('deadline');
-      return reading(app, 'layout').reactHostEvidence;
-    },
-    everyView: async () => {
-      throw new Error('a plain Scroll reads no other views');
-    },
-    dragStart: () => {
-      throw new Error('a plain Scroll asks for no start of its drag');
-    },
-  };
+  if (installed) f.deps.releaseApp = true;
+  else
+    f.deps.coverReads = {
+      layout: async () => {
+        if (late) throw new ReactCaptureIncomplete('deadline');
+        return reading(app, 'layout').reactHostEvidence;
+      },
+      everyView: async () => {
+        throw new Error('a plain Scroll reads no other views');
+      },
+      dragStart: () => {
+        throw new Error('a plain Scroll asks for no start of its drag');
+      },
+    };
   f.deps.scroll = async (_direction, context) => {
     context!.authorize();
     f.actions.push('drag');
@@ -351,11 +378,11 @@ test('a layer with a testID that starts level with the list and takes touches is
 });
 
 test('a layer with a testID that starts above the list gets one drag and a marked pass after a second read cut short', async () => {
-  const { drags, result, row } = await scroll([{ ...TAGGED, rect: HIGHER }, {}], {
+  const { drags, slower, result, row } = await scroll([{ ...TAGGED, rect: HIGHER }, {}], {
     drag: layerTakesIt,
     cutOff: true,
   });
-  assert.equal(drags, 1);
+  assert.deepEqual({ drags, slower }, { drags: 1, slower: 1 });
   assert.equal(result.block.outcome, 'pass');
   assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
 });
@@ -405,9 +432,8 @@ const pressable =
   (page: Page) => {
     const { hosts } = page.reactHostEvidence;
     const hostIndex = hosts.findIndex((h: any) => h.testID === testID);
-    const facts = { role, capabilities: { press: true, fill: false }, testID };
-    hosts[hostIndex] = { ...hosts[hostIndex], ...facts };
-    page.digest.push({ ...facts, hostIndex });
+    Object.assign(hosts[hostIndex], pressableHost(role));
+    page.digest.push(pressableEntry(role, hostIndex, testID));
   };
 const over = (page: Page, view: object) =>
   page.nodes.push({ ...toolbarOf(page), index: 9_000, ...view });
@@ -422,13 +448,14 @@ const FLOATING = {
   rect: { x: 310, y: 740, width: 56, height: 56 },
 };
 
-for (const [name, edit] of [
-  ['', uncovered],
-  [' that React did not answer for', withoutReact],
+for (const [name, edit, installed] of [
+  ['', uncovered, false],
+  [' of an installed app', withoutReact, true],
 ] as const) {
   test(`a list under nothing but iOS's own Toolbar${name} moves with one drag and no second read`, async () => {
     const { drags, slower, result, row } = await scroll([], {
       drag: listMoves,
+      installed,
       ordinary: (app) => stackPage(app, edit),
     });
     assert.deepEqual({ drags, slower }, { drags: 1, slower: 0 });
@@ -440,6 +467,7 @@ for (const [name, edit] of [
   test(`a cover iOS does not list over a list${name} gets one drag, a marked pass and no second read`, async () => {
     const { drags, slower, result, row } = await scroll([], {
       drag: layerTakesIt,
+      installed,
       ordinary: (app) => stackPage(app, edit),
     });
     assert.deepEqual({ drags, slower }, { drags: 1, slower: 0 });
@@ -482,6 +510,7 @@ for (const [name, edit, platform] of [
     'a Toolbar React did not fully answer for',
     withToolbar((_, page) => void (page.reactHostEvidence.complete = false)),
   ],
+  ['a Toolbar React did not answer for', withoutReact],
   [
     'a Toolbar with a text in it',
     withToolbar((bar, page) =>
@@ -503,6 +532,14 @@ for (const [name, edit, platform] of [
 
 for (const [name, edit] of [
   ['a pressable row React calls a header', pressable('header', 'qa-sc-row-3')],
+  [
+    'a view of its own page behind it',
+    (page) => {
+      const list = page.nodes.find((n) => n.type === 'ScrollView');
+      const behind = { ...list, type: 'Other', identifier: 'qa-behind', index: 9_000 };
+      page.nodes.splice(page.nodes.indexOf(list), 0, behind);
+    },
+  ],
   [
     'a bar that ends where it starts',
     (page) =>
@@ -548,6 +585,25 @@ for (const [name, layer] of [
     assert.equal(y + height, 770);
   });
 }
+
+for (const topWindow of ['listed', 'left out'] as const)
+  test(`a layer with a testID that takes touches in a window over the app's, ${topWindow} in the first read, is refused before any drag under iOS's Toolbar`, async () => {
+    const { drags, slower, result } = await scroll([{ ...TAGGED, topWindow }, TOOLBAR], {
+      drag: layerTakesIt,
+    });
+    assert.deepEqual({ drags, slower }, { drags: 0, slower: 1 });
+    assert.equal(result.failure?.cause, 'scroll_container_unreachable');
+  });
+
+test("an app's own view that looks like iOS's Toolbar and takes touches is refused after a second read cut short, where only React's layout knows it", async () => {
+  const { drags, slower, result } = await scroll([{ ...TOOLBAR, views: 1 }], {
+    drag: layerTakesIt,
+    cutOff: true,
+    ordinary: (app) => reading(app, 'late'),
+  });
+  assert.deepEqual({ drags, slower }, { drags: 0, slower: 1 });
+  assert.equal(result.failure?.cause, 'scroll_container_unreachable');
+});
 
 test("a layer with a testID that takes touches is refused under iOS's Toolbar after a second read cut short", async () => {
   const { drags, slower, result } = await scroll([TAGGED, TOOLBAR], {
