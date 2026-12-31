@@ -1,4 +1,4 @@
-//! `qaren update`: in a QaReN checkout, preflight → pull → build → verify → install → link;
+//! `qaren update`: in a marked QaReN source install, preflight → pull → build → verify → install → link;
 //! anywhere else, a read-only comparison with the latest release and how to update.
 
 pub mod domain;
@@ -18,8 +18,8 @@ use domain::{
     UpdateError, UpdateMode, UpdateOptions, UpdateOutcome, UpdateReport, MAX_LINE, MAX_SUBJECTS,
 };
 use process::{
-    git, git_value, git_write, run_bounded, RunError, LOCAL_GIT_DEADLINE, PULL_DEADLINE,
-    REMOTE_READ_DEADLINE,
+    git, git_value, git_write, run_bounded, RunError, CLONE_SELECTING_ENV, LOCAL_GIT_DEADLINE,
+    PULL_DEADLINE, REMOTE_READ_DEADLINE,
 };
 use release::ReleasePort;
 
@@ -48,6 +48,8 @@ const READ_QUEUE: usize = 16;
 // Installer stdout names the binary; more than this is not kept.
 const STDOUT_KEPT: usize = 64 * 1024;
 const LINK_DEADLINE: Duration = Duration::from_secs(60);
+const UPDATE_GUIDE: &str =
+    "https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#update";
 
 pub(crate) fn dev_version(release: &str, commit: &str) -> String {
     format!("{release}-dev.{commit}")
@@ -56,7 +58,7 @@ pub(crate) fn dev_version(release: &str, commit: &str) -> String {
 /// What `qaren update` reads from its surroundings, so tests answer without a network or a PATH.
 pub struct Environment<'a> {
     pub release: &'a dyn ReleasePort,
-    /// This binary's version, compared with the latest release outside a checkout.
+    /// This binary's version, compared with the latest release outside a source install.
     pub current_version: &'a str,
     pub current_binary: Option<PathBuf>,
     /// QAREN_OFFLINE=1: the latest release is not read.
@@ -65,17 +67,62 @@ pub struct Environment<'a> {
     pub home_dir: Option<PathBuf>,
 }
 
-fn mode_of(cwd: &Path) -> UpdateMode {
-    if cwd.join(INSTALLER).is_file() {
-        UpdateMode::Source
-    } else {
-        UpdateMode::Release
+/// Asked before any other Git call. `--git-dir=.git` switches off Git's search, so only this
+/// folder's own clone answers: not the folder read as a bare repository, a folder above it or an
+/// inherited GIT_DIR.
+pub(crate) const SOURCE_MARK_QUESTION: [&str; 6] = [
+    "--git-dir=.git",
+    "config",
+    "--local",
+    "--type=bool",
+    "--get",
+    "qaren.sourceInstall",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SourceMark {
+    Set,
+    Unset,
+    Unreadable,
+}
+
+/// `git config --get` answers a missing key with exit 1.
+pub(crate) fn source_mark(exit_code: Option<i32>, stdout: &str) -> SourceMark {
+    match exit_code {
+        Some(0) if stdout.trim() == "true" => SourceMark::Set,
+        Some(0 | 1) => SourceMark::Unset,
+        _ => SourceMark::Unreadable,
     }
 }
 
+/// The mode, and why a folder that holds the installer script is still not updated from it.
+/// Err is the reason of a stop that cut the question short, which answers nothing about the folder.
+fn mode_of(cwd: &Path) -> Result<(UpdateMode, Option<&'static str>), String> {
+    if !cwd.join(INSTALLER).is_file() {
+        return Ok((UpdateMode::Release, None));
+    }
+    let mark = match git(cwd, &SOURCE_MARK_QUESTION, LOCAL_GIT_DEADLINE) {
+        Ok(done) => source_mark(done.code, &done.stdout),
+        Err(RunError::Cancelled(reason)) => return Err(reason),
+        Err(_) => SourceMark::Unreadable,
+    };
+    Ok(match mark {
+        SourceMark::Set => (UpdateMode::Source, None),
+        SourceMark::Unset => (
+            UpdateMode::Release,
+            Some("this clone is not marked as a QaReN source install; nothing in it was run"),
+        ),
+        SourceMark::Unreadable => (
+            UpdateMode::Release,
+            Some("Git could not read this clone's settings; nothing in it was run"),
+        ),
+    })
+}
+
 /// The report for a QaReN home that cannot be used, so `--json` still answers with one document.
-pub fn home_refusal(cwd: &Path, home: PathBuf, detail: &str) -> UpdateReport {
-    let mut report = UpdateReport::new(mode_of(cwd), home);
+/// The folder is not examined, so no Git step can be interrupted here and no mode is named.
+pub fn home_refusal(home: PathBuf, detail: &str) -> UpdateReport {
+    let mut report = UpdateReport::new(None, home);
     report.outcome = UpdateOutcome::Refused;
     report.error = Some(UpdateError::new(
         ErrorKind::HomeUnavailable,
@@ -94,7 +141,10 @@ pub fn update(
     out: &mut dyn Write,
 ) -> UpdateReport {
     let began = Instant::now();
-    let mode = mode_of(cwd);
+    let asked = mode_of(cwd);
+    let mode = asked
+        .as_ref()
+        .map_or(UpdateMode::Release, |(mode, _)| *mode);
     let mut run = Run {
         report: UpdateReport::new(mode, home.to_path_buf()),
         out,
@@ -103,9 +153,10 @@ pub fn update(
         home,
         env,
     };
-    let result = match mode {
-        UpdateMode::Source => run.source(),
-        UpdateMode::Release => run.release(),
+    let result = match asked {
+        Err(reason) => Err(cancelled("git config", &reason)),
+        Ok((UpdateMode::Source, _)) => run.source(),
+        Ok((UpdateMode::Release, unmarked)) => run.release(unmarked),
     };
     if let Err(error) = result {
         run.report.outcome = if error.kind.exit_code() == 1 {
@@ -208,7 +259,7 @@ impl Run<'_> {
         self.report.stages.push(record);
     }
 
-    fn release(&mut self) -> Result<(), UpdateError> {
+    fn release(&mut self, unmarked: Option<&str>) -> Result<(), UpdateError> {
         self.report.before = Some(Snapshot {
             version: self.env.current_version.to_string(),
             commit: None,
@@ -218,6 +269,17 @@ impl Run<'_> {
         });
         let header = present::header(&self.report);
         self.say(&header);
+        if let Some(why) = unmarked {
+            // Names the guide, never the installer's command: whoever reads this may act on it, and
+            // this folder is not known to be their QaReN clone.
+            self.stage(
+                "source",
+                StageStatus::Notice,
+                why.to_string(),
+                vec![format!("your own QaReN clone: {UPDATE_GUIDE}")],
+                None,
+            );
+        }
         let began = Instant::now();
         let check = release::check(self.env.current_version, self.env.offline, self.env.release);
         self.running("the release check")?;
@@ -1006,6 +1068,9 @@ impl Run<'_> {
             None => installer.env_remove("QAREN_INSTALL_REPORT"),
         };
         crate::redact::scrub_secret_env(&mut installer, "", &[]);
+        for key in CLONE_SELECTING_ENV {
+            installer.env_remove(key);
+        }
         let spawned = {
             use std::os::unix::process::CommandExt;
             installer

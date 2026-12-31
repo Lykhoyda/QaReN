@@ -101,6 +101,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .unwrap();
     assert!(
@@ -158,6 +162,7 @@ fn checkout_with(
             work.to_str().unwrap(),
         ],
     );
+    git(&work, &["config", "qaren.sourceInstall", "true"]);
     work
 }
 
@@ -983,7 +988,7 @@ fn json_carries_the_same_facts_as_one_document() {
 fn outside_a_checkout_it_compares_with_the_latest_release() {
     let f = Fixture::new("outside");
     let (report, progress) = f.run(&f.root, UpdateOptions::default());
-    assert_eq!(report.mode, UpdateMode::Release);
+    assert_eq!(report.mode, Some(UpdateMode::Release));
     assert_eq!(report.outcome, UpdateOutcome::Guidance);
     assert_eq!(report.exit_code(), 2);
     let release = report.release.as_ref().unwrap();
@@ -1319,7 +1324,6 @@ fn logs_are_created_private_and_an_existing_directory_keeps_its_mode() {
 #[test]
 fn a_bad_qaren_home_still_answers_json_with_one_document() {
     let report = home_refusal(
-        Path::new("/nonexistent"),
         PathBuf::from("relative/home"),
         "QAREN_HOME must be an absolute path",
     );

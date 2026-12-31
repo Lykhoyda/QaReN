@@ -24,6 +24,8 @@ case "${1:-}" in
 esac
 
 cd "$(dirname "$0")/.."
+# Every Git read and write here, the build's included, stays in the clone this folder belongs to.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 
 need() { echo "install-qaren-from-source: $*" >&2; exit 1; }
 # The installer's own host checks (Apple silicon, or x86_64 Linux with glibc 2.35 as a regular
@@ -47,3 +49,7 @@ node scripts/build-qaren-tarball.ts --version "$V" --platform "$PLATFORM" --loca
 cp -R packages/qaren-plugin "$OUT/plugin"
 node scripts/build-runner-manifest.mts --version "$V" "--qaren-$PLATFORM" "$TARBALL" --out "$OUT/plugin/runner-manifest.json" >&2
 bash "$OUT/plugin/scripts/ensure-qaren.sh" --install --from-file "$TARBALL" ${LINK[@]+"${LINK[@]}"}
+# qaren update builds only from a clone with this mark. The explicit .git keeps a copy without its
+# own .git from marking the repository around it.
+git --git-dir=.git config --local qaren.sourceInstall true ||
+  echo "install-qaren-from-source: could not write the source-install mark (qaren.sourceInstall) that qaren update needs" >&2

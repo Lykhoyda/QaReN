@@ -11,6 +11,10 @@ pub const PULL_DEADLINE: Duration = Duration::from_secs(120);
 pub const REMOTE_READ_DEADLINE: Duration = Duration::from_secs(30);
 pub const LOCAL_GIT_DEADLINE: Duration = Duration::from_secs(20);
 
+/// Settings by which the environment points Git at another clone than the folder it runs in.
+/// The mark is read from this folder's clone, so every later step must use that clone too.
+pub(crate) const CLONE_SELECTING_ENV: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
+
 #[derive(Debug)]
 pub struct Finished {
     pub success: bool,
@@ -61,6 +65,11 @@ pub fn run_bounded(
     }
     for (key, value) in env {
         spec = spec.env(key, value);
+    }
+    if program == "git" {
+        for key in CLONE_SELECTING_ENV {
+            spec = spec.env_remove(key);
+        }
     }
     let stop: std::cell::RefCell<Option<String>> = Default::default();
     let past_deadline = std::cell::Cell::new(false);

@@ -16,7 +16,7 @@ const SHA: &str = "7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2
 // Git 2.53 and older or 2.56 and newer, where the default is 6700); background `repack -d` deletes
 // loose objects while local `git clone` copies `.git/objects` without a lock or while the test
 // drops its temporary directory.
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> String {
     let done = Command::new("git")
         .args([
             "-c",
@@ -32,6 +32,10 @@ fn git(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .unwrap();
     assert!(
@@ -39,6 +43,7 @@ fn git(dir: &Path, args: &[&str]) {
         "{args:?}: {}",
         String::from_utf8_lossy(&done.stderr)
     );
+    String::from_utf8_lossy(&done.stdout).trim().to_string()
 }
 
 struct Checkout {
@@ -117,6 +122,7 @@ echo "$rd/bin/qaren"
             work.to_str().unwrap(),
         ],
     );
+    git(&work, &["config", "qaren.sourceInstall", "true"]);
     Checkout {
         root,
         work,
@@ -154,30 +160,48 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Runs `qaren update --json` in `cwd`, with `bin` first on PATH when given, sends qaren one
-/// SIGINT as each `ready` file in turn is written, and answers its output and how long it took
-/// to stop after the first.
-fn interrupt_once_started(
-    c: &Checkout,
-    cwd: &Path,
-    bin: Option<&Path>,
-    ready: &[&Path],
-) -> (Output, std::time::Duration) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
-    if let Some(bin) = bin {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
-        command.env("PATH", std::env::join_paths(dirs).unwrap());
+/// A program first on PATH that writes only inside its own folder, named in the script, and stops
+/// before writing when that folder or a file it writes is a link.
+fn stand_in(folder: &Path, name: &str, body: &str) -> PathBuf {
+    std::fs::create_dir_all(folder).unwrap();
+    let folder = std::fs::canonicalize(folder).unwrap();
+    let script = folder.join(name);
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nhere='{}'\n[ \"$(cd -P -- \"$here\" && pwd -P)\" = \"$here\" ] && \
+             [ ! -L \"$here/calls\" ] && [ ! -L \"$here/asked\" ] || exit 97\n{body}\n",
+            folder.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    folder
+}
+
+/// Waits for `child`, which is killed and fails the test when it runs past 60 s.
+fn finished(mut child: std::process::Child) -> Output {
+    let began = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if began.elapsed() > std::time::Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("qaren did not finish within 60 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    child.wait_with_output().unwrap()
+}
+
+fn path_with(bin: &Path) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::join_paths(dirs).unwrap()
+}
+
+/// Sends qaren one SIGINT as each `ready` file in turn is written, and answers its output and how
+/// long it took to stop after the first.
+fn interrupt(mut command: Command, ready: &[&Path]) -> (Output, std::time::Duration) {
     let child = command
-        .args(["update", "--json"])
-        .current_dir(cwd)
-        .env("QAREN_HOME", &c.home)
-        .env("HOME", &c.user)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("QAREN_INSTALL_REPORT")
-        .env_remove("QAREN_OFFLINE")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -197,8 +221,23 @@ fn interrupt_once_started(
         stopped.get_or_insert_with(std::time::Instant::now);
     }
     let stopped = stopped.expect("no signal was sent");
-    let done = child.wait_with_output().unwrap();
+    let done = finished(child);
     (done, stopped.elapsed())
+}
+
+/// Runs `qaren update --json` in `cwd`, with `bin` first on PATH when given, and interrupts it.
+fn interrupt_once_started(
+    c: &Checkout,
+    cwd: &Path,
+    bin: Option<&Path>,
+    ready: &[&Path],
+) -> (Output, std::time::Duration) {
+    let mut command = update_command(c, &["--json"]);
+    command.current_dir(cwd).env_remove("QAREN_OFFLINE");
+    if let Some(bin) = bin {
+        command.env("PATH", path_with(bin));
+    }
+    interrupt(command, ready)
 }
 
 #[test]
@@ -239,6 +278,159 @@ fn verbose_adds_the_build_output_to_stderr_and_keeps_its_log() {
     assert!(err.contains(&log.display().to_string()), "{err}");
 }
 
+// Intent of the tests from here to the bare layout: update runs the installer script only for a
+// clone whose own Git settings hold qaren.sourceInstall.
+fn nothing_ran(c: &Checkout, mut command: Command, exit: i32, why: &str) {
+    let done = command.env("QAREN_OFFLINE", "1").output().unwrap();
+    let (out, err) = (text(&done.stdout), text(&done.stderr));
+    assert_eq!(done.status.code(), Some(exit), "{err}");
+    assert!(err.contains("release install"), "{err}");
+    assert!(err.contains(why), "{err}");
+    assert!(err.contains("qaren-cli/README.md#update"), "{err}");
+    assert!(
+        !out.contains("install-qaren-from-source") && !err.contains("install-qaren-from-source"),
+        "{out}{err}"
+    );
+    assert!(!c.home.join("runtime").exists(), "the installer ran");
+}
+
+const UNMARKED: &str = "this clone is not marked as a QaReN source install; nothing in it was run";
+const UNREADABLE: &str = "Git could not read this clone's settings; nothing in it was run";
+
+fn copy_installer(c: &Checkout, folder: &Path) {
+    std::fs::create_dir_all(folder.join("scripts")).unwrap();
+    std::fs::copy(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        folder.join("scripts/install-qaren-from-source.sh"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_unmarked_clone_runs_nothing_from_the_folder() {
+    let c = checkout();
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    nothing_ran(&c, update_command(&c, &[]), 2, UNMARKED);
+}
+
+#[test]
+fn check_in_an_unmarked_clone_exits_0_with_the_notice() {
+    let c = checkout();
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    nothing_ran(&c, update_command(&c, &["--check"]), 0, UNMARKED);
+}
+
+#[test]
+fn a_mark_on_the_repository_around_the_folder_does_not_count() {
+    let c = checkout();
+    let folder = c.work.join("vendored");
+    copy_installer(&c, &folder);
+    let mut command = update_command(&c, &[]);
+    command.current_dir(&folder);
+    nothing_ran(&c, command, 2, UNREADABLE);
+}
+
+#[test]
+fn an_inherited_git_dir_does_not_lend_its_mark() {
+    let c = checkout();
+    let marked = c.root.join("marked");
+    git(&c.root, &["init", "-q", marked.to_str().unwrap()]);
+    git(&marked, &["config", "qaren.sourceInstall", "true"]);
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    let mut command = update_command(&c, &[]);
+    command.env("GIT_DIR", marked.join(".git"));
+    nothing_ran(&c, command, 2, UNMARKED);
+}
+
+/// A second clone for the environment to point at, marked or not.
+fn other_clone(c: &Checkout, marked: bool) -> PathBuf {
+    let other = c.root.join("elsewhere");
+    git(&c.root, &["init", "-q", other.to_str().unwrap()]);
+    git(&other, &["commit", "-qm", "elsewhere", "--allow-empty"]);
+    if marked {
+        git(&other, &["config", "qaren.sourceInstall", "true"]);
+    }
+    other
+}
+
+#[test]
+fn an_inherited_git_common_dir_does_not_lend_its_mark() {
+    let c = checkout();
+    let other = other_clone(&c, true);
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    let mut command = update_command(&c, &[]);
+    command.env("GIT_COMMON_DIR", other.join(".git"));
+    nothing_ran(&c, command, 2, UNMARKED);
+}
+
+// Intent: the mark, the pull and the build use the clone update runs in, whatever the environment
+// points Git at.
+#[test]
+fn a_source_update_stays_in_the_current_clone_under_redirecting_git_settings() {
+    for (key, below) in [
+        ("GIT_DIR", ".git"),
+        ("GIT_WORK_TREE", ""),
+        ("GIT_COMMON_DIR", ".git"),
+    ] {
+        let c = checkout();
+        let other = other_clone(&c, false);
+        let head = git(&c.work, &["rev-parse", "--short=12", "HEAD"]);
+        let done = update_command(&c, &[])
+            .env(key, other.join(below))
+            .output()
+            .unwrap();
+        assert_eq!(done.status.code(), Some(0), "{key}: {}", text(&done.stderr));
+        let installed = format!("installed qaren 2.6.0-dev.{head}");
+        assert!(
+            text(&done.stdout).starts_with(&installed),
+            "{key}: {}",
+            text(&done.stdout)
+        );
+    }
+}
+
+#[test]
+fn a_linked_worktree_of_a_marked_clone_updates_from_source() {
+    let c = checkout();
+    git(
+        &c.work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--track",
+            "-b",
+            "side",
+            "../side",
+            "origin/develop",
+        ],
+    );
+    let done = update_command(&c, &[])
+        .current_dir(c.root.join("side"))
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(0), "{}", text(&done.stderr));
+    assert!(
+        text(&done.stdout).starts_with("installed qaren 2.6.0-dev."),
+        "{}",
+        text(&done.stdout)
+    );
+}
+
+#[test]
+fn a_marked_bare_repository_layout_does_not_stand_in_for_a_clone() {
+    let c = checkout();
+    // A bare repository's layout with the mark in its config, and no clone of its own.
+    let folder = c.root.join("bare");
+    git(&c.root, &["init", "-q", "--bare", folder.to_str().unwrap()]);
+    git(&folder, &["config", "qaren.sourceInstall", "true"]);
+    copy_installer(&c, &folder);
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    let mut command = update_command(&c, &[]);
+    command.current_dir(&folder);
+    nothing_ran(&c, command, 2, UNREADABLE);
+}
+
 #[test]
 fn a_plain_update_keeps_its_exit_code_when_stderr_has_no_reader() {
     let c = checkout();
@@ -258,11 +450,10 @@ fn a_plain_update_keeps_its_exit_code_when_stderr_has_no_reader() {
 #[test]
 fn json_answers_with_one_document_when_the_home_cannot_be_used() {
     let c = checkout();
-    let done = Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .args(["update", "--json"])
-        .current_dir(&c.work)
+    let bin = recording_git(&c);
+    let done = update_command(&c, &["--json"])
         .env("QAREN_HOME", "relative/home")
-        .env("HOME", &c.user)
+        .env("PATH", path_with(&bin))
         .output()
         .unwrap();
     assert_eq!(done.status.code(), Some(2));
@@ -271,6 +462,12 @@ fn json_answers_with_one_document_when_the_home_cannot_be_used() {
     assert_eq!(value["schema"], "qaren/update/1");
     assert_eq!(value["outcome"], "refused");
     assert_eq!(value["error"]["kind"], "home-unavailable");
+    assert_eq!(
+        value.get("mode"),
+        None,
+        "the clone was not examined: {value}"
+    );
+    assert_eq!(calls(&bin), 0, "the refused home asked Git something");
     assert!(!c.work.join("relative").exists());
 }
 
@@ -359,19 +556,12 @@ fn sigint_lets_the_installer_put_the_previous_runtime_back() {
 #[test]
 fn sigint_during_the_release_check_answers_cancelled() {
     let c = checkout();
-    let bin = c.user.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let ready = c.user.join("asked");
-    let curl = bin.join("curl");
-    std::fs::write(
-        &curl,
-        format!(
-            "#!/bin/sh\necho asked > '{}'\nsleep 60 & wait\n",
-            ready.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let bin = stand_in(
+        &c.user.join("bin"),
+        "curl",
+        "echo asked > \"$here/asked\"\nsleep 60 & wait",
+    );
+    let ready = bin.join("asked");
     // Outside a checkout, the update only reads the latest release.
     let (done, stopped) = interrupt_once_started(&c, &c.user, Some(&bin), &[&ready]);
     assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
@@ -379,6 +569,150 @@ fn sigint_during_the_release_check_answers_cancelled() {
     let value: serde_json::Value = serde_json::from_slice(&done.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
     assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+}
+
+/// The same `git` for every call, recorded. The call numbered in `hold`, if any, is held for up to
+/// 60 s and then fails without reaching Git.
+fn recording_git(c: &Checkout) -> PathBuf {
+    stand_in(
+        &c.user.join("bin"),
+        "git",
+        &format!(
+            "printf '%s\\n' \"$*\" >> \"$here/calls\"\n\
+             n=$(wc -l < \"$here/calls\")\n\
+             if [ -f \"$here/hold\" ] && [ \"$n\" -eq \"$(cat \"$here/hold\")\" ]; then\n\
+             echo held > \"$here/asked\"; sleep 60 & wait\nexit 1\nfi\nexec '{}' \"$@\"",
+            real_git().display()
+        ),
+    )
+}
+
+fn real_git() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap()
+}
+
+fn calls(bin: &Path) -> usize {
+    std::fs::read_to_string(bin.join("calls")).map_or(0, |text| text.lines().count())
+}
+
+/// A marked clone one commit behind its remote upstream or, with `local_upstream`, one commit ahead
+/// of a local one, with an installer whose own Git call stays out of the record.
+fn one_commit_apart(local_upstream: bool) -> Checkout {
+    let c = checkout_with(|seed| {
+        let installer = seed.join("scripts/install-qaren-from-source.sh");
+        let text = std::fs::read_to_string(&installer).unwrap();
+        let real = format!("$('{}' rev-parse", real_git().display());
+        std::fs::write(&installer, text.replace("$(git rev-parse", &real)).unwrap();
+    });
+    git(&c.work, &["commit", "-qm", "next", "--allow-empty"]);
+    git(&c.work, &["push", "-q", "origin", "HEAD"]);
+    if local_upstream {
+        git(&c.work, &["branch", "base", "HEAD~1"]);
+        git(&c.work, &["branch", "-q", "--set-upstream-to=base"]);
+    } else {
+        git(&c.work, &["reset", "-q", "--hard", "HEAD~1"]);
+    }
+    c
+}
+
+// Intent: a stop that cuts a Git step short takes no answer from it, starts no later step, and is
+// reported as cancelled naming that step (packages/qaren-cli/README.md, Update).
+#[test]
+fn a_stop_during_any_git_step_names_it_and_starts_no_later_one() {
+    // One name for each Git call, in order: reading HEAD and listing commits take two calls each.
+    let head = ["git rev-parse HEAD"; 2];
+    let source = ["git config", "git status"];
+    let source = [&source[..], &head, &["git symbolic-ref", "git rev-parse"]].concat();
+    let pull = [
+        &source[..],
+        &["git pull"],
+        &head,
+        &["reading the pulled commits"; 2],
+    ]
+    .concat();
+    let branch = ["git config"; 2];
+    let compare = ["git cat-file", "git merge-base"];
+    let count = ["counting the upstream commits"; 2];
+    let remote = [&source[..], &branch, &["git ls-remote"], &compare, &count].concat();
+    let local = ["reading the upstream branch"];
+    // A branch ahead of its upstream takes a second ancestry question and its own count.
+    let own = ["counting the branch's commits"; 2];
+    let local = [
+        &source[..],
+        &branch,
+        &local,
+        &compare,
+        &["git merge-base"],
+        &own,
+    ]
+    .concat();
+    for (args, local_upstream, home, steps) in [
+        (&["--json"][..], false, None, pull),
+        (&["--json", "--check"], false, None, remote),
+        (&["--json", "--check"], true, None, local),
+        (&["--json"], false, Some("relative/home"), Vec::new()),
+    ] {
+        let command = |c: &Checkout, bin: &Path| {
+            let mut command = update_command(c, args);
+            command.env("PATH", path_with(bin));
+            if let Some(home) = home {
+                command.env("QAREN_HOME", home);
+            }
+            command
+        };
+        let c = one_commit_apart(local_upstream);
+        let bin = recording_git(&c);
+        let mut whole = command(&c, &bin);
+        whole
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let done = finished(whole.spawn().unwrap());
+        let expected = if home.is_some() { 2 } else { 0 };
+        assert_eq!(done.status.code(), Some(expected), "{}", text(&done.stdout));
+        // A new Git step fails here until its name joins the list.
+        assert_eq!(calls(&bin), steps.len(), "{args:?}");
+        for (i, step) in steps.iter().enumerate() {
+            let c = one_commit_apart(local_upstream);
+            let bin = recording_git(&c);
+            std::fs::write(bin.join("hold"), (i + 1).to_string()).unwrap();
+            let (done, stopped) = interrupt(command(&c, &bin), &[&bin.join("asked")]);
+            assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
+            assert_eq!(
+                done.status.code(),
+                Some(1),
+                "{step}: {}",
+                text(&done.stdout)
+            );
+            let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+                .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+            assert_eq!(value["error"]["kind"], "cancelled", "{step}: {value}");
+            let detail = value["error"]["detail"].as_str().unwrap();
+            assert!(
+                detail.contains(&format!("during {step}:")),
+                "{step}: {detail}"
+            );
+            assert_eq!(
+                calls(&bin),
+                i + 1,
+                "{step} was followed by another Git call"
+            );
+        }
+    }
+}
+
+// Intent: a test stand-in keeps to its own folder, even when a file in it is a link.
+#[test]
+fn a_stand_in_refuses_to_write_through_a_link() {
+    let own = common::temp_dir("qaren-stand-in");
+    let other = common::temp_dir("qaren-stand-in-other");
+    let bin = stand_in(&own.join("bin"), "git", "echo call >> \"$here/calls\"");
+    std::os::unix::fs::symlink(other.join("calls"), bin.join("calls")).unwrap();
+    let done = Command::new(bin.join("git")).status().unwrap();
+    assert_eq!(done.code(), Some(97));
+    assert!(!other.join("calls").exists());
 }
 
 #[test]
@@ -420,7 +754,10 @@ fn arm_synchronous_auto_repack(repo: &Path) {
     // `auto=-1` tells `git maintenance run --auto` to repack loose objects on every run without
     // depending on SHA-1 object prefixes or version-specific thresholds, and `gc.autoDetach=false`
     // makes any unblocked maintenance run finish before `git` returns so no sleep is needed.
-    git(repo, &["config", "maintenance.loose-objects.enabled", "true"]);
+    git(
+        repo,
+        &["config", "maintenance.loose-objects.enabled", "true"],
+    );
     git(repo, &["config", "maintenance.loose-objects.auto", "-1"]);
     git(repo, &["config", "gc.autoDetach", "false"]);
 }
