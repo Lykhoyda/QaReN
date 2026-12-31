@@ -9794,7 +9794,7 @@ A control inside the app's own iOS alert or action sheet is never eligible:
 only a plan step answers that alert.
 Zero candidates leave the original failure in place; several refuse
 `INTERRUPTION_AMBIGUOUS` without tapping.
-Within a replayed block, recovery uses the stored selector or [quoted words](#saved-blocks) that will run the item, and both for a later one;
+Within a replayed block, recovery uses what will run the item, its stored selector or [quoted words](#saved-blocks), and both for a later Wait or scroll-until judged by its words;
 later blocks use their declared targets until prepared for replay.
 The failure names the blocking app screen, its controls and the matching later
 item's line, with the same privacy masks as other interruption failures.

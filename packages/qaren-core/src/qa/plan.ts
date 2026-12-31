@@ -909,13 +909,13 @@ function startsOnTarget(value: string): Target {
   return targetFrom(`"${quoted ? (quoted[1] ?? quoted[2]) : trimmed}"`);
 }
 
-// The target a stored Wait or Scroll until line names in the plan's own words; a block's starts on: line is a Wait.
+// The plan's own target of a stored Wait (starts on: too) or scroll until line, also of a scroll Jev had to classify.
 export function authoredTarget(body: string): Target | undefined {
   const text = body.trim();
   const startsOn = STARTS_ON.exec(text);
   if (startsOn) return startsOnTarget(startsOn[1]);
-  const step = parseStepDeclaration(text);
-  if (!step || 'refuse' in step) return undefined;
+  const step = parseStepDeclaration(text) ?? fallbackItem(text, 'scroll');
+  if ('refuse' in step) return undefined;
   return step.kind === 'wait' ? step.target : step.kind === 'scroll' ? step.until : undefined;
 }
 

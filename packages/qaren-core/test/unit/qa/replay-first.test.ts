@@ -893,8 +893,7 @@ async function replayWords(line: string, shown: (scrolls: number) => Element[]) 
       return scroll(direction, context);
     };
     fake.deps.captureScreen = async () => screen(elements(fake.actions.length));
-    const result = ledger(await runPlan(plan, fake.deps, [], saved));
-    return { result, actions: fake.actions };
+    return { result: ledger(await runPlan(plan, fake.deps, [], saved)), actions: fake.actions };
   };
   await go(() => [element('@ready', 'Ready', { testID: 'ready-id' })], store(dir));
   const before = file();
@@ -907,13 +906,11 @@ async function replayWords(line: string, shown: (scrolls: number) => Element[]) 
 const closed = element('@ready', 'Closed', { testID: 'ready-id' });
 
 test('a saved Scroll until ends on other words in its stored element as a walk does', async () => {
-  const { result, actions, walked } = await replayWords('Scroll down until "Ready"', () => [
-    closed,
-  ]);
-  assert.equal(result.verdict, 'FAIL');
-  assert.deepEqual(actions, Array(SCROLL_ATTEMPTS).fill('scroll down'));
-  assert.match(JSON.stringify(result.failure?.seen), /did not come into view after 6 scrolls/);
-  assert.deepEqual([result.failure, actions], [walked.result.failure, walked.actions]);
+  const { walked, ...saved } = await replayWords('Scroll down until "Ready"', () => [closed]);
+  assert.equal(saved.result.verdict, 'FAIL');
+  assert.deepEqual(saved.actions, Array(SCROLL_ATTEMPTS).fill('scroll down'));
+  assert.match(JSON.stringify(saved.result.failure), /did not come into view after 6 scrolls/);
+  assert.deepEqual([saved.result.failure, saved.actions], [walked.result.failure, walked.actions]);
 });
 
 test('a saved Scroll until finds its words on another row than the stored one', async () => {
@@ -939,6 +936,7 @@ for (const verb of ['Wait for "Ready" to appear', 'Scroll down until "Ready"'])
 for (const [platform, id, raw] of [
   ['ios', 'ready-id', '1. Wait for "Ready" to appear'],
   ['ios', 'ready-id', 'starts on: "Ready"'],
+  ['ios', 'ready-id', '1. Please scroll down until the "Ready" row'],
   ['android', 'Ready-pressable', '1. Wait for "Ready" to appear'],
   ['ios', 'Ready-pressable', '1. Wait until "Ready" is visible'],
   ['ios', 'Ready-pressable', 'starts on: "Ready"'],
@@ -946,17 +944,17 @@ for (const [platform, id, raw] of [
   ['ios', 'Ready-pressable', '1. Scroll up until "Ready"'],
 ] as const)
   test(`a saved line fails on other words in its element: ${raw} (${platform}, ${id})`, async () => {
-    const kind = raw.includes('Scroll') ? 'scroll' : 'wait';
-    const step = { raw, kind, direction: raw.split(' ')[2], selector: { id }, until: { id } };
+    const direction = /scroll (\w+)/i.exec(raw)?.[1];
+    const kind = direction ? 'scroll' : 'wait';
+    const step = { raw, kind, direction, selector: { id }, until: { id } };
     const saved = { header: { plan: 'login', platform }, steps: [step] } as never;
     const replays = [loginBlock('login', saved)];
-    if (raw.startsWith('1.')) replays.push(replayBlock(blocks(`### Login\n${raw}`)[0], saved));
+    if (/^1\. [WS]/.test(raw)) replays.push(replayBlock(blocks(`### Login\n${raw}`)[0], saved));
     for (const replay of replays)
       for (const words of ['Ready', 'Closed']) {
         const judge = scriptedJudge(() => assert.fail('a quoted line must not ask Jev'));
         const { deps } = walker([screen([element('@ready', words, { testID: id })])], judge);
-        deps.platform = platform;
-        const { block } = await walkBlock(replay, deps);
+        const { block } = await walkBlock(replay, { ...deps, platform });
         assert.equal(block.outcome, words === 'Ready' ? 'pass' : 'fail');
       }
   });
