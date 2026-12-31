@@ -1252,12 +1252,13 @@ for (const focus of ['unfocused', 'focused'] as const)
     });
   }
 
+// A login block hands on only its fixed advice; a label Wait whose words are on no screen has none.
 for (const [name, line, advice] of [
-  ['not in a presence form', VISIBLE_FORM, ADVICE.form(1)],
-  ['a label Wait saved with the testID', LABEL_WAIT, undefined],
-  ['a saved block start', `starts on: "${ID}"`, ADVICE.blockStart(1)],
+  ['not in a presence form carries its', VISIBLE_FORM, ADVICE.form(1)],
+  ['a label Wait saved with the testID carries no', LABEL_WAIT, undefined],
+  ['a saved block start carries its', `starts on: "${ID}"`, ADVICE.blockStart(1)],
 ] as const)
-  test(`W6l: a saved login block whose Wait is ${name} carries its advice to the interrupted step`, async () => {
+  test(`W6l: a saved login block whose Wait is ${name} advice to the interrupted step`, async () => {
     const f = android({ loginMarker: true });
     f.deps.login = { marker: { id: 'login-screen' }, block: loginBlock('code', storedWait(line)) };
     const ledger = await runPlan(
@@ -1271,8 +1272,7 @@ for (const [name, line, advice] of [
     const seen = text(ledger.failure?.seen);
     assert.ok(seen.startsWith('the login block did not pass: '), seen);
     assert.equal(seen.includes(WORDS), advice !== undefined, seen);
-    const walked = advice ?? (await walk(line, { loginMarker: true })).result.failure?.suggestion;
-    assert.equal(ledger.failure?.suggestion, `in the saved login block: ${walked}`);
+    assert.equal(ledger.failure?.suggestion, advice && `in the saved login block: ${advice}`);
   });
 
 // A Wait whose counted testID privacy withholds (the identifier is the content description, W3), hidden and visible,
