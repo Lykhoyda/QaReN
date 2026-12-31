@@ -1674,10 +1674,10 @@ fn a_development_build_dry_run_checks_the_plan_and_names_the_lines_that_need_the
     }
 }
 
-// Intent: nodePath comes from the project under test, so a dry run never starts the program it names. An ordinary
-// check still starts the configured Node, which also shows that the marker would be seen.
+// Intent: nodePath comes from the project under test, so no check starts the program it names. Naming that program in
+// QAREN_NODE starts it, which shows that the marker would be seen.
 #[test]
-fn a_check_dry_run_never_starts_the_node_the_config_names() {
+fn a_check_never_starts_the_node_the_config_names() {
     const REFUSED: &str = "1. Wait for \"Home\"\n2. Wait for \"Claims\" within 60 s\n";
     let started = |app: &OfflineApp| app.commands().contains(&"package node".to_string());
     for mode in [
@@ -1688,51 +1688,59 @@ fn a_check_dry_run_never_starts_the_node_the_config_names() {
     ] {
         let app = OfflineApp::new(READ_ONLY_PLAN);
         app.name_its_own_node();
-        // A model key that spells a word of the answer must not hide it.
-        let output = app
-            .development_dry_run(mode)
-            .env("TYPESAFE_API_KEY", "nodePath")
-            .output()
-            .unwrap();
+        let output = app.development_dry_run(mode).output().unwrap();
         let receipt = receipt_of(&output);
         assert_eq!(output.status.code(), Some(0), "{mode:?} {receipt}");
         assert_eq!(receipt["result"], "planned", "{mode:?}");
         app.assert_only_host_readings_and_plan_checks();
         assert!(app.commands().contains(&"node --version".to_string()));
-        let unchecked = receipt["outcomes"]["not_checked"].as_str().unwrap();
-        assert!(
-            unchecked.ends_with(", the Node that nodePath names"),
-            "{unchecked}"
-        );
 
         std::fs::write(app.repo.join("test-app/plan.md"), REFUSED).unwrap();
         let check = ["check", "--plan-file", "plan.md", "--json"];
-        for (extra, starts) in [(&["--dry-run"][..], false), (&[], true)] {
+        for extra in [&["--dry-run"][..], &[]] {
             let args = [&check, mode, extra].concat();
             let receipt = receipt_of(&app.command("test-app", &args).output().unwrap());
             assert_eq!(receipt["failure"]["code"], "PLAN_UNPARSEABLE", "{receipt}");
-            assert_eq!(started(&app), starts, "{args:?}: {:?}", app.commands());
+            assert!(!started(&app), "{args:?}: {:?}", app.commands());
         }
+        let own = app.repo.join("test-app/own-node");
+        let args = [&check, mode].concat();
+        app.command("test-app", &args)
+            .env("QAREN_NODE", own)
+            .output()
+            .unwrap();
+        assert!(started(&app), "{args:?}: {:?}", app.commands());
     }
 }
 
-// Intent: a dry run takes Node from QAREN_NODE or PATH alone, so a refused Node never sends the reader to nodePath.
+// Intent: every check takes Node from QAREN_NODE or PATH alone, so a refused Node never sends the reader to nodePath.
 #[test]
-fn a_check_dry_run_without_a_usable_node_names_where_it_looks() {
+fn a_check_without_a_usable_node_names_where_it_looks() {
     let app = OfflineApp::new(READ_ONLY_PLAN);
     let usable = app.repo.join("node-24");
     let on_path = app.repo.join("bin/node");
     std::fs::rename(&on_path, &usable).unwrap();
     app.name_its_own_node();
+    let check = ["check", "--plan-file", "plan.md", "--json"];
     let refused = |code: &str, exit: i32| {
-        let output = app.development_dry_run(&[]).output().unwrap();
-        let receipt = receipt_of(&output);
-        assert_eq!(output.status.code(), Some(exit), "{receipt}");
-        assert_eq!(receipt["failure"]["code"], code, "{receipt}");
-        assert_eq!(
-            receipt["next_action"],
-            "put Node 24 or newer on PATH, or set QAREN_NODE to its path; a dry run does not use nodePath"
-        );
+        for extra in [&["--dry-run"][..], &[]] {
+            let args = [&check, extra].concat();
+            // An empty QAREN_NODE counts as not set.
+            for empty in [false, true] {
+                let mut command = app.command("test-app", &args);
+                if empty {
+                    command.env("QAREN_NODE", "");
+                }
+                let output = command.output().unwrap();
+                let receipt = receipt_of(&output);
+                assert_eq!(output.status.code(), Some(exit), "{args:?} {receipt}");
+                assert_eq!(receipt["failure"]["code"], code, "{args:?} {receipt}");
+                assert_eq!(
+                    receipt["next_action"],
+                    "put Node 24 or newer on PATH; if PATH must keep an older Node, set QAREN_NODE to the path of Node 24; nodePath in the config is not used"
+                );
+            }
+        }
     };
     refused("PREREQ_MISSING", 1);
     std::fs::write(&on_path, "#!/bin/sh\necho v18.20.0\n").unwrap();
@@ -1745,9 +1753,6 @@ fn a_check_dry_run_without_a_usable_node_names_where_it_looks() {
         .unwrap();
     let receipt = receipt_of(&output);
     assert_eq!(receipt["result"], "planned", "{receipt}");
-    // The run itself would use QAREN_NODE too, so nothing about Node is left to check.
-    let unchecked = receipt["outcomes"]["not_checked"].as_str().unwrap();
-    assert!(!unchecked.contains("nodePath"), "{unchecked}");
     app.assert_only_host_readings_and_plan_checks();
 }
 

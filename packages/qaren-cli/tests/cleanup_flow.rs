@@ -199,6 +199,15 @@ fn iphone_holds_no_runner(mock: &mut MockRunner) {
     }
 }
 
+// A recorded run whose config names a Node of its own. These tests need QAREN_NODE unset, which would win over PATH.
+fn name_a_configured_node(repo: &std::path::Path) {
+    std::fs::write(
+        repo.join("scenario.yaml"),
+        "appId: com.example\nnodePath: /opt/configured/node\n",
+    )
+    .unwrap();
+}
+
 // Approved plan row R7: a hard-killed core leaves XCTest's session log, which holds screen text.
 #[test]
 fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
@@ -207,6 +216,7 @@ fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
         (r#"{"v":1,"status":"absent"}"#, "absent"),
     ] {
         let repo = common::temp_repo();
+        name_a_configured_node(&repo);
         killed_iphone_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
         owner_gone(&mut mock);
@@ -231,6 +241,7 @@ fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
             .iter()
             .find(|call| call.label == "iphone-runner-log")
             .unwrap();
+        assert_eq!(removal.program, "node");
         // The runtime that ran the check owns the folder; a later QaReN version has another one.
         assert_eq!(
             removal.args,
@@ -328,7 +339,11 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
         owner_gone(&mut mock);
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
         no_driver_on_this_mac(&mut mock);
+        let unanswered = !output.stdout.contains("\"detail\"") && !output.timed_out;
         mock.expect_run("--remove-results", output);
+        if unanswered {
+            mock.expect_run("node --version", CmdOutput::success("v24.1.0\n"));
+        }
         iphone_holds_no_runner(&mut mock);
 
         let receipt = cleanup(&mut mock, &repo, "core-run");
@@ -337,6 +352,8 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
         assert!(leg.starts_with("unresolved"), "{leg}");
         assert!(leg.contains(why), "{leg}");
         assert!(leg.contains("qaren cleanup core-run"), "{leg}");
+        // A Node that is new enough is not the cause, so it is not named.
+        assert!(!leg.contains("put Node 24"), "{leg}");
         assert!(!leg.contains("/Users/"), "{leg}");
         assert_eq!(receipt.cleanup["iphone_runner"], "absent");
         assert_ne!(receipt.result, ReceiptResult::Cleaned);
@@ -356,6 +373,38 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
         assert_eq!(retry.remaining(), 0);
         assert!(!lock.exists());
     }
+}
+
+// Intent: cleanup's helpers need Node 24, so a helper that fails on an older Node on PATH names the step a check names.
+#[test]
+fn a_cleanup_helper_that_fails_on_an_old_node_names_the_node_step() {
+    const STEP: &str = "put Node 24 or newer on PATH; if PATH must keep an older Node, set QAREN_NODE to the path of Node 24; nodePath in the config is not used";
+    let repo = common::temp_repo();
+    killed_iphone_record(&repo).save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    no_driver_on_this_mac(&mut mock);
+    mock.expect_run("--remove-results", CmdOutput::failed(1, "SyntaxError"));
+    mock.expect_run("node --version", CmdOutput::success("v18.20.0\n"));
+    iphone_holds_no_runner(&mut mock);
+    let receipt = cleanup(&mut mock, &repo, "core-run");
+    let leg = &receipt.cleanup["iphone_runner_log"];
+    assert!(leg.contains(STEP), "{leg}");
+    assert_eq!(mock.remaining(), 0);
+
+    let repo = common::temp_repo();
+    let mut record = borrowed_ios_record(&repo);
+    record.resources.arm_borrowed_ios_stop().unwrap();
+    record.save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    script_borrowed_ios_admission(&mut mock, "unknown");
+    mock.expect_run("node --version", CmdOutput::success("v18.20.0\n"));
+    let receipt = cleanup(&mut mock, &repo, "borrowed-ios-run");
+    let leg = &receipt.cleanup["simulator"];
+    assert!(leg.contains(STEP), "{leg}");
+    assert_eq!(mock.remaining(), 0);
 }
 
 #[test]
@@ -5142,6 +5191,30 @@ fn borrowed_ios_stop_in_cleanup_enforces_owner_lease_quiescence_admission_and_id
         assert_eq!(mock.calls.len(), 1);
     }
 
+    // A stop made without a runtime context starts `node` from PATH, not the Node the recorded config names.
+    {
+        let repo = common::temp_repo();
+        name_a_configured_node(&repo);
+        let mut record = borrowed_ios_record(&repo);
+        record.resources.arm_borrowed_ios_stop().unwrap();
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        script_borrowed_ios_admission(&mut mock, "clear");
+        mock.expect_run(
+            "simctl list devices -j",
+            CmdOutput::success(&borrowed_ios_inventory("Shutdown")),
+        );
+        let receipt = cleanup(&mut mock, &repo, "borrowed-ios-run");
+        assert_eq!(receipt.result, ReceiptResult::Cleaned);
+        let admission = mock
+            .calls
+            .iter()
+            .find(|call| call.label == "fresh-install-admission")
+            .unwrap();
+        assert_eq!(admission.program, "node");
+    }
+
     // 2. Completed record never re-runs admission or shutdown even if the simulator is later Booted.
     {
         let repo = common::temp_repo();
@@ -5454,8 +5527,10 @@ fn borrowed_ios_stop_in_cleanup_enforces_owner_lease_quiescence_admission_and_id
         let mut mock = MockRunner::new();
         owner_gone(&mut mock);
         match fault {
-            "admission_busy" => script_borrowed_ios_admission(&mut mock, "busy"),
-            "admission_unknown" => script_borrowed_ios_admission(&mut mock, "unknown"),
+            "admission_busy" | "admission_unknown" => {
+                script_borrowed_ios_admission(&mut mock, fault.trim_start_matches("admission_"));
+                mock.expect_run("node --version", CmdOutput::success("v24.1.0\n"));
+            }
             "shutdown_failed" => {
                 script_borrowed_ios_admission(&mut mock, "clear");
                 mock.expect_run(

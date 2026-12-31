@@ -28,7 +28,7 @@ loginMarker:
 | `privateOnScreen` | object | — | Texts such as a person's name that must not reach a pull request. Needs `video: strict`; see [privateOnScreen](#privateonscreen). |
 | `packageManager`  | `pnpm` or `npm` | read from the app | The app's package manager. Unset, QaReN picks it from the app's lockfile and `package.json`; see [package managers](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#package-managers). |
 | `metroPort`       | integer          | `8791`  | The port of the Metro server the run starts. At least `1024`.                                 |
-| `nodePath`        | string           | `node` on `PATH` | An absolute path to the Node binary to use. It must be Node 24 or newer. `check --dry-run` never starts it and uses `QAREN_NODE` or `node` on `PATH`. |
+| `nodePath`        | string           | —       | Not used. QaReN takes Node from `QAREN_NODE` or `node` on `PATH`. The key is still accepted, and a relative path is refused. |
 | `registryAuthEnv` | list of strings  | `[]`    | Names, never values, of extra environment variables kept for private-registry auth. The dependency install and QaReN's own Expo prebuild receive them; Metro and the native builds do not. A pnpm app's list may not name a variable every program needs, such as `HOME`, or one QaReN sets itself, such as `NODE_OPTIONS`; see the [registry-auth scope and output policy](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence). |
 | `loginBlock`      | string           | —       | The slug of a saved block that signs in; see [login recovery](../saved-blocks/#login-recovery). |
 | `loginMarker`     | object           | —       | What shows the login screen: exactly one non-empty `id` (a `testID`) or `text` (a label).     |
@@ -252,7 +252,7 @@ see the
 | --------------------- | ------------------------------------------------------------------------------- |
 | `TYPESAFE_API_KEY`    | Required by plans with phrase steps or phrase checks; see [Jev: how QaReN judges phrase steps](../jev/#key-and-readiness). |
 | `ANDROID_HOME`        | The Android SDK whose `platform-tools/adb` reaches the running adb server.      |
-| `QAREN_NODE`          | The Node binary to use; it takes precedence over `nodePath`.                    |
+| `QAREN_NODE`          | The Node binary to use instead of `node` on `PATH`. It must be Node 24 or newer. |
 | `QAREN_HOME`          | Selects the per-user storage root; see the [storage and state lookup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#release-and-source-builds-side-by-side). |
 | `QAREN_LOCK_ROOT`     | Explicit lock namespace; see the [lock-root contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) for precedence and validation. |
 | `QAREN_MACHINE_LOCKS` | Machine-wide locks are on by default; `0` opts out to per-home locks; see the [lock-root contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) for safe switching. |

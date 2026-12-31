@@ -71,7 +71,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 |---|---|
 | `xcode`, `ios-runtime` | `xcodebuild -version`; an available iOS simulator runtime, and the configured `ios.runtime` by name or identifier |
 | `ios-toolchain-match` | Expo interface compiler comparison described above |
-| `node` and the app's package manager | `QAREN_NODE` or `node` on `PATH` is 24 or newer; a configured `nodePath` is only checked to be an executable file, never run. One row for the [package manager](#package-managers) the app selects: `pnpm` or `npm` runs `--version`; `package-manager` fails with the selection's refusal. The `npm` row also warns as `PRIVATE_TERMINAL_UNAVAILABLE` on a computer that cannot open a private terminal |
+| `node` and the app's package manager | `QAREN_NODE` or `node` on `PATH` is 24 or newer; with `nodePath` set, the row says it is not used. One row for the [package manager](#package-managers) the app selects: `pnpm` or `npm` runs `--version`; `package-manager` fails with the selection's refusal. The `npm` row also warns as `PRIVATE_TERMINAL_UNAVAILABLE` on a computer that cannot open a private terminal |
 | `pnpm-source` | Only for a pnpm app. The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
@@ -873,11 +873,9 @@ the model, creates no run folder and lists a leftover device helper without
 stopping it. A configured `loginBlock` is read as in the run, so its inputs must
 be set.
 
-The dry run never starts the program that `nodePath` names, in `.qaren/config.yaml`
-or in the file given with `--config`. It uses the Node that `QAREN_NODE` names, or
-else `node` on `PATH`, which must be version 24 or newer. A check without
-`--dry-run` still starts the program that `nodePath` names, unless `QAREN_NODE` is
-set.
+QaReN takes Node from `QAREN_NODE` or else `node` on `PATH`, in a dry run as in every
+other command; it must be version 24 or newer. An empty `QAREN_NODE` counts as not set.
+`nodePath` in the config is no longer used.
 
 A plan that passes gives result `planned` and exit 0. It is not a test result. A
 refusal of a flag, the config, an input or a plan line is the one the run itself
@@ -895,8 +893,7 @@ what only the run can check:
 | Installed app | The device, the installed app, its version, the Git worktree (with its `package.json` and lockfile), the Xcode or Android tools and, on a physical iPhone, signing |
 
 A development build list also names the APK file when `--app` is given, and the
-saved sign-in when a `loginBlock` is configured. Either list names the Node that
-`nodePath` names when it is configured and `QAREN_NODE` is not set.
+saved sign-in when a `loginBlock` is configured.
 
 **Lines that need the model.** A development build plan may hold lines that only
 the model can read: a line the grammar does not know, an unquoted target, or a
