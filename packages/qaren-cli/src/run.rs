@@ -163,8 +163,9 @@ pub fn runtime_dir_from(explicit: Option<std::ffi::OsString>, exe: Option<PathBu
     checkout.canonicalize().unwrap_or(checkout)
 }
 
-pub fn node_from_env() -> PathBuf {
-    std::env::var_os("QAREN_NODE")
+pub fn node_from_env(runner: &dyn Runner) -> PathBuf {
+    runner
+        .env_var_os("QAREN_NODE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("node"))

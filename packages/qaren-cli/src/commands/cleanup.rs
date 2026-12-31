@@ -758,7 +758,7 @@ fn cleanup_with_authority(
             let (node, runtime_dir) = match runtime_context {
                 Some((node, runtime_dir)) => (node.to_path_buf(), runtime_dir.to_path_buf()),
                 None => (
-                    crate::run::node_from_env(),
+                    crate::run::node_from_env(runner),
                     crate::run::default_runtime_dir(),
                 ),
             };
@@ -3620,7 +3620,7 @@ fn shut_down_borrowed_ios(
         Some((node, runtime_dir)) => Some((node, runtime_dir)),
         None => {
             default_ctx = (
-                crate::run::node_from_env(),
+                crate::run::node_from_env(runner),
                 crate::run::default_runtime_dir(),
             );
             Some((default_ctx.0.as_path(), default_ctx.1.as_path()))
@@ -3643,10 +3643,14 @@ fn shut_down_borrowed_ios(
         None,
         None,
     ) {
-        return Err(Outcome::Unresolved(format!(
-            "strict foreign-driver admission did not clear simulator stop: {}{}",
-            failure.detail,
+        let next = if crate::core::AdmissionSummary::unanswered(&failure) {
             node_next_step(runner, node)
+        } else {
+            String::new()
+        };
+        return Err(Outcome::Unresolved(format!(
+            "strict foreign-driver admission did not clear simulator stop: {}{next}",
+            failure.detail
         )));
     }
     let outcome = match ios::shutdown_selected_sim(

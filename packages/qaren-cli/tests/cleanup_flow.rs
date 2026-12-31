@@ -199,7 +199,7 @@ fn iphone_holds_no_runner(mock: &mut MockRunner) {
     }
 }
 
-// A recorded run whose config names a Node of its own. These tests need QAREN_NODE unset, which would win over PATH.
+// A recorded run whose config names a Node of its own.
 fn name_a_configured_node(repo: &std::path::Path) {
     std::fs::write(
         repo.join("scenario.yaml"),
@@ -399,7 +399,10 @@ fn a_cleanup_helper_that_fails_on_an_old_node_names_the_node_step() {
     record.save(&repo).unwrap();
     let mut mock = MockRunner::new();
     owner_gone(&mut mock);
-    script_borrowed_ios_admission(&mut mock, "unknown");
+    mock.expect_run(
+        "fresh-install-preflight.js",
+        CmdOutput::failed(1, "SyntaxError"),
+    );
     mock.expect_run("node --version", CmdOutput::success("v18.20.0\n"));
     let receipt = cleanup(&mut mock, &repo, "borrowed-ios-run");
     let leg = &receipt.cleanup["simulator"];
@@ -5529,7 +5532,6 @@ fn borrowed_ios_stop_in_cleanup_enforces_owner_lease_quiescence_admission_and_id
         match fault {
             "admission_busy" | "admission_unknown" => {
                 script_borrowed_ios_admission(&mut mock, fault.trim_start_matches("admission_"));
-                mock.expect_run("node --version", CmdOutput::success("v24.1.0\n"));
             }
             "shutdown_failed" => {
                 script_borrowed_ios_admission(&mut mock, "clear");
