@@ -873,6 +873,12 @@ the model, creates no run folder and lists a leftover device helper without
 stopping it. A configured `loginBlock` is read as in the run, so its inputs must
 be set.
 
+The dry run never starts the program that `nodePath` names, in `.qaren/config.yaml`
+or in the file given with `--config`. It uses the Node that `QAREN_NODE` names, or
+else `node` on `PATH`, which must be version 24 or newer. A check without
+`--dry-run` still starts the program that `nodePath` names, unless `QAREN_NODE` is
+set.
+
 A plan that passes gives result `planned` and exit 0. It is not a test result. A
 refusal of a flag, the config, an input or a plan line is the one the run itself
 gives, with the same code and plan line numbers, and exit 4. A missing,
@@ -889,7 +895,8 @@ what only the run can check:
 | Installed app | The device, the installed app, its version, the Git worktree (with its `package.json` and lockfile), the Xcode or Android tools and, on a physical iPhone, signing |
 
 A development build list also names the APK file when `--app` is given, and the
-saved sign-in when a `loginBlock` is configured.
+saved sign-in when a `loginBlock` is configured. Either list names the Node that
+`nodePath` names when it is configured and `QAREN_NODE` is not set.
 
 **Lines that need the model.** A development build plan may hold lines that only
 the model can read: a line the grammar does not know, an unquoted target, or a
