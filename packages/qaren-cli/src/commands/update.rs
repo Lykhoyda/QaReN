@@ -120,11 +120,9 @@ fn mode_of(cwd: &Path) -> Result<(UpdateMode, Option<&'static str>), String> {
 }
 
 /// The report for a QaReN home that cannot be used, so `--json` still answers with one document.
-pub fn home_refusal(cwd: &Path, home: PathBuf, detail: &str) -> UpdateReport {
-    let mut report = UpdateReport::new(
-        mode_of(cwd).map_or(UpdateMode::Release, |(mode, _)| mode),
-        home,
-    );
+/// The folder is not examined, so no Git step can be interrupted here and no mode is named.
+pub fn home_refusal(home: PathBuf, detail: &str) -> UpdateReport {
+    let mut report = UpdateReport::new(None, home);
     report.outcome = UpdateOutcome::Refused;
     report.error = Some(UpdateError::new(
         ErrorKind::HomeUnavailable,

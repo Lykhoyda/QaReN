@@ -57,15 +57,19 @@ function sandbox(t: TestContext) {
       env: { ...env, ...extra },
       encoding: 'utf8',
     });
-  const mark = (dir: string) =>
-    git(
+  const mark = (dir: string) => {
+    const read = git(
       dir,
       `--git-dir=${join(dir, '.git')}`,
       'config',
       '--local',
       '--get',
       'qaren.sourceInstall',
-    ).stdout.trim();
+    );
+    // Git answers 1 for a missing key; any other failure is no answer.
+    assert.equal(read.status, read.stdout === '' ? 1 : 0, read.stderr);
+    return read.stdout.trim();
+  };
   return { root, repository, checkout, install, mark };
 }
 

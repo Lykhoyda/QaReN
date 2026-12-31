@@ -223,7 +223,9 @@ impl UpdateError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateReport {
     pub schema: &'static str,
-    pub mode: UpdateMode,
+    /// Absent when the folder was not examined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<UpdateMode>,
     pub outcome: UpdateOutcome,
     pub home: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -237,7 +239,7 @@ pub struct UpdateReport {
     /// `--check`: commits on the branch that its upstream lacks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ahead: Option<usize>,
-    /// `--check` in a checkout: whether this commit's build is installed and complete.
+    /// `--check` in a marked source install: whether this commit's build is installed and complete.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,10 +255,10 @@ pub struct UpdateReport {
 }
 
 impl UpdateReport {
-    pub fn new(mode: UpdateMode, home: PathBuf) -> Self {
+    pub fn new(mode: impl Into<Option<UpdateMode>>, home: PathBuf) -> Self {
         UpdateReport {
             schema: SCHEMA,
-            mode,
+            mode: mode.into(),
             outcome: UpdateOutcome::Failed,
             home,
             before: None,

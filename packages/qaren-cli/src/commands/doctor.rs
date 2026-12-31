@@ -3826,15 +3826,18 @@ mod tests {
         );
     }
 
-    // Intent: doctor uses update's rule, so it never advises `qaren update` without the mark.
+    // Intent: doctor uses update's rule, so its source-checkout row asks for the mark first.
     #[test]
     fn an_unmarked_folder_is_skipped_before_its_commit_is_read() {
-        let s = Scratch::new("checkout-unmarked");
-        s.file(INSTALLER, "");
-        s.file(PLUGIN_MANIFEST, r#"{"version":"2.0.0"}"#);
+        let folder = crate::test_tmp::TestDir::new("qaren-doctor-unmarked");
+        for (path, content) in [(INSTALLER, ""), (PLUGIN_MANIFEST, r#"{"version":"2.0.0"}"#)] {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
         let mut runner = MockRunner::new();
         runner.expect_run("qaren.sourceInstall", CmdOutput::failed(1, ""));
-        let check = source_checkout(&mut runner, &s.0);
+        let check = source_checkout(&mut runner, &folder);
         assert_eq!(check.status, Status::Skip, "{check:?}");
         assert_eq!(
             check.detail,

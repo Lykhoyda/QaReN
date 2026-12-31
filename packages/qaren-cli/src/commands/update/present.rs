@@ -46,7 +46,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 pub fn header(report: &UpdateReport) -> String {
-    let title = match report.mode {
+    let title = match report.mode.unwrap_or(UpdateMode::Release) {
         UpdateMode::Source => "qaren update (source checkout)",
         UpdateMode::Release => "qaren update (release install · not a marked source install)",
     };
@@ -150,7 +150,8 @@ pub fn summary(report: &UpdateReport) -> String {
         .map(|b| format!("binary: {}\n", b.display()))
         .unwrap_or_default();
     let before = report.before.as_ref();
-    match (report.mode, report.outcome) {
+    let mode = report.mode.unwrap_or(UpdateMode::Release);
+    match (mode, report.outcome) {
         (UpdateMode::Source, UpdateOutcome::Updated) => format!(
             "updated qaren {} → {version} (build {build}) in {took}\n{binary}",
             before.map(|b| b.version.as_str()).unwrap_or("")

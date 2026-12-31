@@ -199,7 +199,7 @@ fn run_update(options: update::domain::UpdateOptions) -> ExitCode {
         Err(e) => {
             if options.json {
                 let named = std::env::var_os("QAREN_HOME").map(PathBuf::from).unwrap_or_default();
-                let report = update::home_refusal(&cwd, named, &e);
+                let report = update::home_refusal(named, &e);
                 return deliver("update", &present::json(&report), ExitCode::from(report.exit_code()));
             }
             eprintln!("qaren update: {e}");
