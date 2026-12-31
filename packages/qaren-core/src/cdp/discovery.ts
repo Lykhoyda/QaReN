@@ -503,8 +503,8 @@ function probeIOSPackages(): Set<string> | null {
   return probed ? ids : null;
 }
 
-// adb without a serial may read a phone this run does not own, so an open
-// device session forbids it.
+// Without ANDROID_SERIAL, which the CLI sets for an Android check, adb reads whichever device is
+// attached, and that may be a phone this run does not own. An open device session forbids it.
 function readAndroidPackages(): Set<string> | null {
   if (getActiveSession()) return null;
   return cachedPackageProbe('android', probeAndroidPackages);
@@ -632,8 +632,8 @@ export function inferPlatforms(
   readers: PlatformInferenceReaders = {},
 ): PlatformInferenceSummary {
   const iosPackages = (readers.readIOS ?? readIOSPackages)();
-  // Read at most once, and only for a page nothing else can place: adb starts a server where none
-  // runs, and names no device, so it reads whichever phone is attached.
+  // Read at most once, and only for a page that nothing else can place and that can be an Android
+  // app's: adb starts a server where none runs.
   let androidPackages: Set<string> | null | undefined;
   let iosDeviceNames: Set<string> | null | undefined;
   let androidDeviceModels: Set<string> | null | undefined;
@@ -686,7 +686,8 @@ export function inferPlatforms(
     }
 
     const bundleIdentity = targetBundleIdentity(t);
-    if (bundleIdentity && androidPackages === undefined)
+    // An Android application id has no hyphen, so Android's list cannot hold an iOS id that has one.
+    if (bundleIdentity && !bundleIdentity.includes('-') && androidPackages === undefined)
       androidPackages = (readers.readAndroid ?? readAndroidPackages)();
     const inAndroid = bundleIdentity ? (androidPackages?.has(bundleIdentity) ?? false) : false;
     const inIOS = bundleIdentity ? (iosPackages?.has(bundleIdentity) ?? false) : false;
@@ -728,12 +729,13 @@ export function inferPlatforms(
   };
 }
 
-// A run held to one iOS simulator can only select that simulator's page, so Android's app list could
-// decide nothing. Null gives the evidence of a computer without adb, which admission retries. Without
-// a device to hold it to, a page can still be an Android phone's, and only the app lists show that.
+// A run held to one iOS simulator selects only a page with that simulator's name, and only simctl can
+// prove the name. The app lists cannot: the iOS list covers every booted simulator, so the same app on
+// another one would pass for proof. Null leaves such a page unproven, which admission retries.
+// Without a device to hold it to, the app lists are all that places a page with an unknown name.
 function platformReaders(filters: SelectTargetFilters): PlatformInferenceReaders {
   return filters.platform?.toLowerCase() === 'ios' && filters.deviceName
-    ? { readAndroid: () => null }
+    ? { readAndroid: () => null, readIOS: () => null }
     : {};
 }
 

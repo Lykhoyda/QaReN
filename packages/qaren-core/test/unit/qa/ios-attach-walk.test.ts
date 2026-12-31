@@ -5,8 +5,8 @@ import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -16,12 +16,55 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import { HELD_APP, appFolder } from '../../helpers/app-folder.ts';
+import { refusesAnotherFolder, standIn } from '../../helpers/stand-in.ts';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import type { Envelope, Refusal, WireRequest } from '../../../dist/qa/wire.js';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const APP = 'com.example.synthetic';
 const UDID = '5A4DB0C5-0000-4000-8000-00000000F4CE';
+
+function standIns(dir: string) {
+  const pidFile = join(dir, 'app.pid');
+  const launches = join(dir, 'launches');
+  const read = join(dir, 'read');
+  const simulatorReads = join(dir, 'simulator-reads');
+  const adbCalls = join(dir, 'adb-calls');
+  const pidPart = `${pidFile}.partial`;
+  standIn(
+    join(dir, 'xcrun'),
+    [read, launches, pidPart, simulatorReads],
+    `case "$*" in
+  *" launchctl list")
+    pid=$(cat "${pidFile}")
+    printf 'PID\\tStatus\\tLabel\\n'
+    if kill -0 "$pid" 2>/dev/null; then printf '%s\\t0\\tUIKitApplication:${APP}[f00d][rb-legacy]\\n' "$pid"; fi
+    : > "${read}" ;;
+  "simctl launch "*)
+    echo "$*" >> "${launches}"
+    sleep 60 >/dev/null 2>&1 &
+    echo $! > "${pidPart}"
+    mv "${pidPart}" "${pidFile}" ;;
+  "simctl list devices booted -j")
+    echo read >> "${simulatorReads}"
+    exit 1 ;;
+  *) exit 1 ;;
+esac`,
+  );
+  const driver = join(dir, 'driver');
+  standIn(
+    join(dir, 'ps'),
+    [],
+    `[ "$1" = axww ] || exec /bin/ps "$@"
+echo "501 /sbin/launchd_sim"
+if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} test flow.yaml"; fi`,
+  );
+  // A walk that gets as far as the runner must not start a real one.
+  standIn(join(dir, 'xcodebuild'), [], 'exit 1');
+  // An attached Android phone that has the same app.
+  standIn(join(dir, 'adb'), [adbCalls], `echo "$*" >> "${adbCalls}"\necho 'package:${APP}'`);
+  return { pidFile, launches, read, simulatorReads, adbCalls, driver };
+}
 
 async function walk(
   t: TestContext,
@@ -31,59 +74,17 @@ async function walk(
     kept = false,
     page,
     deviceName = 'Sandbox iPhone',
+    attachBudgetMs = 50_000,
   }: {
     kept?: boolean;
     page?: 'listed' | 'answers' | 'answers a restart';
     deviceName?: string;
+    attachBudgetMs?: number;
   } = {},
   mockScenario?: WireRequest['mockScenario'],
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
-  const pidFile = join(dir, 'app.pid');
-  const launches = join(dir, 'launches');
-  const read = join(dir, 'read');
-  const simulatorReads = join(dir, 'simulator-reads');
-  const adbCalls = join(dir, 'adb-calls');
-  await writeFile(
-    join(dir, 'xcrun'),
-    `#!/bin/bash
-case "$*" in
-  *" launchctl list")
-    pid=$(cat "${pidFile}")
-    printf 'PID\\tStatus\\tLabel\\n'
-    if kill -0 "$pid" 2>/dev/null; then printf '%s\\t0\\tUIKitApplication:${APP}[f00d][rb-legacy]\\n' "$pid"; fi
-    : > "${read}" ;;
-  "simctl launch "*)
-    echo "$*" >> "${launches}"
-    sleep 60 >/dev/null 2>&1 &
-    echo $! > "${pidFile}.partial"
-    mv "${pidFile}.partial" "${pidFile}" ;;
-  "simctl list devices booted -j")
-    echo read >> "${simulatorReads}"
-    exit 1 ;;
-  *) exit 1 ;;
-esac
-`,
-    { mode: 0o755 },
-  );
-  const driver = join(dir, 'driver');
-  await writeFile(
-    join(dir, 'ps'),
-    `#!/bin/bash
-[ "$1" = axww ] || exec /bin/ps "$@"
-echo "501 /sbin/launchd_sim"
-if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} test flow.yaml"; fi
-`,
-    { mode: 0o755 },
-  );
-  // A walk that gets as far as the runner must not start a real one.
-  await writeFile(join(dir, 'xcodebuild'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
-  // An attached Android phone that has the same app.
-  await writeFile(
-    join(dir, 'adb'),
-    `#!/bin/bash\necho "$*" >> "${adbCalls}"\necho 'package:${APP}'\n`,
-    { mode: 0o755 },
-  );
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qaren-app-end-')));
+  const { pidFile, launches, read, simulatorReads, adbCalls, driver } = standIns(dir);
   const app = spawn('sleep', ['60'], { stdio: 'ignore' });
   await writeFile(pidFile, String(app.pid));
   const appPid = (): number => Number(readFileSync(pidFile, 'utf8'));
@@ -131,7 +132,7 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     runId,
     t0: Date.now(),
     walkBudgetMs: 60_000,
-    attachBudgetMs: 50_000,
+    attachBudgetMs,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks!),
     platform: 'ios',
@@ -366,14 +367,27 @@ test(
 );
 
 test(
-  'a simulator nothing can name yet is looked for again, not taken for the Android phone with the same app',
+  'a simulator nothing can name is looked for until the attach time is over, not taken for the Android phone with the same app',
   { timeout: 40_000 },
   async (t) => {
-    const run = await walk(t, { page: 'listed', deviceName: 'qa-lane' });
+    const run = await walk(t, { page: 'listed', deviceName: 'qa-lane', attachBudgetMs: 6_000 });
     await run.registered(1);
-    await run.until(() => run.simulatorReads() > 2);
-    run.cancel();
     const { result } = await run.result();
-    assert.equal(result.code, 'RUN_CANCELLED');
+    assert.equal(result.code, 'CDP_NOT_CONNECTED');
+    assert.ok(run.simulatorReads() > 2, `simctl was asked ${run.simulatorReads()} times`);
+    assert.equal(run.connections(), 0);
   },
 );
+
+// Rule for this repository's tests: a stand-in writes only into its own folder.
+test('the stand-in xcrun and adb refuse to write into another folder', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qaren-app-end-')));
+  t.after(() => rm(dir, { recursive: true }));
+  const files = standIns(dir);
+  writeFileSync(files.pidFile, '1');
+  refusesAnotherFolder(t, join(dir, 'adb'), ['devices'], files.adbCalls);
+  const xcrun = join(dir, 'xcrun');
+  refusesAnotherFolder(t, xcrun, 'simctl list devices booted -j'.split(' '), files.simulatorReads);
+  refusesAnotherFolder(t, xcrun, `simctl spawn ${UDID} launchctl list`.split(' '), files.read);
+  refusesAnotherFolder(t, xcrun, `simctl launch ${UDID} ${APP}`.split(' '), files.launches);
+});

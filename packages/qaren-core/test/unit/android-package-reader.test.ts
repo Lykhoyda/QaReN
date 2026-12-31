@@ -1,13 +1,10 @@
-// Invariant: adb without a serial starts a server and may read a phone the run does not own, so the
-// installed-app list is read only while no device session is open, only for a page nothing else can
-// place, and never for a run on an iOS simulator.
+// Invariant: adb starts a server and, unless ANDROID_SERIAL names a device, may read a phone the run does
+// not own. So the installed-app list is read only while no device session is open, only for a page that
+// nothing else can place and that can be an Android app's, and never for a run on an iOS simulator.
 import '../helpers/private-tmp.ts';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,16 +13,19 @@ import {
 } from '../../dist/agent-device-wrapper.js';
 import {
   clearPackageProbeCache,
+  discover,
   discoverExactPort,
   inferPlatforms,
 } from '../../dist/cdp/discovery.js';
+import { startFakeCDP } from '../helpers/fake-cdp-server.js';
+import { refusesAnotherFolder, standIn } from '../helpers/stand-in.ts';
 
-const bin = mkdtempSync(join(tmpdir(), 'qaren-adb-'));
+const bin = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-adb-')));
 const adbCalls = join(bin, 'calls');
-writeFileSync(
+standIn(
   join(bin, 'adb'),
-  `#!/bin/sh\necho "$*" >> '${adbCalls}'\nprintf 'package:com.android.settings\\npackage:com.example.shop\\n'\n`,
-  { mode: 0o755 },
+  [adbCalls],
+  `echo "$*" >> '${adbCalls}'\nprintf 'package:com.android.settings\\npackage:com.example.shop\\n'`,
 );
 
 function inferShop() {
@@ -51,6 +51,11 @@ function standInAdb(t: TestContext) {
 }
 const adbAsked = () => (existsSync(adbCalls) ? readFileSync(adbCalls, 'utf8') : '');
 
+// Rule for this repository's tests: a stand-in writes only into its own folder.
+test('the stand-in adb refuses to write into another folder', (t) => {
+  refusesAnotherFolder(t, join(bin, 'adb'), ['devices'], adbCalls);
+});
+
 test('the Android app list is read only while no device session is open', (t) => {
   standInAdb(t);
 
@@ -70,8 +75,7 @@ test('the Android app list is read only while no device session is open', (t) =>
   assert.equal(adbAsked(), 'shell pm list packages\n');
 });
 
-// An iOS check started an adb server and read an attached phone's app list for a page that named its iPhone.
-test('pages placed by their name, or without an app id, leave adb alone', (t) => {
+test('pages placed by their name, or that no Android app can have, leave adb alone', (t) => {
   standInAdb(t);
   const summary = inferPlatforms(
     [
@@ -79,12 +83,17 @@ test('pages placed by their name, or without an app id, leave adb alone', (t) =>
       { id: '2', description: 'com.example.shop', deviceName: 'sdk_gphone64_arm64 - 16 - API 36' },
       { id: '3', description: 'com.example.shop', deviceName: 'qa-lane' },
       { id: '4', description: 'React Native Bridgeless', deviceName: 'Office Phone' },
+      { id: '5', description: 'com.my-app.shop', deviceName: 'Office Phone' },
+      { id: '6', description: 'com.my-app.other', deviceName: 'Office Phone' },
     ] as never,
-    { readIOS: () => null, readIOSDeviceNames: () => new Set(['qa-lane']) },
+    {
+      readIOS: () => new Set(['com.my-app.shop']),
+      readIOSDeviceNames: () => new Set(['qa-lane']),
+    },
   );
   assert.deepEqual(
     summary.targets.map(({ confidence }) => confidence),
-    ['probed', 'probed', 'probed', 'defaulted'],
+    ['probed', 'probed', 'probed', 'defaulted', 'probed', 'defaulted'],
   );
   assert.equal(summary.readers.androidPackages, 'not_consumed');
   assert.equal(adbAsked(), '');
@@ -105,44 +114,53 @@ test('a page only the app lists can place still asks adb, and an app on both sid
   assert.equal(adbAsked(), 'shell pm list packages\n');
 });
 
-test('a run on an iOS simulator reads no Android app list, whatever the page is called', async (t) => {
+test('a run on an iOS simulator is placed by its name alone, not by an app list', async (t) => {
   standInAdb(t);
-  const metro = createServer((_request, response) => {
-    response.end(
-      JSON.stringify([
-        {
-          id: 'page-1',
-          title: 'com.example.shop (qa-lane)',
-          appId: 'com.example.shop',
-          description: 'React Native Bridgeless [C++ connection]',
-          deviceName: 'qa-lane',
-          vm: 'Hermes',
-          webSocketDebuggerUrl: `ws://127.0.0.1:${port}/page-1`,
-        },
-      ]),
-    );
+  // Another simulator, which has the same app, is the only one simctl lists.
+  const simulators = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-simctl-')));
+  t.after(() => rmSync(simulators, { recursive: true, force: true }));
+  const booted = { devices: { iOS: [{ udid: 'SIM-2', name: 'other-lane', state: 'Booted' }] } };
+  standIn(
+    join(simulators, 'xcrun'),
+    [],
+    `case "$*" in
+  "simctl list devices booted -j") echo '${JSON.stringify(booted)}' ;;
+  "simctl listapps SIM-2") printf '{\\n    "com.example.shop" =     {\\n' ;;
+  *) exit 1 ;;
+esac`,
+  );
+  process.env.PATH = `${simulators}:${process.env.PATH}`;
+  // The general search looks at Metro's usual ports too, where another run's Metro may answer.
+  const ports = process.env.RN_CDP_DISCOVERY_PORTS;
+  process.env.RN_CDP_DISCOVERY_PORTS = '';
+  t.after(() => {
+    if (ports === undefined) delete process.env.RN_CDP_DISCOVERY_PORTS;
+    else process.env.RN_CDP_DISCOVERY_PORTS = ports;
   });
-  metro.listen(0, '127.0.0.1');
-  await once(metro, 'listening');
+  const metro = await startFakeCDP(0, {
+    targets: [
+      {
+        id: 'page-1',
+        title: 'com.example.shop (qa-lane)',
+        appId: 'com.example.shop',
+        description: 'React Native Bridgeless [C++ connection]',
+        deviceName: 'qa-lane',
+        vm: 'Hermes',
+      },
+    ],
+  });
   t.after(() => metro.close());
-  const { port } = metro.address() as AddressInfo;
+  const app = { platform: 'ios', bundleId: 'com.example.shop' };
 
-  const onSimulator = await discoverExactPort(port, {
-    platform: 'ios',
-    bundleId: 'com.example.shop',
-    deviceName: 'qa-lane',
-  });
+  for (const search of [discoverExactPort, discover]) {
+    const onSimulator = await search(metro.port, { ...app, deviceName: 'qa-lane' });
+    assert.equal(onSimulator.errorCode, 'PLATFORM_TARGET_NOT_FOUND', search.name);
+    assert.equal(onSimulator.candidates?.[0]?.platformInference, 'defaulted', search.name);
+  }
   assert.equal(adbAsked(), '');
-  // The same evidence as on a computer without adb, which the walk retries.
-  assert.equal(onSimulator.errorCode, 'PLATFORM_TARGET_NOT_FOUND');
-  assert.equal(onSimulator.inference?.readers.androidPackages, 'null');
-  assert.equal(onSimulator.inference?.targets[0]?.confidence, 'defaulted');
 
-  // Without a simulator to hold it to, the page can still be an Android phone's.
-  const anyDevice = await discoverExactPort(port, {
-    platform: 'ios',
-    bundleId: 'com.example.shop',
-  });
+  // Without a simulator to hold it to, only the app lists can place the page, and both have the app.
+  const anyDevice = await discoverExactPort(metro.port, app);
   assert.equal(adbAsked(), 'shell pm list packages\n');
-  assert.equal(anyDevice.candidates?.[0]?.platform, 'android');
+  assert.equal(anyDevice.candidates?.[0]?.platformInference, 'ambiguous');
 });
