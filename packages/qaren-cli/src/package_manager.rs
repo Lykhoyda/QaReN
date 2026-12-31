@@ -159,23 +159,32 @@ fn package_json_field(project_root: &Path) -> Result<Option<String>, Failure> {
 }
 
 // The pnpm version that the app, or else its workspace, names in `packageManager`; the nearest field decides. Read as
-// data: the value goes into a file that Corepack reads, so only a plain version counts.
-pub(crate) fn pnpm_named(project_root: &Path) -> Option<String> {
+// data: the value goes into a file that Corepack reads, so only a plain version counts. A package.json that cannot be
+// read or parsed leaves the choice unknown: a farther field must not stand in for it.
+pub(crate) fn pnpm_named(project_root: &Path) -> Result<Option<String>, String> {
     let top = crate::node_pin::workspace_root(project_root);
-    let field = project_root
-        .ancestors()
-        .take_while(|dir| dir.starts_with(top))
-        .find_map(|dir| {
-            let raw = read_file(&dir.join("package.json")).ok()?;
-            let mut value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-            value.get_mut("packageManager").map(serde_json::Value::take)
-        })?;
-    let version = field.as_str()?.strip_prefix("pnpm@")?;
-    let plain = version.starts_with(|c: char| c.is_ascii_digit())
-        && version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
-    plain.then(|| version.to_string())
+    for dir in project_root.ancestors().take_while(|dir| dir.starts_with(top)) {
+        let path = dir.join("package.json");
+        let raw = match read_file(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot read {}: {}", path.display(), read_error(&e))),
+        };
+        let value: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|_| format!("{} is not valid JSON", path.display()))?;
+        let Some(field) = value.get("packageManager") else {
+            continue;
+        };
+        let version = field.as_str().and_then(|text| text.strip_prefix("pnpm@"));
+        let plain = version.filter(|version| {
+            version.starts_with(|c: char| c.is_ascii_digit())
+                && version
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        });
+        return Ok(plain.map(str::to_string));
+    }
+    Ok(None)
 }
 
 // The nearest lockfile of this name above the app folder, up to and including the repository root.
@@ -1422,7 +1431,7 @@ fn stand_ins(project_root: &Path) -> Vec<(String, &'static str)> {
 }
 
 // What QaReN sets on the children of an app, in lower case: hiding such a name would take the setting away again.
-const SET_BY_QAREN: [&str; 26] = [
+const SET_BY_QAREN: [&str; 27] = [
     "adb_local_transport_max_port",
     "adb_server_socket",
     "adb_vendor_keys",
@@ -1432,6 +1441,7 @@ const SET_BY_QAREN: [&str; 26] = [
     "corepack_enable_auto_pin",
     "corepack_enable_download_prompt",
     "corepack_enable_network",
+    "corepack_enable_project_spec",
     "debug",
     "excluded_archs",
     "expo_no_telemetry",
@@ -1685,10 +1695,16 @@ pub fn check_registry_auth(
 
 #[cfg(test)]
 mod tests {
-    use super::pnpm_named;
+    use super::{check_listed_names, pnpm_named, Manager};
     use crate::test_tmp::TestDir;
 
-    // Plan row R6: which `packageManager` field names the pnpm that doctor tries.
+    // A listed name can be hidden from a child, which would undo what doctor sets on its pnpm test.
+    #[test]
+    fn pnpm_listed_names_cannot_take_the_corepack_project_setting() {
+        let listed = ["COREPACK_ENABLE_PROJECT_SPEC".to_string()];
+        assert!(check_listed_names(Manager::Pnpm, &listed).is_err());
+    }
+
     #[test]
     fn pnpm_named_takes_the_nearest_plain_version_up_to_the_workspace_root() {
         let root = TestDir::new("qaren-pnpm-named");
@@ -1704,16 +1720,17 @@ mod tests {
             std::fs::write(dir.join("package.json"), body).unwrap();
         };
 
+        let named_for_app = || pnpm_named(&app).unwrap();
         package(&app, r#"{"name":"app"}"#);
         package(&root, r#"{"packageManager":"pnpm@9.0.0"}"#);
         package(&workspace, r#"{"name":"repo"}"#);
-        assert_eq!(pnpm_named(&app), None);
+        assert_eq!(named_for_app(), None);
 
         package(&workspace, r#"{"packageManager":"pnpm@10.34.5"}"#);
-        assert_eq!(pnpm_named(&app).as_deref(), Some("10.34.5"));
+        assert_eq!(named_for_app().as_deref(), Some("10.34.5"));
 
         package(&app, r#"{"packageManager":"pnpm@11.5.2"}"#);
-        assert_eq!(pnpm_named(&app).as_deref(), Some("11.5.2"));
+        assert_eq!(named_for_app().as_deref(), Some("11.5.2"));
 
         for named in [
             r#""pnpm@^11""#,
@@ -1722,7 +1739,21 @@ mod tests {
             r#""npm@11.6.0""#,
         ] {
             package(&app, &format!(r#"{{"packageManager":{named}}}"#));
-            assert_eq!(pnpm_named(&app), None, "{named}");
+            assert_eq!(named_for_app(), None, "{named}");
         }
+
+        // The workspace still names a version, which must not stand in for a file nobody could read.
+        package(&app, "{");
+        let cause = pnpm_named(&app).unwrap_err();
+        assert!(cause.ends_with("apps/app/package.json is not valid JSON"), "{cause}");
+        std::fs::remove_file(app.join("package.json")).unwrap();
+        std::fs::create_dir(app.join("package.json")).unwrap();
+        let cause = pnpm_named(&app).unwrap_err();
+        assert!(cause.ends_with("apps/app/package.json: not a regular file"), "{cause}");
+        std::fs::remove_dir(app.join("package.json")).unwrap();
+        assert_eq!(named_for_app().as_deref(), Some("10.34.5"));
+        package(&workspace, "[");
+        let cause = pnpm_named(&app).unwrap_err();
+        assert!(cause.ends_with("repo/package.json is not valid JSON"), "{cause}");
     }
 }

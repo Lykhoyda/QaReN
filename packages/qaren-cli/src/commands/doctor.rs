@@ -992,14 +992,23 @@ fn tool(
 
 // pnpm is tried outside the app, in a folder that holds only what QaReN writes. The empty workspace file ends pnpm's
 // search upward.
-fn pnpm_probe_folder(qaren_home: &Path, version: Option<&str>) -> std::io::Result<PathBuf> {
+fn pnpm_probe_folder(qaren_home: &Path, version: Option<&str>) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let folder = qaren_home.join(format!("pnpm-probe-{}-{nanos}", std::process::id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .map_err(|error| {
+            format!(
+                "cannot make a test folder in {} ({})",
+                qaren_home.display(),
+                error.kind()
+            )
+        })?;
     let mut package = serde_json::json!({ "private": true });
     if let Some(version) = version {
         package["packageManager"] = format!("pnpm@{version}").into();
@@ -1007,10 +1016,25 @@ fn pnpm_probe_folder(qaren_home: &Path, version: Option<&str>) -> std::io::Resul
     let written = std::fs::write(folder.join("package.json"), package.to_string())
         .and_then(|()| std::fs::write(folder.join("pnpm-workspace.yaml"), ""));
     if let Err(error) = written {
-        let _ = std::fs::remove_dir_all(&folder);
-        return Err(error);
+        let mut reason = format!("cannot write the test folder ({})", error.kind());
+        if let Err(left) = remove_probe_folder(&folder) {
+            reason = format!("{reason}; {left}");
+        }
+        return Err(reason);
     }
     Ok(folder)
+}
+
+// Nothing else removes this folder, so a failed removal is reported. One that is already gone is clean.
+fn remove_probe_folder(folder: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "the test folder {} was not removed ({})",
+            folder.display(),
+            error.kind()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) -> Check {
@@ -1022,17 +1046,22 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) 
             "put an installed pnpm executable on PATH",
         );
     }
-    let version = crate::package_manager::pnpm_named(project_root);
+    let not_tested = |reason: String, fix: &str| {
+        Check::warn(
+            "pnpm-source",
+            format!("{detail}; pnpm was not tested: {reason}"),
+            fix,
+        )
+    };
+    let version = match crate::package_manager::pnpm_named(project_root) {
+        Ok(version) => version,
+        Err(reason) => return not_tested(reason, "fix that package.json, then re-run qaren doctor"),
+    };
     let folder = match pnpm_probe_folder(qaren_home, version.as_deref()) {
         Ok(folder) => folder,
-        Err(error) => {
-            return Check::warn(
-                "pnpm-source",
-                format!(
-                    "{detail}; pnpm was not tested: cannot make a test folder in {} ({})",
-                    qaren_home.display(),
-                    error.kind()
-                ),
+        Err(reason) => {
+            return not_tested(
+                reason,
                 "make sure the QaReN home exists and is writable, then re-run qaren doctor",
             )
         }
@@ -1041,18 +1070,20 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) 
         .env("COREPACK_ENABLE_NETWORK", "0")
         .env("COREPACK_ENABLE_AUTO_PIN", "0");
     let mut detail = detail;
+    // Without the setting Corepack takes a version from the folders above. A named version needs it unset, also when
+    // the caller's environment has it, or Corepack ignores that version too.
     if version.is_none() {
-        // Without this Corepack takes a version from the folders above. It must stay unset when a version is named,
-        // or Corepack ignores that one too.
         spec = spec.env("COREPACK_ENABLE_PROJECT_SPEC", "0");
         detail.push_str(
             "; the app names no pnpm version, so this computer's default pnpm was tested",
         );
+    } else {
+        spec = spec.env_remove("COREPACK_ENABLE_PROJECT_SPEC");
     }
     let probe = pnpm::prove_group(runner, &spec, 1, spec.timeout_seconds);
-    let _ = std::fs::remove_dir_all(&folder);
+    let removed = remove_probe_folder(&folder);
     let output = &probe.attempts[0].output;
-    match probe.outcome {
+    let check = match probe.outcome {
         pnpm::GroupOutcome::Proved => Check::pass("pnpm-source", detail),
         pnpm::GroupOutcome::Unproven => Check::warn(
             "pnpm-source",
@@ -1069,7 +1100,15 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) 
             format!("{detail}; PNPM_PROBE_TIMED_OUT: the exec probe timed out after {} ms and proved nothing about process groups; the host is likely busy", output.duration_ms),
             "re-run qaren doctor when the machine is less loaded; qaren check retries this probe with longer bounds before refusing",
         ),
-    }
+    };
+    let Err(left) = removed else {
+        return check;
+    };
+    let fix = match check.fix {
+        Some(fix) => format!("{fix}; remove that folder"),
+        None => "remove that folder, then re-run qaren doctor".to_string(),
+    };
+    Check::warn("pnpm-source", format!("{}; {left}", check.detail), fix)
 }
 
 fn disk(runner: &mut dyn Runner, cwd: &Path, home: &Path) -> Check {
@@ -2814,7 +2853,6 @@ mod tests {
             .contains(&("COREPACK_ENABLE_AUTO_PIN".into(), "0".into())));
     }
 
-    // Plan row R10: the row says which pnpm it tested, and starts none without a QaReN home.
     #[test]
     fn pnpm_source_says_which_pnpm_it_tested() {
         const DEFAULT: &str =

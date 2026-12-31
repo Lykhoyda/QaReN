@@ -17,15 +17,16 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-// Plan rows R5 and R9: doctor tries pnpm in a folder of its own, and nothing above that folder counts.
+// Intent: doctor tries pnpm in a folder of its own, where nothing above counts, and says when it could not remove it.
 #[test]
 fn doctor_tries_pnpm_in_a_folder_of_its_own() {
-    for (app_package, probe_package) in [
-        ("{}", r#"{"private":true}"#),
-        (
-            r#"{"packageManager":"pnpm@11.5.2"}"#,
-            r#"{"packageManager":"pnpm@11.5.2","private":true}"#,
-        ),
+    const SEEN: [&str; 6] = ["folder", "files", "yaml", "package", "workspace", "spec"];
+    let default = serde_json::json!({"private": true});
+    let named = serde_json::json!({"packageManager": "pnpm@11.5.2", "private": true});
+    for (app_package, probe_package, caller_spec, child_spec, stays) in [
+        ("{}", &default, "1", "0", false),
+        (r#"{"packageManager":"pnpm@11.5.2"}"#, &named, "0", "unset", false),
+        ("{}", &default, "1", "0", true),
     ] {
         let root = common::temp_repo();
         let app = root.join("test-app");
@@ -37,30 +38,62 @@ fn doctor_tries_pnpm_in_a_folder_of_its_own() {
         let bin = root.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let pnpm = bin.join("pnpm");
-        let seen = root.join("seen");
-        std::fs::write(
-            &pnpm,
-            format!(
-                r#"#!/bin/sh
+        // The stand-in writes only into the folder named in it, and stops if that folder or a file is a link.
+        let stand_in = format!(
+            r#"#!/bin/sh
 if [ "$1" = --version ]; then
   printf '11.5.2\n'
   exit 0
 fi
-pwd -P > '{seen}.folder'
-ls -A > '{seen}.files'
-cat package.json > '{seen}.package'
+here='{here}'
+[ "$(cd -P -- "$here" && pwd -P)" = "$here" ] || exit 97
+for name in {names}; do [ ! -L "$here/seen.$name" ] || exit 97; done
+pwd -P > "$here/seen.folder"
+ls -A > "$here/seen.files"
+if [ -f pnpm-workspace.yaml ] && [ ! -L pnpm-workspace.yaml ] && [ ! -s pnpm-workspace.yaml ]; then
+  echo empty
+else
+  echo other
+fi > "$here/seen.yaml"
+cat package.json > "$here/seen.package"
 above=$(pwd -P)
 while [ "$above" != / ] && [ ! -f "$above/pnpm-workspace.yaml" ]; do above=${{above%/*}}; above=${{above:-/}}; done
-printf '%s\n' "$above" > '{seen}.workspace'
+printf '%s\n' "$above" > "$here/seen.workspace"
+printf '%s\n' "${{COREPACK_ENABLE_PROJECT_SPEC-unset}}" > "$here/seen.spec"
+if [ -e "$here/stays" ]; then chmod 500 .; fi
 if [ "$1" = --silent ]; then shift; fi
 shift
 exec "$@"
 "#,
-                seen = seen.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+            here = root.display(),
+            names = SEEN.join(" ")
+        );
+        // A child writes the stand-in: a handle of this process could leak into another child and keep the file busy.
+        let written = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#])
+            .arg(&pnpm)
+            .arg(stand_in)
+            .status();
+        assert!(written.unwrap().success());
+
+        // Intent: a test stand-in never writes outside its own folder.
+        let elsewhere = common::temp_dir("qaren-pnpm-elsewhere");
+        for name in SEEN {
+            let link = root.join(format!("seen.{name}"));
+            symlink(elsewhere.join(name), &link).unwrap();
+            let refused = Command::new(&pnpm)
+                .args(["exec", "true"])
+                .current_dir(&app)
+                .status()
+                .unwrap();
+            assert_eq!(refused.code(), Some(97), "{name}");
+            assert!(!elsewhere.join(name).exists(), "{name}");
+            std::fs::remove_file(link).unwrap();
+        }
+
+        if stays {
+            std::fs::write(root.join("stays"), "").unwrap();
+        }
         let config = root.join("config.yaml");
         std::fs::write(&config, "appId: com.example.fixture\n").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
@@ -69,6 +102,7 @@ exec "$@"
             .current_dir(&app)
             .env("HOME", root.join("home"))
             .env("QAREN_HOME", &qaren_home)
+            .env("COREPACK_ENABLE_PROJECT_SPEC", caller_spec)
             .env(
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -82,7 +116,6 @@ exec "$@"
             .iter()
             .find(|row| row["id"] == "pnpm-source")
             .unwrap();
-        assert_eq!(row["status"], "pass", "{row}");
         let said = |what: &str| {
             std::fs::read_to_string(root.join(format!("seen.{what}")))
                 .unwrap()
@@ -91,11 +124,25 @@ exec "$@"
         };
         let folder = std::path::PathBuf::from(said("folder"));
         assert_eq!(folder.parent(), Some(qaren_home.as_path()));
-        assert_eq!(said("files"), "package.json\npnpm-workspace.yaml");
-        assert_eq!(said("package"), probe_package);
         assert_eq!(said("workspace"), said("folder"));
-        assert!(!folder.exists());
+        assert_eq!(said("files"), "package.json\npnpm-workspace.yaml");
+        assert_eq!(said("yaml"), "empty");
+        let written: serde_json::Value = serde_json::from_str(&said("package")).unwrap();
+        assert_eq!(&written, probe_package);
+        assert_eq!(said("spec"), child_spec);
         assert_eq!(std::fs::read_to_string(&package).unwrap(), app_package);
+        if stays {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(row["status"], "warn", "{row}");
+            let detail = row["detail"].as_str().unwrap();
+            assert!(
+                detail.contains(&format!("the test folder {} was not removed", folder.display())),
+                "{detail}"
+            );
+        } else {
+            assert_eq!(row["status"], "pass", "{row}");
+            assert!(!folder.exists());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }
