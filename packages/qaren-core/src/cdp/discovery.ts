@@ -503,8 +503,8 @@ function probeIOSPackages(): Set<string> | null {
   return probed ? ids : null;
 }
 
-// adb without a serial may read a phone this run does not own, so an open
-// device session forbids it.
+// Without ANDROID_SERIAL, which the CLI sets for an Android check, adb reads whichever device is
+// attached, and that may be a phone this run does not own. An open device session forbids it.
 function readAndroidPackages(): Set<string> | null {
   if (getActiveSession()) return null;
   return cachedPackageProbe('android', probeAndroidPackages);
@@ -583,24 +583,12 @@ function sides(ios: boolean, android: boolean): 'neither' | 'ios_only' | 'androi
 }
 
 /**
- * B116 (D639): look up each target's description against BOTH iOS simctl and
- * Android adb installed-package sets. If present in only one, tag that
- * platform. If present in both (same bundleId installed on both devices),
- * we can't disambiguate from bundleId alone — leave the target ambiguous
- * (callers must pass `targetId` or `bundleId` + `platform`).
- * If present in neither (or lookup failed), fall back to iOS (matches prior
- * behavior — iOS-first bias).
- *
- * Readers are injectable for unit testing without spawning subprocesses.
- */
-/**
  * B131 (D660): infer platform from Metro's `deviceName` field when present.
  * Metro 0.76+ includes this in /json/list (e.g. `"iPhone 17 Pro"` or
  * `"sdk_gphone16k_arm64 - 17 - API 37"`). Deterministic and survives the
  * ambiguous-bundle case where the same appId is installed on both platforms
- * (which defeats the B116 package-list inference). Returns null if the name
- * doesn't match either platform convention; caller falls back to package-list
- * inference.
+ * (which defeats the app lists). Returns null if the name doesn't match either
+ * platform convention; `inferPlatforms` then goes on to the device inventories.
  */
 export function inferPlatformFromDeviceName(
   deviceName: string | undefined,
@@ -631,8 +619,10 @@ export function inferPlatforms(
   targets: HermesTarget[],
   readers: PlatformInferenceReaders = {},
 ): PlatformInferenceSummary {
-  const androidPackages = (readers.readAndroid ?? readAndroidPackages)();
   const iosPackages = (readers.readIOS ?? readIOSPackages)();
+  // Read at most once, and only for a page that nothing else can place and that can be an Android
+  // app's: adb starts a server where none runs.
+  let androidPackages: Set<string> | null | undefined;
   let iosDeviceNames: Set<string> | null | undefined;
   let androidDeviceModels: Set<string> | null | undefined;
   const bootedIOSNames = () =>
@@ -645,7 +635,7 @@ export function inferPlatforms(
     // B131 (D660): deviceName is the most reliable signal when present.
     // It's deterministic (doesn't depend on adb/simctl running) and correct
     // even when the same bundleId is installed on both iOS and Android
-    // (the exact case B116 marks `ambiguousPlatform`).
+    // (the exact case the app lists leave ambiguous).
     const fromDeviceName = inferPlatformFromDeviceName(t.deviceName);
     if (fromDeviceName) {
       t.platform = fromDeviceName;
@@ -684,6 +674,9 @@ export function inferPlatforms(
     }
 
     const bundleIdentity = targetBundleIdentity(t);
+    // An Android application id has no hyphen, so Android's list cannot hold an iOS id that has one.
+    if (bundleIdentity && !bundleIdentity.includes('-') && androidPackages === undefined)
+      androidPackages = (readers.readAndroid ?? readAndroidPackages)();
     const inAndroid = bundleIdentity ? (androidPackages?.has(bundleIdentity) ?? false) : false;
     const inIOS = bundleIdentity ? (iosPackages?.has(bundleIdentity) ?? false) : false;
 
@@ -700,8 +693,6 @@ export function inferPlatforms(
       t.ambiguousPlatform = true;
       t.platformInference = 'ambiguous';
     } else {
-      // No information (adb/simctl both failed, or target bundle unknown) —
-      // default to iOS to preserve prior behavior for iOS-only setups.
       t.platform = 'ios';
       t.platformInference = 'defaulted';
     }
@@ -722,6 +713,16 @@ export function inferPlatforms(
     },
     targets: evidence,
   };
+}
+
+// A run held to one iOS simulator selects only a page with that simulator's name, and only simctl can
+// prove the name. The app lists cannot: the iOS list covers every booted simulator, so the same app on
+// another one would pass for proof. Null leaves such a page unproven, which admission retries.
+// Without a device to hold it to, the app lists are all that places a page with an unknown name.
+function platformReaders(filters: SelectTargetFilters): PlatformInferenceReaders {
+  return filters.platform?.toLowerCase() === 'ios' && filters.deviceName
+    ? { readAndroid: () => null, readIOS: () => null }
+    : {};
 }
 
 export type TargetSelectionErrorCode =
@@ -1108,7 +1109,7 @@ export async function discoverExactPort(
       return false;
     }
   });
-  const inference = inferPlatforms(validTargets);
+  const inference = inferPlatforms(validTargets, platformReaders(filters));
   const { targets, warning, errorCode } = selectTarget(validTargets, filters);
   if (errorCode) {
     // Value-free: same comparisons selectTarget makes, never read back by selection.
@@ -1196,7 +1197,7 @@ export async function discover(
 
   const validTargets = attached.find((pp) => pp.port === metroPort)!.targets;
 
-  inferPlatforms(validTargets);
+  inferPlatforms(validTargets, platformReaders(filters));
 
   const {
     targets: sorted,
