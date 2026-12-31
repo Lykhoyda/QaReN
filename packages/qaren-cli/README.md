@@ -3960,7 +3960,15 @@ An overlay whose React host, matched by its own testID, has `pointerEvents`
 passes through it. A `box-none` host's own children are still judged as covers
 in their own right. When no positive band remains, or the selected band cannot
 host a drag, and the clip centre is covered, QaReN takes one platform-presence
-capture to match the cover to its React host. A cover proven to take touches
+capture to match the cover to its React host. The empty `Toolbar` that iOS 27.2 lists
+over each whole page of a native stack is no such cover: when nothing else that QaReN
+counts as a cover lies over the list it would drag, the drag goes out without that
+capture. The view must have the native type and the testID `Toolbar`, contain the area
+to drag and hold nothing over it, and React must have answered in full without a view of
+that testID; an installed release build has no React to ask. Any other touchable view over
+the list, also a small button, still brings the capture; plain text does not. A touchable
+view that iOS lists before the list brings it too, where it may stand in a window over the
+app's. A cover proven to take touches
 refuses before dispatch with `SCROLL_CONTAINER_UNREACHABLE`, cause
 `scroll_container_unreachable`, and `scrollBand.status: "unreachable"`,
 suggesting a scroll-until target or removing the step. A cover that stays
@@ -6175,8 +6183,8 @@ Anything else of that layer over the list, such as a player docked above the bar
 exhausts the band. A childless `Toolbar` also qualifies,
 but a childless `Other` remains a potential dim layer. Controls, partial covers,
 touch-opaque hosts, and containers with overlapping or frameless descendants
-remain covers. This exception makes no live hit reads and does not change plain
-Scroll or Android.
+remain covers. This exception makes no live hit reads and does not change Android. A
+plain Scroll ignores only the [empty `Toolbar` of iOS](#occluded-taps-and-focus).
 Quoted targets use the ordinary capture and benefit from this rule on iOS 27.2.
 Unquoted phrase targets retain their presence capture: a toolbar containing a
 childless full-size `Other` can still exhaust the band because that child cannot

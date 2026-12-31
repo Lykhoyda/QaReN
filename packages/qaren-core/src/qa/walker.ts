@@ -10464,6 +10464,8 @@ async function walkBlockScoped(
                   before.screen,
                   verticalScroll(item.direction),
                   deps.platform,
+                  // An installed release build has no React view that a later read could prove a cover.
+                  deps.releaseApp ? { hosts: [], complete: true } : undefined,
                 );
                 if (plainBand.unproven && !scrollPresenceRead) {
                   const proven = await presenceRecapture(item);

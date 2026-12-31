@@ -2048,6 +2048,7 @@ export function foreignNodesOnBand(
   band: NonNullable<NativeNode['rect']>,
   screen: Screen,
   leaveOut?: LeaveOut,
+  isText = (other: Element) => other.kind === 'text',
 ): Element[] {
   const lineage = ancestorsOf(container);
   return screen.elements.filter((other) => {
@@ -2056,7 +2057,7 @@ export function foreignNodesOnBand(
       other === container ||
       other.offscreen ||
       !other.hittable ||
-      other.kind === 'text' ||
+      isText(other) ||
       isWindow(other) ||
       lineage.includes(other) ||
       ancestorsOf(other).includes(container)
@@ -2741,7 +2742,7 @@ function selectPlainScrollBand(
   };
   // Every clear band by area first; a drag across an unproven cover only once none of them fits.
   let verdict: PlainScrollBand | undefined;
-  const through: PlainScrollBand[] = [];
+  const through: typeof unproven = [];
   for (const candidate of candidates.sort(byArea)) {
     const { clipped, ...selection } = candidate;
     if (fits(candidate.band)) return { ...selection, distance };
@@ -2755,15 +2756,47 @@ function selectPlainScrollBand(
         ? clearOfFrontOverlays(candidate.container, clipped, screen, true, takesTouches)
         : undefined;
     if (across && fits(across))
-      through.push({ ...selection, band: across, distance, unproven: true });
+      through.push({ ...candidate, band: across, distance, unproven: true });
     // The largest band's verdict stands when no band can host the drag.
     verdict ??= corridor
       ? { status: 'too-small', band: candidate.band }
       : { status: 'unreachable', band: clipped, container: candidate.container };
   }
-  for (const { clipped: _clipped, ...selection } of unproven.sort(byArea))
+  for (const selection of unproven.sort(byArea))
     if (fits(selection.band)) through.push({ ...selection, distance, unproven: true });
-  return through[0] ?? verdict ?? unreachable ?? { status: 'too-small', band: unproven[0].band };
+  if (!through.length)
+    return verdict ?? unreachable ?? { status: 'too-small', band: unproven[0].band };
+  const { clipped, ...chosen } = through[0];
+  // A band shorter than the clip was cut by a proven cover, and the receipt has to say so.
+  const uncut = sameRect(chosen.band, clipped);
+  if (platform !== 'ios' || !uncut || !onlyEmptyToolbars(chosen, screen, layout)) return chosen;
+  return { ...chosen, unproven: undefined, status: 'clear' };
+}
+
+// iOS 27.2 lists an empty Toolbar of its own over every page of a stack. No read can prove it a cover, so it alone is no
+// reason for the slower platform-presence read. Only React's full answer tells it from an app's own Toolbar.
+function onlyEmptyToolbars(
+  { container, band }: PlainScrollBand,
+  screen: Screen,
+  layout: ReactHostEvidence | undefined,
+): boolean {
+  const react = layout ?? screen.reactHostEvidence;
+  if (!react?.complete || react.hosts.some((host) => host.testID === 'Toolbar')) return false;
+  const at = screen.elements.indexOf(container!);
+  const page = ancestorsOf(container!).slice(0, -1);
+  // The ordinary read lists the app's windows top first, the slower one top last. So a view before the list is certain to
+  // lie behind it only where both share a view below the application.
+  const behind = (other: Element) =>
+    screen.elements.indexOf(other) < at && ancestorsOf(other).some((view) => page.includes(view));
+  // A React role such as header makes a pressable view a text here, but the slower read goes by the native type.
+  const isText = (other: Element) => (other.nativeKind ?? other.kind) === 'text';
+  return foreignNodesOnBand(container!, band!, screen, undefined, isText).every(
+    (other) =>
+      behind(other) ||
+      (nativeTypeOf(other) === 'Toolbar' &&
+        other.testID === 'Toolbar' &&
+        emptyLayer(other, elementFrame(other)!, band!, screen)),
+  );
 }
 
 // Where a scroll-until drag starts before any front-overlay cut: the target's clearance band, or the
