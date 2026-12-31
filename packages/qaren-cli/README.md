@@ -11463,7 +11463,8 @@ What stays unprotected:
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
   than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s. With
   `check --pace`, a listed text that shows and goes only while QaReN holds a screen can be
-  in the clip unseen. That includes a toast: a short one stays for about 2 s.
+  in the clip unseen. That includes a toast, which QaReN reads once for each screen read: a
+  short one stays for about 2 s.
 - On iOS, a name that is drawn but missing from the phone's accessibility information: a Text
   with a different accessibility label, inside a parent with its own label, or hidden from
   accessibility. In check runs on Android 16, QaReN saw the name in each of these cases and
@@ -11494,10 +11495,9 @@ What the list costs:
   the clip back.
 - One screen read that does not finish keeps the clip back, even when no listed text was
   on screen. On Android, so does one toast that QaReN cannot read, whatever it says.
-- On Android, reading the toasts makes each screen read a little longer: about 7 ms in check
-  runs on Android 16. On a busy device QaReN waits up to 1.5 s for Android's toast queue, and
-  counts the toast as unread when it has not come by then. Starting that read and going through
-  its lines come on top of the 1.5 s.
+- On Android, QaReN reads the toasts while it reads the screen, and the list makes no step wait
+  for them. If Android's toast queue takes longer than the screen, as it can on a busy device,
+  a later screen read brings the toast. A toast that none brings counts as unread.
 - A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
   cuts off. With a list set, the clip, the saved blocks and the picture of the failing step
   of such a run mostly stay out of the pull request, even when no listed text was shown. The

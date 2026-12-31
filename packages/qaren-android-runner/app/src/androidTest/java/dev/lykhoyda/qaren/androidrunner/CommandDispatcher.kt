@@ -32,6 +32,7 @@ import androidx.test.uiautomator.Until
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.max
@@ -180,6 +181,10 @@ class CommandDispatcher(
                 return error("INVALID_ARGUMENT", "platformPresence needs a QA snapshot with a positive integer presenceBudgetMs")
             }
         }
+        // A run with a private list asks for the toast this way. Waiting for it would take the time of the caller's step.
+        val toastBeside = appPackage
+            ?.takeIf { command == "snapshot" && cmd.optBoolean("toastBeside", false) }
+            ?.let { ToastProbe.beside(cmd.optString("commandId"), it, toastDump) }
         if (cmd.optBoolean("qaReadOnly", false)) {
             val front = appPackage
                 ?.takeIf {
@@ -234,11 +239,7 @@ class CommandDispatcher(
                     )
                 }
             } else {
-                snapshot(appPackage).apply {
-                    if (appPackage != null && cmd.optBoolean("includeToast", false)) {
-                        put("toast", toastJson(readToast(appPackage)))
-                    }
-                }
+                snapshot(appPackage)
             }
             "tap", "press" -> tap(cmd)
             "type", "fill" -> type(cmd)
@@ -278,6 +279,10 @@ class CommandDispatcher(
             // The runner exposes `findText` only as an opt-in fast-path for existence checks.
             else -> return error("UNSUPPORTED_COMMAND", "Unsupported Android runner command: $command")
         } }
+        toastBeside?.invoke()?.let { (toast, earlier) ->
+            data.put("toast", toastJson(toast))
+            if (earlier.isNotEmpty()) data.put("earlierToasts", JSONObject(earlier.mapValues { toastJson(it.value) }))
+        }
 
         return JSONObject().put("ok", true).put("data", data)
     }
@@ -830,13 +835,14 @@ class CommandDispatcher(
     internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
     internal var beforeQaReadStage: ((String) -> Unit)? = null
     internal var sampleNanoTime: () -> Long = System::nanoTime
+    // Instrumented tests replace it to count the reads and to hold one open.
+    internal var toastDump: () -> InputStream = {
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP))
+    }
     private fun readToast(appPackage: String): ToastProbe.State {
         val queue = try {
-            val fd = instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP)
-            ToastProbe.readNotificationHeader(
-                ParcelFileDescriptor.AutoCloseInputStream(fd),
-                ToastProbe.READ_BUDGET_MS,
-            )?.let(ToastProbe::parseToastQueue)
+            ToastProbe.readNotificationHeader(toastDump(), ToastProbe.READ_BUDGET_MS)
+                ?.let(ToastProbe::parseToastQueue)
         } catch (_: Exception) {
             null
         }

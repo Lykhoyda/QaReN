@@ -8,8 +8,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.InputStream
+import java.io.SequenceInputStream
 import java.nio.channels.Channels
 import java.nio.channels.Pipe
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -105,6 +108,53 @@ class ToastProbeTest {
             ToastProbe.State.Pending("Tulip total"),
             ToastProbe.evaluate(app, ToastProbe.parseToastQueue(queuedBehindOther)),
         )
+    }
+
+    // Source: the README's promises that the list makes no step wait for a toast, and that a later screen read brings one
+    // that was late.
+    @Test(timeout = 20_000L)
+    fun readsBesideTheLooksNeverMakeOneWaitNorPileUpAndTellTheNextLookOnceWhatTheyFoundLate() {
+        val head = "Current Notification Manager state:\n"
+        val toasts = "$head  Toast Queue:\n    TextToastRecord{abc 1:$app/u0a1 isSystemToast=false token=b@1 " +
+            "text=Tulip total duration=1}\n  \n  Notification List:\n"
+        val shown = ToastProbe.State.Shown("Tulip total")
+        fun unreadable(reason: ToastProbe.UnreadableReason) = ToastProbe.State.Unreadable(reason)
+        fun reads(name: String = "qaren-toast") = Thread.getAllStackTraces().keys.count { it.name.startsWith(name) }
+        val places = ToastProbe.MAX_BESIDE
+        // A dump that hangs before its first byte, or after the toasts.
+        for (hangsFirst in listOf(true, false)) {
+            val released = CountDownLatch(1)
+            val opened = AtomicInteger()
+            val started = System.nanoTime()
+            val looks = List(3 * places) { look ->
+                ToastProbe.beside("$look", app) {
+                    opened.incrementAndGet()
+                    val hang = object : InputStream() {
+                        override fun read(): Int = -1.also { released.await() }
+                    }
+                    if (hangsFirst) SequenceInputStream(hang, toasts.byteInputStream())
+                    else SequenceInputStream(toasts.byteInputStream(), hang)
+                }.also { if (!hangsFirst) while (reads("qaren-toast-beside") > 0) Thread.sleep(1L) }
+            }
+            val answers = looks.map { it() }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertTrue("The looks waited ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue("${reads()} threads for ${looks.size} looks", reads() <= 2 * places)
+            released.countDown()
+            while (reads() > 0) Thread.sleep(1L)
+            val inTime = if (hangsFirst) unreadable(ToastProbe.UnreadableReason.LATE) else shown
+            val refused = unreadable(ToastProbe.UnreadableReason.PROBE_UNAVAILABLE)
+            assertEquals(List(looks.size) { if (it < places) inTime else refused }, answers.map { it.toast })
+            assertTrue(answers.all { it.earlier.isEmpty() })
+            assertEquals(places, opened.get())
+
+            val late = if (hangsFirst) (0 until places).associate { "$it" to shown } else emptyMap()
+            for (earlier in listOf(late, emptyMap())) {
+                val next = ToastProbe.beside("next", app) { head.byteInputStream() }
+                while (reads() > 0) Thread.sleep(1L)
+                assertEquals(ToastProbe.Beside(ToastProbe.State.Absent, earlier), next())
+            }
+        }
     }
 
     @Test

@@ -1131,8 +1131,10 @@ export async function openSession(
     }));
   onClose(close);
   if (privacy.hasListed)
-    observeSnapshots((nodes, toast) => {
-      if (toast) privacy.watchToast(toast, planLine);
+    observeSnapshots((nodes, answer) => {
+      for (const [look, toast] of answer?.earlier ?? [])
+        privacy.watchLateToast(look, toast, planLine);
+      if (answer) privacy.watchToast(answer.toast, planLine, answer.look);
       if (!nodes) return;
       privacy.watchSnapshot(nodes, planLine);
       if (planLine === undefined) beforeFirstLine = nodes;

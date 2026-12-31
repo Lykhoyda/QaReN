@@ -2263,7 +2263,7 @@ interface KeyboardSend {
 
 async function sendCommandOnce(
   hostPort: number,
-  body: { command?: unknown; commandId?: string; includeToast?: unknown },
+  body: { command?: unknown; commandId?: string; includeToast?: unknown; toastBeside?: unknown },
   timeoutMs: number,
   qaContext?: QaDispatchContext,
   keyboard?: KeyboardSend,
@@ -2327,7 +2327,11 @@ async function sendCommandOnce(
     clearTimeout(timer);
   }
   recordDecoded(body, parsed);
-  noteSnapshotReply(parsed, body.includeToast === true);
+  noteSnapshotReply(
+    parsed,
+    body.includeToast === true || body.toastBeside === true,
+    body.commandId,
+  );
   // GH #383: mirror the iOS /command v-stamp check — a runner hot-swapped to an
   // incompatible wire protocol mid-session is caught here (the reuse gate only
   // runs at start). runAndroid's catch maps this BEFORE isAndroidConnectionFailure.
@@ -2393,10 +2397,10 @@ async function postCommandWithRecovery(
   const state = runnerState;
   if (!state) throw new Error('qaren-android-runner not started');
   // A run with a private list reads the toast with every snapshot, whoever takes it. Its caller gets a toast only when it
-  // asked for one itself, so the list changes no check and no echo rule.
+  // asked for one itself, and the snapshot waits for none that it did not ask for, so the list changes no check.
   const listed =
     requested.command === 'snapshot' && !requested.labelProvenance && snapshotsObserved();
-  const body = listed ? { ...requested, includeToast: true } : requested;
+  const body = listed && !requested.includeToast ? { ...requested, toastBeside: true } : requested;
   const commandId = generateCommandId();
   const timeoutMs = commandTimeoutMs(body);
   try {

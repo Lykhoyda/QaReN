@@ -1192,8 +1192,12 @@ export class ObservedPrivacy {
     this.listed?.snapshot(nodes, line);
   }
 
-  watchToast(toast: AndroidToast, line?: number): void {
-    this.listed?.toast(toast, line);
+  watchToast(toast: AndroidToast, line?: number, look?: string): void {
+    this.listed?.toast(toast, line, look);
+  }
+
+  watchLateToast(look: string, toast: AndroidToast, line?: number): void {
+    this.listed?.lateToast(look, toast, line);
   }
 
   watchFirstLine(line: number, clipStart: number): void {

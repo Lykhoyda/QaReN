@@ -6,6 +6,7 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -27,6 +28,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 // ANDROID_TOAST_V1: verifies HTTP qaReadOnly toast snapshots, real Android pipes, and ICU regex parsing on device.
 @LargeTest
@@ -71,10 +74,11 @@ class AndroidToastInstrumentedTest {
         sendFixtureCommand(TOAST_ACTION_TEXT, markedWords)
         val shown = awaitToastState("shown", 5_000L)
         assertEquals(markedWords, shown.optString("text"))
-        // A run with a private list also asks on the plain snapshot that hiding the dev menu takes.
-        val plain = JSONObject(snapshotOverHttp(qaReadOnly = false)).getJSONObject("data").getJSONObject("toast")
-        assertEquals(markedWords, plain.optString("text"))
-        assertFalse(JSONObject(snapshotOverHttp(includeToast = false)).getJSONObject("data").has("toast"))
+        // A run with a private list asks this way, also on the plain snapshot that hiding the dev menu takes.
+        for (qaReadOnly in listOf(true, false)) {
+            assertEquals(shown.toString(), awaitToastState("shown", 5_000L, "toastBeside", qaReadOnly).toString())
+        }
+        assertFalse(JSONObject(snapshotOverHttp(toast = null)).getJSONObject("data").has("toast"))
 
         sendFixtureCommand(TOAST_ACTION_CANCEL)
         awaitToastState("absent", 6_000L)
@@ -85,6 +89,46 @@ class AndroidToastInstrumentedTest {
 
         sendFixtureCommand(TOAST_ACTION_CANCEL)
         awaitToastState("absent", 6_000L)
+    }
+
+    // Source: the README's promises that the list makes no step wait for a toast, that a later screen read brings one that
+    // was late, and that a clip without a listed text goes in.
+    @Test
+    fun aSnapshotAnswersWhileTheToastReadBesideItHangsAndOnAQuietScreenThatReadIsInTime() {
+        val opened = AtomicInteger()
+        val dump = dispatcher.toastDump
+        val released = CountDownLatch(1)
+        dispatcher.toastDump = {
+            opened.incrementAndGet()
+            released.await()
+            dump()
+        }
+        try {
+            for (qaReadOnly in listOf(true, false)) {
+                val plain = JSONObject(snapshotOverHttp(toast = null, qaReadOnly)).getJSONObject("data")
+                assertFalse(plain.has("toast"))
+                assertEquals(0, opened.get())
+            }
+            for (qaReadOnly in listOf(true, false)) {
+                val data = JSONObject(snapshotOverHttp("toastBeside", qaReadOnly, "$qaReadOnly")).getJSONObject("data")
+                assertTrue(data.getJSONArray("nodes").length() > 0)
+                assertEquals("late", data.getJSONObject("toast").optString("reason"))
+            }
+        } finally {
+            released.countDown()
+            dispatcher.toastDump = dump
+        }
+        SystemClock.sleep(1_000)
+        val next = JSONObject(snapshotOverHttp("toastBeside")).getJSONObject("data")
+        assertTrue(next.getJSONObject("earlierToasts").getJSONObject("false").has("state"))
+
+        val late = (1..QUIET_LOOKS).count {
+            val data = JSONObject(snapshotOverHttp("toastBeside")).getJSONObject("data")
+            data.getJSONObject("toast").optString("state") != "absent"
+        }
+        // A late read costs a clip only when no look comes after it, so one in a hundred looks is one in a hundred runs.
+        instrumentation.sendStatus(0, Bundle().apply { putString("late toast reads", "$late of $QUIET_LOOKS") })
+        assertTrue("$late of $QUIET_LOOKS toast reads came after the screen", late * 100 <= QUIET_LOOKS)
     }
 
     @Test
@@ -155,11 +199,16 @@ class AndroidToastInstrumentedTest {
         )
     }
 
-    private fun awaitToastState(expected: String, budgetMs: Long): JSONObject {
+    private fun awaitToastState(
+        expected: String,
+        budgetMs: Long,
+        toast: String = "includeToast",
+        qaReadOnly: Boolean = true,
+    ): JSONObject {
         val deadline = SystemClock.uptimeMillis() + budgetMs
         var last = JSONObject()
         while (SystemClock.uptimeMillis() < deadline) {
-            last = JSONObject(snapshotOverHttp()).getJSONObject("data").getJSONObject("toast")
+            last = JSONObject(snapshotOverHttp(toast, qaReadOnly)).getJSONObject("data").getJSONObject("toast")
             if (last.optString("state") == expected) return last
             SystemClock.sleep(100)
         }
@@ -167,12 +216,14 @@ class AndroidToastInstrumentedTest {
         return last
     }
 
-    private fun snapshotOverHttp(includeToast: Boolean = true, qaReadOnly: Boolean = true): String {
+    // `toast`: the field that asks for it.
+    private fun snapshotOverHttp(toast: String? = "includeToast", qaReadOnly: Boolean = true, id: String = "look"): String {
         val body = JSONObject()
             .put("command", "snapshot")
+            .put("commandId", id)
             .put("appBundleId", testPackage)
             .put("qaReadOnly", qaReadOnly)
-            .apply { if (includeToast) put("includeToast", true) }
+            .apply { toast?.let { put(it, true) } }
             .toString().toByteArray(Charsets.UTF_8)
         val head = "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json; charset=UTF-8\r\n" +
             "Authorization: Bearer $CAPABILITY\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
@@ -192,5 +243,6 @@ class AndroidToastInstrumentedTest {
 
     private companion object {
         const val CAPABILITY = "android-toast-test"
+        const val QUIET_LOOKS = 300
     }
 }

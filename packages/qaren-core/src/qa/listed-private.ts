@@ -288,6 +288,9 @@ export class ListedTexts {
   // Until when the screen can show what was found in a toast, which has no end while the newest answer still has it, or on
   // a view before the plan's first line, of which only that moment is known.
   private readonly shownUntil = { seen: -Infinity, unread: -Infinity };
+  // The looks that were answered before their toast was read, with their plan line, until a later answer brings it.
+  private readonly late = new Map<string, number | undefined>();
+  private first?: number;
 
   constructor(
     readonly texts: readonly string[],
@@ -322,7 +325,11 @@ export class ListedTexts {
   }
 
   // The app's toast on every snapshot, because no read of the screen shows it. Without a line the plan has not begun.
-  toast(toast: AndroidToast, line?: number): void {
+  toast(toast: AndroidToast, line?: number, look?: string): void {
+    if (look !== undefined && toast.state === 'unreadable' && toast.reason === 'late') {
+      this.late.set(look, line);
+      return;
+    }
     // A toast that waits behind another one shows next, and maybe between two reads.
     const found = {
       seen: 'text' in toast && this.lists([toast.text, ...(toast.queuedTexts ?? [])]),
@@ -340,8 +347,25 @@ export class ListedTexts {
       });
   }
 
+  // Nobody knows how long that toast stayed, so it counts for its own line and for this one. A look of another run is
+  // none of this run's.
+  lateToast(look: string, toast: AndroidToast, line?: number): void {
+    const own = this.late.get(look);
+    if (!this.late.delete(look)) return;
+    this.toast(toast, own);
+    this.toast(toast, line);
+  }
+
+  // A toast that no answer brought was never read.
+  private missing(): Findings {
+    if (!this.late.size) return {};
+    const [line = this.first] = this.late.values();
+    return line === undefined ? {} : { unread: line };
+  }
+
   // The plan's first line. `from`: when the clip started, on the clock of `now`.
   firstLine(line: number, from: number): void {
+    this.first = line;
     this.keep(this.shownAfter(line, from));
   }
 
@@ -371,16 +395,16 @@ export class ListedTexts {
   }
 
   cause(scope: 'run' | 'window'): ListedCause | undefined {
-    const { seen, unread } = this[scope];
+    const { seen, unread } = { ...this.missing(), ...this[scope] };
     if (seen !== undefined) return { reason: 'listed-private', source: 'listed-text', line: seen };
     if (unread !== undefined) return { reason: 'listed-unread', line: unread };
   }
 
   summary(): ListedSummary {
-    const { seen, unread } = this.run;
+    const { seen, unread } = { ...this.missing(), ...this.run };
     return {
       texts: this.texts.length,
-      ...(this.before ? { before: true } : {}),
+      ...(this.before || [...this.late.values()].includes(undefined) ? { before: true } : {}),
       ...(seen === undefined ? {} : { seen: { source: 'listed-text', line: seen } }),
       ...(unread === undefined ? {} : { unread: { line: unread } }),
     };
