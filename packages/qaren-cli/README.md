@@ -11497,7 +11497,8 @@ What the list costs:
   on screen. On Android, so does one toast that QaReN cannot read, whatever it says.
 - On Android, QaReN reads the toasts while it reads the screen, and the list makes no step wait
   for them. If Android's toast queue takes longer than the screen, as it can on a busy device,
-  a later screen read brings the toast. A toast that none brings counts as unread.
+  a later screen read brings the toast. A toast that none brings counts as unread, and so does
+  a queue that comes more than 1.5 s after that screen read began.
 - A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
   cuts off. With a list set, the clip, the saved blocks and the picture of the failing step
   of such a run mostly stay out of the pull request, even when no listed text was shown. The

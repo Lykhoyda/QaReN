@@ -1,11 +1,5 @@
+import type { ToastAnswer } from '../qa/listed-private.js';
 import { type AndroidToast, validateAndroidToast } from '../qa/screen.js';
-
-interface ToastAnswer {
-  toast: AndroidToast;
-  look?: string;
-  // By look: the toasts that were late for the answers of those looks.
-  earlier: [look: string, toast: AndroidToast][];
-}
 
 type SnapshotObserver = (nodes: readonly unknown[] | undefined, answer?: ToastAnswer) => void;
 
@@ -17,19 +11,25 @@ export function observeSnapshots(next: SnapshotObserver | undefined): void {
 
 export const snapshotsObserved = (): boolean => observer !== undefined;
 
+let moments = 0;
+// The place of a request or an answer in the order of all of them.
+export const nextMoment = (): number => (moments += 1);
+
 // Called where a runner's reply is decoded, because its callers may drop a snapshot and take another one. One that was
 // asked for the toast and brought none back, also because it was lost or refused, reaches the observer with an
-// unreadable one: the next snapshot can be too late for it.
-export function noteSnapshotReply<T>(reply: T, toastAsked = false, look?: string): T {
+// unreadable one: the next snapshot can be too late for it. `asked`: when the toast was asked for.
+export function noteSnapshotReply<T>(reply: T, asked?: number, look?: string): T {
   if (observer) {
     const data = (
       reply as { data?: { nodes?: unknown; toast?: unknown; earlierToasts?: object } } | undefined
     )?.data;
     const nodes = Array.isArray(data?.nodes) ? data.nodes : undefined;
-    const answer: ToastAnswer | undefined = toastAsked
+    const answer: ToastAnswer | undefined = asked
       ? {
           toast: toastToPublish(data?.toast),
           look,
+          asked,
+          answered: nextMoment(),
           earlier: Object.entries(data?.earlierToasts ?? {}).map(([id, raw]) => [
             id,
             toastToPublish(raw),

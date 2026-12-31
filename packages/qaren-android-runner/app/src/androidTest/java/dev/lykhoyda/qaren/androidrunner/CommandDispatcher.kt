@@ -182,8 +182,10 @@ class CommandDispatcher(
             }
         }
         // A run with a private list asks for the toast this way. Waiting for it would take the time of the caller's step.
+        // An absence check waits for a toast of its own, so there is no second read beside it.
+        val listed = command == "snapshot" && cmd.optBoolean("toastBeside", false)
         val toastBeside = appPackage
-            ?.takeIf { command == "snapshot" && cmd.optBoolean("toastBeside", false) }
+            ?.takeIf { listed && !cmd.optBoolean("includeToast", false) }
             ?.let { ToastProbe.beside(cmd.optString("commandId"), it, toastDump) }
         if (cmd.optBoolean("qaReadOnly", false)) {
             val front = appPackage
@@ -279,9 +281,10 @@ class CommandDispatcher(
             // The runner exposes `findText` only as an opt-in fast-path for existence checks.
             else -> return error("UNSUPPORTED_COMMAND", "Unsupported Android runner command: $command")
         } }
-        toastBeside?.invoke()?.let { (toast, earlier) ->
-            data.put("toast", toastJson(toast))
+        if (listed) {
+            val earlier = ToastProbe.foundLate()
             if (earlier.isNotEmpty()) data.put("earlierToasts", JSONObject(earlier.mapValues { toastJson(it.value) }))
+            toastBeside?.let { data.put("toast", toastJson(it())) }
         }
 
         return JSONObject().put("ok", true).put("data", data)

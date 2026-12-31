@@ -271,25 +271,45 @@ export interface ListedSummary {
   unread?: { line: number };
 }
 
-interface Findings {
-  seen?: number;
-  unread?: number;
+// What the runner answered about the toast of one look, by a count that goes on with every request and every answer.
+export interface ToastAnswer {
+  toast: AndroidToast;
+  look?: string;
+  asked: number;
+  answered: number;
+  // By look: the toasts that were late for the answers of those looks.
+  earlier: [look: string, toast: AndroidToast][];
 }
+
+const KINDS = ['seen', 'unread'] as const;
+type Findings = Partial<Record<(typeof KINDS)[number], number>>;
+
+// `look`: when the look that found it was asked for.
+interface Finding {
+  line: number;
+  look: number;
+}
+type FirstFindings = Partial<Record<(typeof KINDS)[number], Finding>>;
 
 // How long Android 10 and older draw a toast after they stop reporting it. Newer versions take half of that.
 const TOAST_FADE_MS = 500;
 
 // What the reads of a run found, by plan line: in the whole run, since the published clip starts, and on the newest look.
 export class ListedTexts {
-  private run: Findings = {};
-  private window: Findings = {};
+  private readonly run: FirstFindings = {};
+  private window: FirstFindings = {};
+  private windowStart: Finding = { line: 0, look: 0 };
   private latest: Findings = {};
   private before = false;
-  // Until when the screen can show what was found in a toast, which has no end while the newest answer still has it, or on
-  // a view before the plan's first line, of which only that moment is known.
-  private readonly shownUntil = { seen: -Infinity, unread: -Infinity };
-  // The looks that were answered before their toast was read, with their plan line, until a later answer brings it.
-  private readonly late = new Map<string, number | undefined>();
+  // Until when the screen can show what was found in a toast, which has no end before a clean look, or on a view before
+  // the plan's first line, of which only that moment is known. `answered`: when that toast came.
+  private readonly shown = {
+    seen: { until: -Infinity, answered: 0 },
+    unread: { until: -Infinity, answered: 0 },
+  };
+  // The looks that were answered before their toast was read, until a later answer brings it.
+  private readonly late = new Map<string, { line?: number; look: number }>();
+  private answered = 0;
   private first?: number;
 
   constructor(
@@ -317,7 +337,7 @@ export class ListedTexts {
     if (!this.lists(snapshotTexts(nodes))) return;
     if (line === undefined) {
       this.before = true;
-      this.shownUntil.seen = Math.max(this.shownUntil.seen, this.now());
+      this.shown.seen.until = Math.max(this.shown.seen.until, this.now());
       return;
     }
     this.latest = { ...this.latest, seen: line };
@@ -325,88 +345,99 @@ export class ListedTexts {
   }
 
   // The app's toast on every snapshot, because no read of the screen shows it. Without a line the plan has not begun.
-  toast(toast: AndroidToast, line?: number, look?: string): void {
-    if (look !== undefined && toast.state === 'unreadable' && toast.reason === 'late') {
-      this.late.set(look, line);
-      return;
+  toasts({ toast, look, asked, answered, earlier }: ToastAnswer, line?: number): void {
+    this.answered = answered;
+    if (look !== undefined && toast.state === 'unreadable' && toast.reason === 'late')
+      this.late.set(look, { line, look: asked });
+    else this.toast(toast, asked, line);
+    for (const [id, found] of earlier) {
+      const own = this.late.get(id);
+      // A look of another run is none of this run's.
+      if (!own) continue;
+      this.late.delete(id);
+      this.toast(found, own.look, own.line);
     }
+  }
+
+  // A toast is read at an unknown moment between the request for its look and the answer that brings it. So only a clean
+  // look that was asked for after the answer with a toast proves that toast gone, in whatever order the answers come.
+  private toast(toast: AndroidToast, look: number, line?: number): void {
     // A toast that waits behind another one shows next, and maybe between two reads.
     const found = {
       seen: 'text' in toast && this.lists([toast.text, ...(toast.queuedTexts ?? [])]),
       unread: 'text' in toast ? toast.queuedUnreadable === true : toast.state === 'unreadable',
     };
-    for (const kind of ['seen', 'unread'] as const)
-      if (found[kind]) this.shownUntil[kind] = Infinity;
-      else if (this.shownUntil[kind] === Infinity)
-        this.shownUntil[kind] = this.now() + TOAST_FADE_MS;
-    if (line === undefined) this.before ||= found.seen || found.unread;
-    else
-      this.keep({
-        ...(found.seen ? { seen: line } : {}),
-        ...(found.unread ? { unread: line } : {}),
-      });
-  }
-
-  // Nobody knows how long that toast stayed, so it counts for its own line and for this one. A look of another run is
-  // none of this run's.
-  lateToast(look: string, toast: AndroidToast, line?: number): void {
-    const own = this.late.get(look);
-    if (!this.late.delete(look)) return;
-    this.toast(toast, own);
-    this.toast(toast, line);
+    const clean = !found.seen && !found.unread;
+    for (const kind of KINDS)
+      if (found[kind]) this.shown[kind] = { until: Infinity, answered: this.answered };
+      else if (clean && look > this.shown[kind].answered)
+        this.shown[kind].until = Math.min(this.shown[kind].until, this.now() + TOAST_FADE_MS);
+    if (line === undefined) this.before ||= !clean;
+    const at = line ?? this.first;
+    this.keep(
+      { ...(found.seen ? { seen: at } : {}), ...(found.unread ? { unread: at } : {}) },
+      look,
+    );
   }
 
   // A toast that no answer brought was never read.
-  private missing(): Findings {
-    if (!this.late.size) return {};
-    const [line = this.first] = this.late.values();
-    return line === undefined ? {} : { unread: line };
+  private missing(): FirstFindings {
+    const [oldest] = this.late.values();
+    const line = oldest?.line ?? this.first;
+    return !oldest || line === undefined ? {} : { unread: { ...oldest, line } };
   }
 
   // The plan's first line. `from`: when the clip started, on the clock of `now`.
   firstLine(line: number, from: number): void {
     this.first = line;
-    this.keep(this.shownAfter(line, from));
-  }
-
-  private shownAfter(line: number, from: number): Findings {
-    return {
-      ...(this.shownUntil.seen > from ? { seen: line } : {}),
-      ...(this.shownUntil.unread > from ? { unread: line } : {}),
-    };
+    for (const kind of KINDS) if (this.shown[kind].until > from) this.keep({ [kind]: line });
   }
 
   private lists(texts: readonly string[]): boolean {
     return texts.some((text) => listedSpans(text, this.texts).length);
   }
 
-  private keep(found: Findings): void {
-    this.run = { ...found, ...this.run };
-    this.window = { ...found, ...this.window };
+  // The look that was asked for first counts, in whatever order the answers come.
+  private keep(found: Findings, look = this.answered): void {
+    const first = (kept: Finding | undefined, next: Finding): Finding =>
+      kept && kept.look <= next.look ? kept : next;
+    for (const kind of KINDS) {
+      const line = found[kind];
+      if (line === undefined) continue;
+      const own = { line, look };
+      this.run[kind] = first(this.run[kind], own);
+      // What an older look found can still show where the clip starts.
+      this.window[kind] = first(
+        this.window[kind],
+        look < this.windowStart.look ? this.windowStart : own,
+      );
+    }
   }
 
   // The clip starts on the newest read, or on a newer snapshot or a toast, which still shows.
   startWindow(line: number): void {
-    this.window = {
-      ...(this.latest.seen === undefined ? {} : { seen: line }),
-      ...(this.latest.unread === undefined ? {} : { unread: line }),
-      ...this.shownAfter(line, this.now()),
-    };
+    this.windowStart = { line, look: this.answered };
+    this.window = {};
+    for (const kind of KINDS)
+      if (this.latest[kind] !== undefined || this.shown[kind].until > this.now())
+        this.window[kind] = this.windowStart;
   }
 
   cause(scope: 'run' | 'window'): ListedCause | undefined {
     const { seen, unread } = { ...this.missing(), ...this[scope] };
-    if (seen !== undefined) return { reason: 'listed-private', source: 'listed-text', line: seen };
-    if (unread !== undefined) return { reason: 'listed-unread', line: unread };
+    if (seen) return { reason: 'listed-private', source: 'listed-text', line: seen.line };
+    if (unread) return { reason: 'listed-unread', line: unread.line };
   }
 
   summary(): ListedSummary {
     const { seen, unread } = { ...this.missing(), ...this.run };
     return {
       texts: this.texts.length,
-      ...(this.before || [...this.late.values()].includes(undefined) ? { before: true } : {}),
-      ...(seen === undefined ? {} : { seen: { source: 'listed-text', line: seen } }),
-      ...(unread === undefined ? {} : { unread: { line: unread } }),
+      ...(this.before || [...this.late.values()].some((look) => look.line === undefined)
+        ? { before: true }
+        : {}),
+      ...(seen ? { seen: { source: 'listed-text', line: seen.line } } : {}),
+      ...(unread ? { unread: { line: unread.line } } : {}),
     };
   }
 }

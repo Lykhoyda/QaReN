@@ -7,9 +7,6 @@ package dev.lykhoyda.qaren.androidrunner
 import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -155,50 +152,68 @@ object ToastProbe {
         }
     }
 
-    /** [earlier]: what the reads that were late for their own look have found since, by that look's id. */
-    data class Beside(val toast: State, val earlier: Map<String, State>)
-
+    // Guarded by [besideLock], which nobody holds while a dump is opened, read or closed.
     private class Look(val id: String) {
-        @Volatile var found: State? = null
+        var found: State? = null
     }
 
+    private val besideLock = Any()
     // The reads whose dump has not ended. One that hangs keeps its place, so that no others pile up behind it.
-    private val besideOut = Collections.newSetFromMap(ConcurrentHashMap<Look, Boolean>())
-    private val late = ConcurrentLinkedQueue<Look>()
-    const val MAX_BESIDE = 4
+    private var besideOut = 0
+    private val late = ArrayList<Look>()
+    private const val MAX_BESIDE = 4
 
     /**
      * Reads the toast for the look with this [id] on a thread of its own, so that nobody waits for it. Ask the result
      * once, when that look is answered. No toast is read while [MAX_BESIDE] older reads are still out.
      */
-    fun beside(id: String, appPackage: String, dump: () -> InputStream): () -> Beside {
+    fun beside(id: String, appPackage: String, dump: () -> InputStream): () -> State {
+        // From here and not from the opened dump: a toast of this look can be gone from a queue that opens late.
+        val started = System.nanoTime()
+        fun leftMs() = READ_BUDGET_MS - (System.nanoTime() - started) / 1_000_000L
         val look = Look(id)
-        if (besideOut.size >= MAX_BESIDE) look.found = evaluate(appPackage, null)
-        else {
-            besideOut.add(look)
-            Thread({
-                val queue = try {
-                    readNotificationHeader(object : FilterInputStream(dump()) {
-                        override fun close() {
-                            besideOut.remove(look)
-                            super.close()
-                        }
-                    })?.let(::parseToastQueue)
-                } catch (_: Exception) {
-                    besideOut.remove(look)
-                    null
-                }
-                look.found = evaluate(appPackage, queue)
-            }, "qaren-toast-beside").apply {
-                isDaemon = true
-                start()
+        val hasPlace = synchronized(besideLock) { (besideOut < MAX_BESIDE).also { if (it) besideOut += 1 } }
+        if (!hasPlace) return { evaluate(appPackage, null) }
+        fun freePlace() = synchronized(besideLock) { besideOut -= 1 }
+        Thread({
+            val opened = try {
+                dump()
+            } catch (_: Exception) {
+                freePlace()
+                null
             }
+            val stream = opened?.let {
+                object : FilterInputStream(it) {
+                    override fun close() {
+                        freePlace()
+                        super.close()
+                    }
+                }
+            }
+            val queue = try {
+                stream?.let { readNotificationHeader(it, leftMs()) }?.takeIf { leftMs() > 0 }?.let(::parseToastQueue)
+            } catch (_: Exception) {
+                null
+            }
+            val found = evaluate(appPackage, queue)
+            synchronized(besideLock) { look.found = found }
+        }, "qaren-toast-beside").apply {
+            isDaemon = true
+            start()
         }
         return {
-            val earlier = late.filter { it.found != null }.onEach(late::remove)
-            val toast = look.found ?: State.Unreadable(UnreadableReason.LATE).also { late.add(look) }
-            Beside(toast, earlier.associate { it.id to it.found!! })
+            synchronized(besideLock) {
+                look.found ?: State.Unreadable(UnreadableReason.LATE).also { late.add(look) }
+            }
         }
+    }
+
+    /** What the reads that were late for their own look have found since, by that look's id. Each is told once. */
+    fun foundLate(): Map<String, State> = synchronized(besideLock) {
+        val (ended, reading) = late.partition { it.found != null }
+        late.clear()
+        late.addAll(reading)
+        ended.associate { it.id to it.found!! }
     }
 
     fun parseToastQueue(dump: String): List<QueuedToast>? {

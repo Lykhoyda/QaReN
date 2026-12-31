@@ -1,4 +1,3 @@
-import type { AndroidToast } from './screen.js';
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
@@ -9,6 +8,7 @@ import {
   listedSpans,
   type ListedSummary,
   ListedTexts,
+  type ToastAnswer,
 } from './listed-private.js';
 
 export const WITHHOLD_CAUSES = [
@@ -1192,12 +1192,8 @@ export class ObservedPrivacy {
     this.listed?.snapshot(nodes, line);
   }
 
-  watchToast(toast: AndroidToast, line?: number, look?: string): void {
-    this.listed?.toast(toast, line, look);
-  }
-
-  watchLateToast(look: string, toast: AndroidToast, line?: number): void {
-    this.listed?.lateToast(look, toast, line);
+  watchToasts(answer: ToastAnswer, line?: number): void {
+    this.listed?.toasts(answer, line);
   }
 
   watchFirstLine(line: number, clipStart: number): void {
