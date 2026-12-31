@@ -28,6 +28,7 @@ import { centreCovered, targetEvidence } from '../../../dist/qa/resolve.js';
 import { parsePlan, type Target } from '../../../dist/qa/plan.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { element, screen as fixtureScreen, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { untitledReading } from '../../helpers/untitled-alerts.ts';
 import { modalOverHome } from './modal-fixtures.ts';
 
 test('protection lapse distinguishes static decline text from possible decline controls', () => {
@@ -938,6 +939,15 @@ const decide = (snapshot: Screen, targets: RecoveryTarget[]) => {
     records,
   };
 };
+
+// The README: recovery never taps a button of the app's own alert or sheet; it names no title.
+test('the Cancel of an iOS action sheet without a title is left to the plan', () => {
+  const press: RecoveryTarget = { phrase: 'Home', quoted: 'Home', kind: 'press', line: 1 };
+  const { result, records } = decide(untitledReading('untitled-sheet'), [press]);
+  assert.equal(result, undefined);
+  assert.equal(records[0]?.veto, 'no-candidate');
+  assert.equal(records[0].appAlert, true);
+});
 
 test('a later press or fill matching promo copy does not keep a sole-Close promo up', () => {
   for (const kind of ['press', 'fill'] as const) {

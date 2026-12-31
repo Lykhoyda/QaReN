@@ -17,6 +17,10 @@ func computeSnapshotHittable(enabled: Bool, frame: CGRect, viewport: CGRect) -> 
     && center.y >= viewport.minY && center.y < viewport.maxY
 }
 
+func isAlertOrSheet(_ type: XCUIElement.ElementType) -> Bool {
+  type == .alert || type == .sheet
+}
+
 // Snapshot inclusion is content/type-based, independent of the tappability hint.
 func shouldIncludeSnapshotNode(
   type: XCUIElement.ElementType,
@@ -35,19 +39,20 @@ func shouldIncludeSnapshotNode(
     if isInteractiveType { return true }
     // The window frame anchors visible-screen geometry, so it is kept even without content.
     if type == .window { return true }
-    return hasContent
+    // Only its node tells the words and buttons of an open alert from the page, so it is kept also without a title.
+    return hasContent || isAlertOrSheet(type)
   }
-  if compact { return hasContent }
+  if compact { return hasContent || isAlertOrSheet(type) }
   return true
 }
 
 // The app's own alerts and action sheets in a tree already read. Counted apart from the listed nodes, because
-// an interactive-only listing drops one that has no title, label or identifier and still lists its message.
+// a listing holds identical alerts once and ends at its limit.
 func openAlertCount(in root: XCUIElementSnapshot) -> Int {
   var count = 0
   var pending = [root]
   while let snapshot = pending.popLast() {
-    if snapshot.elementType == .alert || snapshot.elementType == .sheet { count += 1 }
+    if isAlertOrSheet(snapshot.elementType) { count += 1 }
     pending.append(contentsOf: snapshot.children)
   }
   return count
@@ -63,6 +68,7 @@ struct SnapshotDedupeKey: Hashable {
   // Size keeps nested same-origin containers apart, so neither loses its clip.
   let width: CGFloat
   let height: CGFloat
+  let wordsInside: [String]
 }
 
 func snapshotDedupeKey(
@@ -70,7 +76,8 @@ func snapshotDedupeKey(
   label: String,
   identifier: String,
   value: String?,
-  frame: CGRect
+  frame: CGRect,
+  wordsInside: [String] = []
 ) -> SnapshotDedupeKey {
   SnapshotDedupeKey(
     type: type.rawValue,
@@ -80,7 +87,8 @@ func snapshotDedupeKey(
     x: frame.origin.x,
     y: frame.origin.y,
     width: frame.size.width,
-    height: frame.size.height
+    height: frame.size.height,
+    wordsInside: wordsInside
   )
 }
 

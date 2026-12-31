@@ -140,7 +140,8 @@ extension QarenIosRunnerTests {
         label: evaluation.label,
         identifier: evaluation.identifier,
         value: evaluation.valueText,
-        frame: snapshot.frame
+        frame: snapshot.frame,
+        wordsInside: wordsInsideUntitledAlert(snapshot, evaluation)
       )
       let isDuplicate = seen.contains(key)
       if !isDuplicate {
@@ -184,6 +185,21 @@ extension QarenIosRunnerTests {
     }
 
     return (nodes, truncated)
+  }
+
+  // Alerts of one size stack at one frame. Without a title only the words inside tell two different ones apart.
+  private func wordsInsideUntitledAlert(
+    _ snapshot: XCUIElementSnapshot, _ evaluation: SnapshotEvaluation
+  ) -> [String] {
+    guard isAlertOrSheet(snapshot.elementType), evaluation.label.isEmpty, evaluation.identifier.isEmpty,
+          evaluation.valueText == nil else { return [] }
+    var words: [String] = []
+    var pending = snapshot.children
+    while let node = pending.popLast() {
+      words += [node.label, node.identifier, snapshotValueText(node) ?? ""]
+      pending.append(contentsOf: node.children)
+    }
+    return words
   }
 
   func snapshotRaw(app: XCUIApplication, options: SnapshotOptions) -> DataPayload {

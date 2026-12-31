@@ -106,6 +106,14 @@ final class SnapshotInclusionTests: XCTestCase {
     XCTAssertTrue(include(type: .window, interactiveOnly: true))
   }
 
+  // QaReN finds an app alert or sheet by its node alone, also one without a title.
+  func testAlertAndSheetWithoutContentAreKept() {
+    for type in [XCUIElement.ElementType.alert, .sheet] {
+      XCTAssertTrue(include(type: type, interactiveOnly: true))
+      XCTAssertTrue(include(type: type, compact: true))
+    }
+  }
+
   func testInteractiveOnlyExcludesContentlessNonInteractive() {
     XCTAssertFalse(include(type: .image, interactiveOnly: true))
     XCTAssertFalse(include(interactiveOnly: true))

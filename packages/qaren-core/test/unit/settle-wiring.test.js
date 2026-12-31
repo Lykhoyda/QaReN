@@ -244,6 +244,7 @@ test('end-to-end: runNative ios tap → runner /command + settle probe → meta.
           'SYSTEM_ALERT_TAP_V1',
           'SYSTEM_ALERT_TITLE_V1',
           'OPEN_ALERTS_V1',
+          'UNNAMED_ALERTS_V1',
         ],
         commands: REQUIRED,
       });

@@ -3847,9 +3847,11 @@ applies only when the focus point lies inside its frame; a wrapper-centre focus
 point outside it leaves that check unavailable. An ordinary negative check refuses with
 `FOCUS_TARGET_OCCLUDED` and mutation `none`. Core requires
 `HIT_TESTED_DISPATCH_V1`, `TARGET_FRAME_GUARD_V1`, `SNAPSHOT_FIDELITY_V1`
-(toolbars named `Toolbar`, nested same-origin containers kept apart) and
+(toolbars named `Toolbar`, nested same-origin containers kept apart),
 `OPEN_ALERTS_V1` (each full reading counts the app's open alerts and action sheets,
-also those it does not list); a missing capability takes the runner rebuild path.
+also those it does not list) and `UNNAMED_ALERTS_V1` (an ordinary reading lists an
+open alert or action sheet also when it has no title, label or identifier); a
+missing capability takes the runner rebuild path.
 
 The Android runner's `DISPATCH_OCCLUSION_GUARD_V1` is narrower than the iOS
 accessibility hit test. Before an exact tap, or the focus tap of an exact fill,
