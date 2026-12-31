@@ -44,7 +44,6 @@ interface App {
   alertOpen?: true;
   // Expo's developer button floats over the app in a window of its own.
   developerButton?: true;
-  // The words of the page's heading.
   heading?: string;
   // A second Send, without a testID, stands in a scroll view that takes the first touch.
   twin?: 'listed-first' | 'listed-last';

@@ -188,8 +188,7 @@ test('a Tap on a prompt button goes to the runner by its label and passes on the
   assert.deepEqual(row.selector, { text: DENY });
 });
 
-// Intent: the step that closes the keyboard before a Tap checks for itself that the app is in front. The iOS runner
-// reports no keyboard under a prompt, so the open keyboard here is made up.
+// The iOS runner reports no keyboard under a prompt, so the open keyboard here is made up.
 test('a Tap on a prompt button over an open keyboard closes no keyboard of the app behind it', async () => {
   const behind: DigestEntry = {
     role: 'button',
