@@ -77,6 +77,7 @@ export function boundedCapture<T>(budgetMs: number | undefined, op: () => Promis
 
 export interface NativeObservation {
   appAlertWindowIndex?: unknown;
+  openAlerts?: unknown;
   focusedWindowId?: unknown;
   appProcessIdentifier?: unknown;
   pointScale?: unknown;
@@ -1476,6 +1477,8 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       screen.nativeGeneration = native.snapshotGeneration;
     if (typeof native.keyboardVisible === 'boolean')
       screen.keyboardVisible = native.keyboardVisible;
+    // `systemModal` names a system prompt the runner did not recognise.
+    if (native.openAlerts === 0 && native.systemModal === undefined) screen.noAlertOpen = true;
     if (deps.warn) {
       const warn = deps.warn;
       const report = (quoted: string, line: number): void => {

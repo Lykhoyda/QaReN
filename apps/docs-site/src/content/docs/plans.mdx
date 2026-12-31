@@ -99,6 +99,9 @@ refuses the plan at that line. See the
 In a run with `--pace`, the time counts from the last step that passed, so give a screen that
 loads slowly its own Wait line; otherwise the next Tap can go out as soon as the screen appears.
 
+For a message that shows only briefly, put the Wait on the line directly after the Tap:
+QaReN then also counts what it read while the Tap settled.
+
 In a `--installed-app` run, a person step shows its request in the terminal and waits for a person to
 act, up to 60 s by default and 5 to 120 s when the line states a limit. Navigation-only mode refuses it. See
 [Ask a person to act](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ask-a-person-to-act).

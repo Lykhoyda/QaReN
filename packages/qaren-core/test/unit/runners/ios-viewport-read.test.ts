@@ -83,7 +83,7 @@ class XCUIElement {
   enum ElementType: UInt {
     case any, application, window, button, cell, staticText, textField, textView, secureTextField,
       \u0060switch\u0060, slider, link, image, navigationBar, tabBar, collectionView, table, scrollView,
-      searchField, toolbar, segmentedControl, stepper, picker, checkBox, menuItem, other
+      searchField, toolbar, segmentedControl, stepper, picker, checkBox, menuItem, other, alert, sheet
   }
 
   let tag: String
@@ -190,6 +190,7 @@ struct DataPayload {
   var labelProvenance: [CandidateLabelProvenance]? = nil
   var labelProvenanceDiagnostics: CandidateLabelProvenanceDiagnostics? = nil
   var snapshotDiagnostics: SnapshotDiagnostics? = nil
+  var openAlerts: Int? = nil
 }
 struct Response { let ok: Bool; let error: ErrorPayload }
 struct ErrorPayload { let code: String; let message: String }
@@ -270,6 +271,7 @@ struct Sample: Encodable {
   var provenanceDiagnostics: CandidateLabelProvenanceDiagnostics? = nil
   var complete: Bool? = nil
   var keyboardVisible: Bool? = nil
+  var openAlerts: Int? = nil
 }
 
 func emit(_ sample: Sample) throws {
@@ -440,6 +442,34 @@ do {
   try emit(Sample(name: "platform-presence", calls: f.log.calls, visitedTrees: f.log.visitedTrees,
     nodes: payload.nodes, complete: payload.presenceCapture?.complete))
 }
+
+// The words sit too deep for the runner to name the alert or sheet by them.
+func page(_ overlay: XCUIElement.ElementType) -> XCUIElementSnapshot {
+  let frame = CGRect(x: 60, y: 300, width: 280, height: 160)
+  var inner = XCUIElementSnapshot(.staticText, frame, label: "Booking confirmed")
+  for _ in 0..<5 { inner = XCUIElementSnapshot(.other, frame, children: [inner]) }
+  return tree("page", [window(full), XCUIElementSnapshot(.window, full,
+    children: [XCUIElementSnapshot(overlay, frame, children: [inner])])])
+}
+
+for (name, overlay) in [("alert", XCUIElement.ElementType.alert), ("sheet", .sheet), ("view", .other)] {
+  for read in ["fast", "raw", "presence", "scoped"] {
+    let f = Fixture()
+    let scoped = XCUIElement("scoped", f.log, trees: [page(overlay)])
+    let app = f.app([[f.live("W", full)]], Array(repeating: page(overlay), count: 7),
+      scope: read == "scoped" ? scoped : nil)
+    let runner = f.runner(true)
+    let payload: DataPayload
+    switch read {
+    case "raw": payload = runner.snapshotRaw(app: app, options: options(raw: true))
+    case "presence": payload = runner.snapshotPlatformPresence(app: app, appId: "viewport-fixture", presenceBudgetMs: 2000)
+    case "scoped": payload = runner.snapshotFast(app: app, options: options(scope: "region"))
+    default: payload = runner.snapshotFast(app: app, options: options())
+    }
+    try emit(Sample(name: "open-" + name + "-" + read, calls: f.log.calls,
+      visitedTrees: f.log.visitedTrees, nodes: payload.nodes, openAlerts: payload.openAlerts))
+  }
+}
 `;
 }
 
@@ -460,6 +490,7 @@ type Sample = {
   provenanceDiagnostics?: { outcome: string; sampleCount: number };
   complete?: boolean;
   keyboardVisible?: boolean;
+  openAlerts?: number;
 };
 
 const windowSource = 'first-nonempty-window';
@@ -682,5 +713,25 @@ test('production Swift viewport selection and traversal', async (t) => {
       assert.ok(sample.nodes?.some((node) => node.identifier === 'viewport-button'));
     },
   );
+  // The README: an early reading with an alert in front is not used, also when the alert has no name to list.
+  for (const [overlay, open] of [
+    ['alert', 1],
+    ['sheet', 1],
+    ['view', 0],
+  ] as const) {
+    await t.test(`open alerts: an unnamed ${overlay} is counted without another read`, () => {
+      const [fast, raw, presence, scoped] = ['fast', 'raw', 'presence', 'scoped'].map((read) =>
+        row(`open-${overlay}-${read}`),
+      );
+      assert.deepEqual(
+        [fast, raw, presence, scoped].map((sample) => sample!.openAlerts),
+        [open, open, open, undefined],
+      );
+      assert.deepEqual(fast!.calls, [...first, 'fetch:page']);
+      assert.deepEqual(raw!.calls, [...first, 'fetch:page']);
+      assert.deepEqual(presence!.calls, Array(7).fill('fetch:page'));
+      assert.ok(fast!.nodes?.some((node) => node.label === 'Booking confirmed'));
+    });
+  }
   assert.deepEqual([...byName.keys()], []);
 });

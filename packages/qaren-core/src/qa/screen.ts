@@ -173,6 +173,9 @@ export interface Screen {
   reactHostEvidence?: ReactHostEvidence;
   appProcessIdentifier?: number;
   keyboardVisible?: boolean;
+  // iOS only: the runner found no alert, sheet or system prompt. Absent when it found one or could not tell;
+  // an ordinary read lists the words of an alert without a title and not the alert.
+  noAlertOpen?: true;
   keyboardFrame?: NonNullable<NativeNode['rect']>;
   // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
   keyboardDrawnTop?: number;
@@ -406,6 +409,28 @@ const touchOwners = new WeakMap<
 export function touchOwnerAt(screen: Screen, x: number, y: number): Element | 'none' | TouchGap {
   const owner = touchOwners.get(screen.elements) ?? 'not-joined';
   return typeof owner === 'string' ? owner : owner(x, y);
+}
+
+// React's controls as the reading sent them, those hidden from accessibility included. The elements lose the text of a
+// control the phone lists, and every hidden control.
+const digests = new WeakMap<Screen['elements'], readonly DigestEntry[]>();
+
+// Whether React's part of this reading holds the words. False proves nothing: an ordinary reading carries the text of
+// controls, cut at 120 characters, and no text outside one. The app joins a text's parts with a space, so
+// "Total: ${9}" arrives as "Total: $ 9"; `drawnWords` looks past spaces.
+export function reactHolds(screen: Screen, words: string): boolean {
+  const { hosts, typography } = screen.reactHostEvidence ?? {};
+  return (
+    (digests.get(screen.elements) ?? []).some(
+      ({ testID, text, label, placeholder }) =>
+        testID === words ||
+        [text, label, placeholder].some((held) => drawnWords(held ?? '', words) !== undefined),
+    ) ||
+    (hosts ?? []).some((host) => host.testID === words) ||
+    (typography?.nodes ?? []).some(
+      ({ text }) => text.kind === 'block' && text.content.includes(words),
+    )
+  );
 }
 
 // The matched React host's own press handler; a native button kind says nothing about it.
@@ -2143,6 +2168,7 @@ export function join(
       diagnostic: { ...cover.facts, identities },
     });
   }
+  digests.set(screen.elements, digest);
   const owner = touchOwner(nodes, reactHostEvidence, presence, associations);
   touchOwners.set(
     screen.elements,

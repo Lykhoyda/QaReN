@@ -330,6 +330,7 @@ test('GH-588 V6: success-shaped fill fails closed when settle observes runner au
             'SNAPSHOT_FIDELITY_V1',
             'SYSTEM_ALERT_TAP_V1',
             'SYSTEM_ALERT_TITLE_V1',
+            'OPEN_ALERTS_V1',
           ],
           commands: REQUIRED_IOS_COMMANDS,
         }),

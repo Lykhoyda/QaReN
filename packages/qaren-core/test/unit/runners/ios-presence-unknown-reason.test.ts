@@ -60,7 +60,7 @@ final class XCUIElementSnapshot {
   var children: [XCUIElementSnapshot] = []
 }
 final class XCUIElement {
-  enum ElementType: UInt { case application = 1, window = 2, staticText = 48, other = 82, scrollView = 44 }
+  enum ElementType: UInt { case application = 1, window = 2, sheet = 5, alert = 7, staticText = 48, other = 82, scrollView = 44 }
   let ordinal: Int
   var hit: Bool? = true
   var snapshots = [XCUIElementSnapshot()]
@@ -131,6 +131,7 @@ struct DataPayload {
   var keyboardVisible: Bool? = nil
   var snapshotGeneration: Int? = nil
   var presenceCapture: PlatformPresenceCapture? = nil
+  var openAlerts: Int? = nil
 }
 final class Harness {
   var retainedFastSnapshotOptions: Int? = nil

@@ -730,6 +730,29 @@ fn an_android_restart_ends_a_mocked_run_as_its_lost_scenario() {
     assert_eq!(seen.ledger["publicationInterrupted"], true);
 }
 
+// A quoted Wait right after a Tap also counts the reads that settled the Tap. No later read shows the words.
+#[test]
+fn a_mocked_wait_passes_on_words_seen_only_right_after_the_tap() {
+    let script = json!({ "screens": [{ "save": "Save" }, { "save": "Saved" }],
+        "flash": { "save": "Saved", "toast": "Reminder set" } });
+    let plan = "1. Tap \"Save\"\n2. Wait for \"Reminder set\" to appear";
+    common::each(&[Platform::Ios, Platform::Android], |platform| {
+        let seen = mocked(*platform, plan, &Walk::Played(script.clone()));
+        let failure = &seen.receipt["failure"];
+        assert_eq!(
+            seen.ended(),
+            "pass, confirmed, plan 1 pass, plan 2 pass",
+            "{failure}"
+        );
+        let wait = seen.ledger["steps"].as_array().unwrap().last().unwrap();
+        let reason = wait["reason"].as_str().unwrap();
+        assert!(
+            reason.ends_with("after the Tap was sent; no longer seen when this step looked"),
+            "{reason}"
+        );
+    });
+}
+
 #[test]
 fn a_step_ends_the_run_by_what_it_really_did() {
     use Platform::{Android, Ios};

@@ -108,6 +108,19 @@ test('a lagging runner without the target-frame guard is incompatible', () => {
   );
 });
 
+// An ordinary iOS reply counts the open alerts it does not list; an older runner must be rebuilt, not reused.
+test('a runner built before it counted open alerts is incompatible', () => {
+  const health = {
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+    commands: [...REQUIRED_IOS_COMMANDS],
+    capabilities: REQUIRED_IOS_FEATURES.filter((feature) => feature !== 'OPEN_ALERTS_V1'),
+  };
+  assert.deepEqual(
+    classifyRunnerCompatibility(health, null, REQUIRED_IOS_COMMANDS, REQUIRED_IOS_FEATURES),
+    { compatible: false, reason: 'missing-features', missing: ['OPEN_ALERTS_V1'] },
+  );
+});
+
 test('a runner built before toolbar naming and sized snapshot dedupe is incompatible', () => {
   const health = {
     protocolVersion: RUNNER_PROTOCOL_VERSION,

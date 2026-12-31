@@ -20,6 +20,16 @@ import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { runPlan, walkBlock, type ActResult, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { createWriter, resultForWalk } from '../../../dist/qa/wire.js';
 import { choice, element, scriptedJudge } from './judgment-fixtures.ts';
+import {
+  appAlert,
+  MAIL_LINE,
+  phone,
+  save as saveButton,
+  screens,
+  toast,
+  TOAST_ID,
+  WORDS,
+} from './early-wait-fixtures.ts';
 
 const late = 'The planned transition appeared after the first readback.';
 const save = '1. Tap "save"';
@@ -1233,3 +1243,95 @@ test('P1: recovered press requires original absence and two complete same-app vo
   );
   assert.equal(vote(undefined, before, yes, yes), false);
 });
+
+// QARE-1752: what counts as new words after a Tap, and as words that have gone.
+const waitFor = (line: string) => parsePlan(`1. ${line}`).blocks![0].items[0];
+const quotedWait = waitFor(`Wait for "${WORDS}" to appear`);
+const oldScreen = () => phone([saveButton]);
+
+test('U1: a reading shows new words when the old screen listed them nowhere', () => {
+  assert.equal(pressRetry.wordsAppeared(quotedWait, oldScreen(), screens.open()), true);
+});
+
+for (const [name, next, before, seen] of [
+  ['the old screen lists them', quotedWait, phone([saveButton, toast()]), screens.open()],
+  ['only a longer text holds them', quotedWait, oldScreen(), screens.longerText()],
+  [
+    'another process shows them',
+    quotedWait,
+    oldScreen(),
+    { ...screens.open(), appProcessIdentifier: 42 },
+  ],
+  [
+    'the reading is incomplete',
+    quotedWait,
+    oldScreen(),
+    { ...screens.open(), coverage: { native: 'incomplete', react: 'unknown' } },
+  ],
+  [
+    'the reading has a dev error',
+    quotedWait,
+    oldScreen(),
+    { ...screens.open(), devError: { message: 'Render error' } },
+  ],
+  [
+    'an app alert may have covered the old screen',
+    quotedWait,
+    phone([saveButton, appAlert]),
+    screens.open(),
+  ],
+  ['the Wait is described', waitFor('Wait for the reminder message'), oldScreen(), screens.open()],
+  [
+    'the Wait has a precondition',
+    { ...quotedWait, precondition: true },
+    oldScreen(),
+    screens.open(),
+  ],
+  ['the Wait asks the person', { ...quotedWait, person: true }, oldScreen(), screens.open()],
+  ['no Wait follows', undefined, oldScreen(), screens.open()],
+] as const)
+  test(`U1: words are not new when ${name}`, () => {
+    assert.equal(pressRetry.wordsAppeared(next as never, before, seen as Screen), false);
+  });
+
+// Views the phone's list leaves out, such as one hidden from accessibility or a text under a labelled view.
+for (const [name, words, host, text] of [
+  ['a view with that testID', TOAST_ID, { testID: TOAST_ID, hidden: true }, { kind: 'none' }],
+  ['a text with those words', WORDS, {}, { kind: 'block', content: `${WORDS} today` }],
+] as const)
+  test(`U1: words are not new when React drew ${name} on the old screen`, () => {
+    const before = oldScreen();
+    before.reactHostEvidence = {
+      hosts: [{ role: null, roleSource: 'none', capabilities: {}, ...host }],
+      complete: true,
+      typography: { nodes: [{ hostType: 'RCTText', text }], complete: true },
+    } as never;
+    const next = waitFor(`Wait for "${words}" to appear`);
+    assert.equal(pressRetry.wordsAppeared(next, before, screens.open()), false);
+    assert.equal(pressRetry.wordsAppeared(next, oldScreen(), screens.open()), true);
+  });
+
+for (const [name, late, words, left] of [
+  ['the message has gone', screens.gone, WORDS, true],
+  ['only a longer text is left', screens.longerText, WORDS, true],
+  ['the message slid off the screen', screens.slidOff, WORDS, true],
+  ['the message stays mounted in React only', screens.onlyInReact, TOAST_ID, true],
+  ['it is open', screens.open, WORDS, false],
+  ['it is under the keyboard', screens.underKeyboard, WORDS, false],
+  ['it is under a native view', screens.underView, WORDS, false],
+  ['it is behind an app alert', screens.behindAlert, WORDS, false],
+  ['its text is unresolved', screens.unresolved, WORDS, false],
+  ['the reading is incomplete', screens.incomplete, WORDS, false],
+  ['it is hidden in place on Android', screens.hiddenInPlace, WORDS, false],
+  [
+    'a tall element still fills half its area behind an alert',
+    screens.tallBehindAlert,
+    TOAST_ID,
+    false,
+  ],
+  ['the place of the input is unknown', screens.fieldPlaceUnknown, TOAST_ID, false],
+  ['a field line is under the keyboard', screens.mailUnderKeyboard, MAIL_LINE, false],
+] as const)
+  test(`U2: the words ${left ? 'have left' : 'have not left'} when ${name}`, () => {
+    assert.equal(pressRetry.wordsLeft(words, late()), left);
+  });

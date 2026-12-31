@@ -11,8 +11,21 @@ import {
 } from './evidence.js';
 import { exactIdentities, sameIdentity } from './identity.js';
 import type { Item, Step, Target } from './plan.js';
-import { elementSelector, prepareTarget, ResolutionError, targetEvidence } from './resolve.js';
-import { elementFrame, pressChangedScreen, type Element, type Screen } from './screen.js';
+import {
+  elementSelector,
+  oversizedView,
+  prepareTarget,
+  ResolutionError,
+  targetEvidence,
+} from './resolve.js';
+import {
+  appAlertInFront,
+  elementFrame,
+  pressChangedScreen,
+  reactHolds,
+  type Element,
+  type Screen,
+} from './screen.js';
 
 export const PRESS_RETRY_WINDOW_MS = 4_000;
 export const PRESS_RETRY_READS = 8;
@@ -232,6 +245,48 @@ export function recoveredPressProven(
   const [a, b, c] = successorVotes(next, screens)?.votes ?? [];
   return a === 'fail' && b === 'pass' && c === 'pass';
 }
+
+/**
+ * Whether one reading after the Tap shows the next quoted Wait's words, which its last reading before the Tap held
+ * nowhere: neither in the phone's list nor in React's part, which also has words the phone draws and leaves out.
+ */
+export function wordsAppeared(next: Item | undefined, before: Screen, seen: Screen): boolean {
+  if (next?.kind !== 'wait' || next.precondition || next.person) return false;
+  if (next.target.quoted === undefined) return false;
+  if (!appFront(before) || !appFront(seen) || appAlertInFront(before)) return false;
+  if (before.appProcessIdentifier !== seen.appProcessIdentifier) return false;
+  if (absenceEvidence(before, next.target.quoted, undefined, 'unavailable').verdict !== 'absent')
+    return false;
+  if (reactHolds(before, next.target.quoted)) return false;
+  return successorVotes(next, [before, seen, seen])?.votes[1] === 'pass';
+}
+
+/**
+ * Whether this complete reading no longer lists the quoted words on the screen. Not finding them is not enough: they
+ * can be listed under another view, the keyboard or an app alert, and a field's line, `label: value`, is no element's
+ * label. An element that still carries the words counts as gone only when its frame is known and off screen and it is
+ * not a tall one that still fills half its scroll area; the join marks every React-only element off screen. Words the
+ * platform stopped listing under a modal count as gone.
+ */
+export function wordsLeft(quoted: string, screen: Screen): boolean {
+  if (!appFront(screen) || literalEvidence(screen, quoted, 'equals').verdict !== 'fail')
+    return false;
+  // Every line on the screen, those under the keyboard included, which `literalEvidence` leaves out.
+  const lines = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
+  if (lines.includes(quoted)) return false;
+  return screen.elements
+    .filter((e) => e.label === quoted || e.testID === quoted)
+    .every(
+      (e) =>
+        e.offscreen &&
+        e.hiddenInView === undefined &&
+        e.visibilityEvidence !== 'unresolved' &&
+        !oversizedView(e)?.inView,
+    );
+}
+
+export const seenAfterTapReason = (afterMs: number): string =>
+  `seen ${(afterMs / 1000).toFixed(1)} s after the Tap was sent; no longer seen when this step looked`;
 
 export class PressRetryEvidence {
   readonly initialUnchanged: boolean;

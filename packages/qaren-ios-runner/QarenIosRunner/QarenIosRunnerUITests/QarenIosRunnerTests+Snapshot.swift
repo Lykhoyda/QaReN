@@ -55,7 +55,7 @@ extension QarenIosRunnerTests {
     retainedFastSnapshotOptions = options
     let (nodes, truncated) = fastSnapshotNodes(context: context, options: options)
 
-    return withSystemModalDiagnostic(DataPayload(
+    var payload = DataPayload(
       nodes: nodes,
       truncated: truncated,
       keyboardVisible: isKeyboardVisible(app: app),
@@ -63,7 +63,10 @@ extension QarenIosRunnerTests {
       snapshotDiagnostics: includeDiagnostics ? context.viewportSource.flatMap {
         SnapshotDiagnostics(viewport: context.viewport, source: $0)
       } : nil
-    ), app: app)
+    )
+    // A scoped read holds only part of the app.
+    if options.scope == nil { payload.openAlerts = openAlertCount(in: context.rootSnapshot) }
+    return withSystemModalDiagnostic(payload, app: app)
   }
 
   private func fastSnapshotNodes(
@@ -238,12 +241,14 @@ extension QarenIosRunnerTests {
     }
 
     walk(context.rootSnapshot, depth: 0, parentIndex: nil)
-    return withSystemModalDiagnostic(DataPayload(
+    var payload = DataPayload(
       nodes: nodes,
       truncated: truncated,
       keyboardVisible: isKeyboardVisible(app: app),
       snapshotGeneration: currentSnapshotGeneration
-    ), app: app)
+    )
+    if options.scope == nil { payload.openAlerts = openAlertCount(in: context.rootSnapshot) }
+    return withSystemModalDiagnostic(payload, app: app)
   }
 
   // The number of open app alerts when every one reads the same, node for node; nil when there are
@@ -747,6 +752,9 @@ extension QarenIosRunnerTests {
         diagnostics: timing.diagnostics(complete: complete)
       )
     )
+    if complete {
+      payload.openAlerts = descriptors.filter { $0?.type == .alert || $0?.type == .sheet }.count
+    }
     if !complete, blockingSystemAlertSnapshot() == nil {
       payload = withSystemModalDiagnostic(payload, app: app)
     }

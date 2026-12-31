@@ -46,7 +46,7 @@ ${section(predicates, 'func computeSnapshotHittable(', 'func snapshotTypeName(')
 ${section(source, 'final class PresenceCaptureTiming', 'func makePlatformPresencePayload(')}
 ${source.slice(source.indexOf('func makePlatformPresencePayload('))}
 final class XCUIElement {
-  enum ElementType: UInt { case application = 1, window = 2, button = 9, staticText = 48, other = 82, scrollView = 44, any = 0 }
+  enum ElementType: UInt { case application = 1, window = 2, sheet = 5, alert = 7, button = 9, staticText = 48, other = 82, scrollView = 44, any = 0 }
   let node: XCUIElementSnapshot
   let app: XCUIApplication
   var reads = 0
@@ -174,6 +174,7 @@ struct DataPayload {
   var labelProvenance: [CandidateLabelProvenance]? = nil
   var labelProvenanceDiagnostics: CandidateLabelProvenanceDiagnostics? = nil
   var snapshotDiagnostics: SnapshotDiagnostics? = nil
+  var openAlerts: Int? = nil
 }
 enum RunnerObjCExceptionCatcher {
   static func catchException(_ read: () -> Void) -> String? { read(); return nil }
