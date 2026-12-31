@@ -1,6 +1,6 @@
 // The whole core attaching to an iOS app on a stand-in simulator. The app is a real process, `xcrun` a script that
 // lists and starts it, `ps` one that shows no other automation driver until the test starts one, and Metro lists no
-// page unless the test asks for one.
+// page unless the test asks for one. An iOS walk has nothing to ask of Android, so every walk here must leave adb alone.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -30,13 +30,20 @@ async function walk(
   {
     kept = false,
     page,
-  }: { kept?: boolean; page?: 'listed' | 'answers' | 'answers a restart' } = {},
+    deviceName = 'Sandbox iPhone',
+  }: {
+    kept?: boolean;
+    page?: 'listed' | 'answers' | 'answers a restart';
+    deviceName?: string;
+  } = {},
   mockScenario?: WireRequest['mockScenario'],
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
   const pidFile = join(dir, 'app.pid');
   const launches = join(dir, 'launches');
   const read = join(dir, 'read');
+  const simulatorReads = join(dir, 'simulator-reads');
+  const adbCalls = join(dir, 'adb-calls');
   await writeFile(
     join(dir, 'xcrun'),
     `#!/bin/bash
@@ -51,6 +58,9 @@ case "$*" in
     sleep 60 >/dev/null 2>&1 &
     echo $! > "${pidFile}.partial"
     mv "${pidFile}.partial" "${pidFile}" ;;
+  "simctl list devices booted -j")
+    echo read >> "${simulatorReads}"
+    exit 1 ;;
   *) exit 1 ;;
 esac
 `,
@@ -66,10 +76,14 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
 `,
     { mode: 0o755 },
   );
-  // A walk that gets as far as the runner must not start a real one. One that reads a listed page asks adb for its
-  // packages, on iOS too: the real adb would start a server that outlives the test, or read an attached device.
-  for (const tool of ['xcodebuild', 'adb'])
-    await writeFile(join(dir, tool), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+  // A walk that gets as far as the runner must not start a real one.
+  await writeFile(join(dir, 'xcodebuild'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+  // An attached Android phone that has the same app.
+  await writeFile(
+    join(dir, 'adb'),
+    `#!/bin/bash\necho "$*" >> "${adbCalls}"\necho 'package:${APP}'\n`,
+    { mode: 0o755 },
+  );
   const app = spawn('sleep', ['60'], { stdio: 'ignore' });
   await writeFile(pidFile, String(app.pid));
   const appPid = (): number => Number(readFileSync(pidFile, 'utf8'));
@@ -99,9 +113,9 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
   const { port } = metro.address() as AddressInfo;
   const listed = () => ({
     id: 'page-1',
-    title: `${APP} (Sandbox iPhone)`,
+    title: `${APP} (${deviceName})`,
     appId: APP,
-    deviceName: 'Sandbox iPhone',
+    deviceName,
     description: 'React Native Bridgeless [C++ connection]',
     vm: 'Hermes',
     webSocketDebuggerUrl: `ws://127.0.0.1:${port}/page-1`,
@@ -127,7 +141,7 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     lease,
     target: {
       deviceId: UDID,
-      deviceName: 'Sandbox iPhone',
+      deviceName,
       metroPort: port,
       metroUrlForDevice: `http://127.0.0.1:${port}`,
       worktree: root,
@@ -171,7 +185,9 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     }
     metro.closeAllConnections();
     metro.close();
+    const asked = existsSync(adbCalls) ? readFileSync(adbCalls, 'utf8') : '';
     await rm(dir, { recursive: true });
+    assert.equal(asked, '', 'the iOS walk asked adb');
   });
   child.stdin.end(
     `${JSON.stringify({ v: 1, runId, seq: 1, type: 'request', payload: request })}\n`,
@@ -189,6 +205,8 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     startDriver: () => writeFile(driver, ''),
     log: () => log,
     connections: () => connections,
+    simulatorReads: () =>
+      existsSync(simulatorReads) ? readFileSync(simulatorReads, 'utf8').split('\n').length - 1 : 0,
     // Renamed into place, as the CLI does: the core gives up the hold on a count it cannot read.
     async registered(count: number): Promise<void> {
       await writeFile(`${counted}.partial`, `${count}\n`);
@@ -344,5 +362,18 @@ test(
     const run = await walk(t, { kept: true, page: 'listed' });
     await run.until(() => run.connections() > 0);
     assert.doesNotMatch(run.log(), /hold/);
+  },
+);
+
+test(
+  'a simulator nothing can name yet is looked for again, not taken for the Android phone with the same app',
+  { timeout: 40_000 },
+  async (t) => {
+    const run = await walk(t, { page: 'listed', deviceName: 'qa-lane' });
+    await run.registered(1);
+    await run.until(() => run.simulatorReads() > 2);
+    run.cancel();
+    const { result } = await run.result();
+    assert.equal(result.code, 'RUN_CANCELLED');
   },
 );

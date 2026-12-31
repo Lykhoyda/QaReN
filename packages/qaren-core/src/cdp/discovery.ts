@@ -631,8 +631,10 @@ export function inferPlatforms(
   targets: HermesTarget[],
   readers: PlatformInferenceReaders = {},
 ): PlatformInferenceSummary {
-  const androidPackages = (readers.readAndroid ?? readAndroidPackages)();
   const iosPackages = (readers.readIOS ?? readIOSPackages)();
+  // Read at most once, and only for a page nothing else can place: adb starts a server where none
+  // runs, and names no device, so it reads whichever phone is attached.
+  let androidPackages: Set<string> | null | undefined;
   let iosDeviceNames: Set<string> | null | undefined;
   let androidDeviceModels: Set<string> | null | undefined;
   const bootedIOSNames = () =>
@@ -684,6 +686,8 @@ export function inferPlatforms(
     }
 
     const bundleIdentity = targetBundleIdentity(t);
+    if (bundleIdentity && androidPackages === undefined)
+      androidPackages = (readers.readAndroid ?? readAndroidPackages)();
     const inAndroid = bundleIdentity ? (androidPackages?.has(bundleIdentity) ?? false) : false;
     const inIOS = bundleIdentity ? (iosPackages?.has(bundleIdentity) ?? false) : false;
 
@@ -722,6 +726,15 @@ export function inferPlatforms(
     },
     targets: evidence,
   };
+}
+
+// A run held to one iOS simulator can only select that simulator's page, so Android's app list could
+// decide nothing. Null gives the evidence of a computer without adb, which admission retries. Without
+// a device to hold it to, a page can still be an Android phone's, and only the app lists show that.
+function platformReaders(filters: SelectTargetFilters): PlatformInferenceReaders {
+  return filters.platform?.toLowerCase() === 'ios' && filters.deviceName
+    ? { readAndroid: () => null }
+    : {};
 }
 
 export type TargetSelectionErrorCode =
@@ -1108,7 +1121,7 @@ export async function discoverExactPort(
       return false;
     }
   });
-  const inference = inferPlatforms(validTargets);
+  const inference = inferPlatforms(validTargets, platformReaders(filters));
   const { targets, warning, errorCode } = selectTarget(validTargets, filters);
   if (errorCode) {
     // Value-free: same comparisons selectTarget makes, never read back by selection.
@@ -1196,7 +1209,7 @@ export async function discover(
 
   const validTargets = attached.find((pp) => pp.port === metroPort)!.targets;
 
-  inferPlatforms(validTargets);
+  inferPlatforms(validTargets, platformReaders(filters));
 
   const {
     targets: sorted,
