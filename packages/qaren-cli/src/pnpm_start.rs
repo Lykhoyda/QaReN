@@ -165,7 +165,7 @@ impl AppStart {
 
     // The command that starts in place of `program` and `args`. A second call changes nothing: the word it looks for is
     // gone by then.
-    fn command(&self, program: &str, args: &[String]) -> Option<Vec<String>> {
+    pub(crate) fn command(&self, program: &str, args: &[String]) -> Option<Vec<String>> {
         let mut argv: Vec<String> = std::iter::once(program.to_string()).chain(args.iter().cloned()).collect();
         let tool = self.expo.as_ref().map_or("node".into(), |file| file.to_string_lossy());
         let at = if self.direct {
@@ -191,19 +191,6 @@ pub(crate) fn exec_word(argv: &[String]) -> Option<usize> {
     let pnpm = argv.iter().position(|arg| arg == "pnpm")?;
     let exec = pnpm + 1 + argv[pnpm + 1..].iter().take_while(|arg| arg.starts_with("--config.")).count();
     (argv.get(exec)? == "exec" && argv.len() > exec + 1).then_some(exec + 1)
-}
-
-impl CmdSpec {
-    // The command as it starts. Everything that shows a command to a person uses the spec itself.
-    pub fn started(&self) -> CmdSpec {
-        let mut spec = self.clone();
-        if let Some(argv) = self.app_start.as_ref().and_then(|start| start.command(&self.program, &self.args)) {
-            let mut argv = argv.into_iter();
-            spec.program = argv.next().expect("a program");
-            spec.args = argv.collect();
-        }
-        spec
-    }
 }
 
 // The folders of `path` without those of installed packages, and all of them with those of installed packages last.

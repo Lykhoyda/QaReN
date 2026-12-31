@@ -5751,18 +5751,37 @@ fn locate_worktree(
             &project_root.to_string_lossy(),
             "rev-parse",
             "--show-toplevel",
+            "--absolute-git-dir",
         ],
         20,
     ));
-    if !output.ok() {
-        return Err(Failure::new(
+    let no_checkout = |detail: String| {
+        Failure::new(
             "validate",
             FailureCode::CandidateGitUnavailable,
-            format!("git rev-parse --show-toplevel failed: {}", output.summary()),
-            "run qaren check from inside a git checkout of the app",
+            detail,
+            "run qaren check from inside a git checkout of the app; if Git names a bare repository, move the app out of it",
+        )
+    };
+    if !output.ok() {
+        return Err(no_checkout(format!(
+            "git rev-parse --show-toplevel failed: {}",
+            output.summary()
+        )));
+    }
+    // Split on the line feed only: a path can end in a carriage return. U+FFFD stands for bytes that could not be read.
+    let answer = output.stdout.strip_suffix('\n').unwrap_or(&output.stdout);
+    let mut lines = answer.split('\n');
+    let repo_root = PathBuf::from(lines.next().unwrap_or_default());
+    let git_dir = lines.next();
+    if lines.next().is_some()
+        || answer.contains('\u{fffd}')
+        || git_dir.is_some_and(|dir| crate::worktree::within_git_folder(project_root, Path::new(dir)))
+    {
+        return Err(no_checkout(
+            "Git did not answer with a checkout for the app folder".into(),
         ));
     }
-    let repo_root = PathBuf::from(output.stdout.trim());
     let invalid = |detail: String| {
         Failure::new(
             "validate",
@@ -5791,6 +5810,27 @@ fn locate_worktree(
         canonical_repo,
         if rel.is_empty() { ".".to_string() } else { rel },
     ))
+}
+
+#[cfg(test)]
+mod locate_worktree_tests {
+    use super::*;
+
+    // Intent: QaReN reads an app's Git state only from a checkout.
+    #[test]
+    fn locate_worktree_refuses_an_answer_that_is_not_a_checkout_of_the_app() {
+        let scratch = crate::test_tmp::TestDir::new("qaren-locate-worktree");
+        let root = scratch.canonicalize().unwrap();
+        let app = root.join("app");
+        std::fs::create_dir(&app).unwrap();
+        let (above, asked) = (root.display(), app.display());
+        for answer in [format!("{above}\n{asked}\n"), format!("{asked}/..\nx\n{asked}\n")] {
+            let mut runner = crate::exec::MockRunner::new();
+            runner.expect_run("--show-toplevel", crate::exec::CmdOutput::success(&answer));
+            let failure = locate_worktree(&mut runner, &app).unwrap_err();
+            assert_eq!(failure.code, FailureCode::CandidateGitUnavailable, "{answer:?}");
+        }
+    }
 }
 
 fn build_scenario(

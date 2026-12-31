@@ -91,6 +91,43 @@ for (const scenario of ['accepted', 'other-clone', 'bare'] as const) {
   });
 }
 
+// Intent: QaReN reads an app's Git state only from a checkout.
+test('every Git question about a main-copy link reads checkouts only', (t) => {
+  const { root, mainApp, linkedApp } = repository(t);
+  symlinkSync(join(mainApp, '.qaren', 'actions'), join(linkedApp, '.qaren', 'actions'));
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = join(root, 'bin');
+  const log = join(root, 'git.log');
+  mkdirSync(bin);
+  // The stand-in writes only into the folder named in it, and stops if that folder or the log is a link.
+  const guard = `[ "$(cd -P -- '${root}' && pwd -P)" = '${root}' ] && [ ! -L '${log}' ] || exit 97`;
+  writeFileSync(
+    join(bin, 'git'),
+    `#!/bin/sh\n${guard}\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`,
+    {
+      mode: 0o755,
+    },
+  );
+  // Intent: a test stand-in never writes outside its own folder.
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-action-elsewhere-')));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  symlinkSync(join(elsewhere, 'git.log'), log);
+  assert.equal(spawnSync(join(bin, 'git'), ['--version']).status, 97);
+  assert.equal(existsSync(join(elsewhere, 'git.log')), false);
+  unlinkSync(log);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+
+  assert.equal(resolveReadableActionCorpus(linkedApp).status, 'owned-directory');
+
+  const calls = readFileSync(log, 'utf8').trimEnd().split('\n');
+  assert.ok(calls.length >= 5, calls.join('\n'));
+  for (const call of calls) assert.match(call, /^-c safe\.bareRepository=explicit /);
+});
+
 test('saving a block refuses a main-copy link replaced during lock acquisition', (t) => {
   const { mainApp, linkedApp } = repository(t);
   const mainActions = join(mainApp, '.qaren', 'actions');

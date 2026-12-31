@@ -167,8 +167,9 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
       'GIT_NOGLOB_PATHSPECS',
     ])
       delete env[key];
+    // QaReN asks Git about checkouts only, never about a bare repository.
     const git = (root: string, args: string[]) =>
-      execFileSync('git', ['-C', root, ...args], {
+      execFileSync('git', ['-c', 'safe.bareRepository=explicit', '-C', root, ...args], {
         encoding: 'utf8',
         timeout: 2_000,
         maxBuffer: 65_536,
