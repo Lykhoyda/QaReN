@@ -1,5 +1,6 @@
+import type { AndroidToast } from './screen.js';
 import { foldCase } from './letter-case.js';
-import type { AndroidToast, Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
+import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
 import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
