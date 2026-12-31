@@ -457,6 +457,8 @@ export interface PrivateSet {
   fragments?: readonly string[];
   // matchPrivate adds the place of each line end that a mask covers.
   ends?: Set<number>;
+  // Words of a sentence QaReN itself wrote. Set only for that sentence, never for app or runner text.
+  ownWords?: readonly string[];
 }
 
 // 'readable' decides whether a text on screen may be read from its pixels; it prints nothing.
@@ -501,10 +503,12 @@ const READ_BACK_CODES = [
   'UNVERIFIED_FILL',
   'UNVERIFIED_PRESS',
 ] as const;
-const OWN_WORDS = new RegExp(
-  whole(`(?:${TOKEN_NAME}(?:_+\\d+)?|${READ_BACK_CODES.join('|')})`),
-  'gu',
-);
+const ownWordsPattern = (more: readonly string[] = []): RegExp =>
+  new RegExp(
+    whole(`(?:${TOKEN_NAME}(?:_+\\d+)?|${[...READ_BACK_CODES, ...more].join('|')})`),
+    'gu',
+  );
+const OWN_WORDS = ownWordsPattern();
 
 function forms(value: string): string[] {
   return [
@@ -595,10 +599,11 @@ export function matchPrivate(
     set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
   );
   if (!rules.length && !fragments.length && !listed.length) return { text, hit: false };
+  const ownWords = set.ownWords ? ownWordsPattern(set.ownWords) : OWN_WORDS;
   const sharesPart = (word: string): boolean => {
     const shown = partsAnyCase
       ? foldCase(
-          word.replace(OWN_WORDS, (own) =>
+          word.replace(ownWords, (own) =>
             fragments.some((value) => value.includes(foldCase(own).text)) ? own : '\0',
           ),
         ).text
@@ -1578,8 +1583,14 @@ export class ObservedPrivacy {
     return matchPrivate(text, { values }, 'durable').text;
   }
 
-  redact(text: string, listed = true, policy: Output = 'durable', ends?: Set<number>): string {
-    let now = matchPrivate(text, { ...this.privateSet('durable', listed), ends }, policy).text;
+  redact(
+    text: string,
+    listed = true,
+    policy: Output = 'durable',
+    { ends, ownWords }: Pick<PrivateSet, 'ends' | 'ownWords'> = {},
+  ): string {
+    const set = { ...this.privateSet('durable', listed), ends, ownWords };
+    let now = matchPrivate(text, set, policy).text;
     if (!this.withheldFor || !this.storedIdentities.size) return now;
     const ids = [...this.storedIdentities];
     const stored = ids.map((text) => ({ text, provenance: 'observed' as const }));
@@ -1614,7 +1625,7 @@ export class ObservedPrivacy {
     return (piece, joined = piece, last = false) => {
       let [shown, at, next] = ['', 0, 0];
       const ends = new Set<number>();
-      const texts = linesOf(this.redact(piece, true, 'durable', ends));
+      const texts = linesOf(this.redact(piece, true, 'durable', { ends }));
       const [lines, whole] = [linesOf(piece), linesOf(joined)];
       for (const [i, line] of lines.entries()) {
         [raw, full, at] = [raw + line, full + (whole[i] ?? ''), at + line.length];

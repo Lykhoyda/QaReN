@@ -5956,6 +5956,10 @@ fn script_held_walk(mock: &mut MockRunner, repo: &Path) {
 
 fn script_admitted_result(mock: &mut MockRunner, repo: &Path, result: &str, exit: i32) {
     script_preflight(mock, repo);
+    script_walk_result(mock, result, exit);
+}
+
+fn script_walk_result(mock: &mut MockRunner, result: &str, exit: i32) {
     script_provision(mock);
     script_drift_status(mock);
     script_host_probe(mock, UDID, hosts_absent());
@@ -5970,6 +5974,10 @@ fn script_admitted_result(mock: &mut MockRunner, repo: &Path, result: &str, exit
 
 fn script_held_result(mock: &mut MockRunner, repo: &Path, result: &str, exit: i32) {
     script_admitted_result(mock, repo, result, exit);
+    script_held_end(mock);
+}
+
+fn script_held_end(mock: &mut MockRunner) {
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
@@ -6206,6 +6214,65 @@ fn an_uncertain_step_failure_from_the_core_puts_its_explanation_in_front_of_the_
         assert_eq!(kept.next_action.as_str(), walk);
         assert!(kept.recovery.is_none());
         assert!(!kept.next_action.as_str().contains("PRIVATE-label"));
+    }
+}
+
+// Source: the agreed limit of input masking for a refused Tap. An input that shares only letters with the refusal hides
+// nothing of it in the receipt or the run's files; an input that is the reason word itself still hides it.
+#[test]
+fn a_refused_tap_keeps_its_reason_beside_an_input_that_only_shares_its_letters() {
+    // (input, the reason in JSON and the receipt, the same reason in report.md, which escapes Markdown)
+    for (secret, named, named_md) in [
+        ("liveLINE9", "LIVE_HIT_UNPROVEN: deadline", "LIVE\\_HIT\\_UNPROVEN: deadline"),
+        ("deadline", "LIVE_HIT_UNPROVEN: [REDACTED_INPUT]", "LIVE\\_HIT\\_UNPROVEN: \\[REDACTED\\_INPUT\\]"),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join("plan.md"), "1. Fill \"password\" with input PASSWORD\n2. Tap \"save\"\n").unwrap();
+        let mut mock = MockRunner::new();
+        let refusal = |named: &str| {
+            format!("ACTION_OUTCOME_UNCERTAIN: No effect was observed within the window. The iOS runner refused the Tap: {named}. The original action was never sent.")
+        };
+        let sent = refusal("LIVE_HIT_UNPROVEN: deadline");
+        let mut result: serde_json::Value = serde_json::from_str(HELD_FAIL).unwrap();
+        result["failure"]["seen"] = sent.clone().into();
+        result["steps"] = serde_json::json!([{
+            "block": "plan", "line": 2, "text": "Tap \"save\"", "attempt": 1, "kind": "press",
+            "resolvedBy": "exact", "t": 1, "outcome": "fail", "reason": sent
+        }]);
+        script_preflight_requiring(&mut mock, &repo, &["PASSWORD"], &[]);
+        script_walk_result(&mut mock, &result.to_string(), 1);
+        script_held_end(&mut mock);
+        let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
+            "QAREN_INPUT_PASSWORD".into(),
+            secret.into(),
+        )]));
+
+        let (receipt, _) = qaren::redact::with_input_scope(inputs, || {
+            run_with_events(&mut mock, &request(&repo, &app, 30))
+        });
+
+        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+        let shown = refusal(named);
+        // main.rs prints the failure's detail to stderr as it is.
+        assert_eq!(receipt.failure.as_ref().unwrap().detail.as_str(), format!("line 2: {shown}"));
+        assert!(receipt.to_json().contains(&shown), "{}", receipt.to_json());
+        let dir = repo.join("runs").join(run_id());
+        let read = |file: &str| {
+            let stored = std::fs::read_to_string(dir.join(file)).unwrap();
+            // Whole words, because run.json has a field named "deadlines".
+            let shows_input = stored.split(|c: char| !c.is_alphanumeric()).any(|word| word == secret);
+            assert!(!shows_input, "{file} shows the input {secret}: {stored}");
+            stored
+        };
+        for file in ["run.json", "ledger.json"] {
+            let stored = read(file);
+            assert!(stored.contains(&shown), "{secret} {file}: {stored}");
+        }
+        let report = read("report.md");
+        let shown_md = format!("ACTION\\_OUTCOME\\_UNCERTAIN: No effect was observed within the window. The iOS runner refused the Tap: {named_md}. The original action was never sent.");
+        for place in ["- ✗ line 2: Tap \"save\" — ", "Step 2: "] {
+            assert!(report.contains(&format!("\n{place}{shown_md}\n")), "{secret} {place}: {report}");
+        }
     }
 }
 

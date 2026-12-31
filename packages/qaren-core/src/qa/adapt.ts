@@ -1,5 +1,6 @@
 import { isMockWalk } from '../domain/mock-world.js';
 import { currentInputs, InputPrivacyRefusal } from './inputs.js';
+import { liveHitRefusalWord } from './live-hit.js';
 import type { ToolResult } from '../utils.js';
 
 export class HandlerError extends Error {
@@ -87,11 +88,17 @@ export function describeError(error: unknown): { code: string; message: string }
           : UNEXPECTED_ERROR_WITHHELD;
     else if (isMockWalk()) described.message = MOCK_ERROR_WITHHELD;
   }
-  if (inputs?.hasStrictInputs)
-    return { code: described.code, message: '[private output withheld]' };
-  return inputs?.hasInputs || inputs?.hasListed
-    ? { ...described, message: inputs.redact(described.message) }
-    : described;
+  if (!inputs?.hasInputs && !inputs?.hasListed) return described;
+  const message = inputs.hasStrictInputs
+    ? '[private output withheld]'
+    : inputs.redact(described.message);
+  // The listed reason word is QaReN's own, never text from the app or an input.
+  const word = liveHitRefusalWord(`${described.code}: ${described.message}`);
+  const lost = word && liveHitRefusalWord(`${described.code}: ${message}`) !== word;
+  return {
+    code: described.code,
+    message: lost && inputs.showsOwnWord(word) ? `${word}; ${message}` : message,
+  };
 }
 
 function describeRawError(error: unknown): { code: string; message: string } {

@@ -286,13 +286,20 @@ for (const policy of ['strict', 'non-strict'] as const) {
       [],
       scriptedJudge(() => assert.fail('exact target needs no Jev')),
     );
+    f.deps.platform = 'ios';
     f.deps.videoPolicy = policy;
     f.deps.hideDevMenu = async () => ({ ok: true, proven: true });
     f.deps.login = { marker: { id: 'login-screen' }, block: loginBlock(saved.slug, loaded) };
     f.deps.press = async (ref, context) => {
       context.authorize();
       f.actions.push(ref);
-      return { ok: false, proven: false, mutation: 'none', error: 'TARGET_MOVED_BEFORE_DISPATCH' };
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'none',
+        error:
+          'TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 20.0,700.0,300.0,44.0; live 20.0,702.0,300.0,44.0; delta 0.0,2.0,0.0,0.0; tolerance 1.0); no tap or typing was performed. Refresh the snapshot and retry.',
+      };
     };
     let afterFailure = false;
     let lateReads = 0;
@@ -326,7 +333,7 @@ for (const policy of ['strict', 'non-strict'] as const) {
     assert.ok(lateReads > 0);
     assert.equal(ledger.failure?.subreason, 'press-retry-screen-changed');
     const detail =
-      'ACTION_OUTCOME_UNCERTAIN: The screen changed without proving the planned transition. The original action was never sent.';
+      'ACTION_OUTCOME_UNCERTAIN: The screen changed without proving the planned transition. The iOS runner refused the Tap: TARGET_MOVED_BEFORE_DISPATCH. The original action was never sent.';
     const outer = `the login block did not pass: ${detail}`;
     assert.equal(ledger.failure?.seen, outer);
     const failures = ledger.steps.filter((row) => row.outcome === 'fail');
