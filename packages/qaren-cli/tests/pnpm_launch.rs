@@ -24,9 +24,10 @@ fn doctor_tries_pnpm_in_a_folder_of_its_own() {
     let default = serde_json::json!({"private": true});
     let named = serde_json::json!({"packageManager": "pnpm@11.5.2", "private": true});
     for (app_package, probe_package, caller_spec, child_spec, stays) in [
-        ("{}", &default, "1", "0", false),
-        (r#"{"packageManager":"pnpm@11.5.2"}"#, &named, "0", "unset", false),
-        ("{}", &default, "1", "0", true),
+        ("{}", &default, "1", "0", None),
+        (r#"{"packageManager":"pnpm@11.5.2"}"#, &named, "0", "unset", None),
+        ("{}", &default, "1", "0", Some("")),
+        ("{}", &default, "1", "0", Some("unproven")),
     ] {
         let root = common::temp_repo();
         let app = root.join("test-app");
@@ -60,7 +61,13 @@ above=$(pwd -P)
 while [ "$above" != / ] && [ ! -f "$above/pnpm-workspace.yaml" ]; do above=${{above%/*}}; above=${{above:-/}}; done
 printf '%s\n' "$above" > "$here/seen.workspace"
 printf '%s\n' "${{COREPACK_ENABLE_PROJECT_SPEC-unset}}" > "$here/seen.spec"
-if [ -e "$here/stays" ]; then chmod 500 .; fi
+if [ -e "$here/stays" ]; then
+  cwd=$(pwd -P)
+  [ "${{cwd%/*}}" = "$here/home/.qaren" ] || exit 97
+  case ${{cwd##*/}} in pnpm-probe-*) ;; *) exit 97 ;; esac
+  chmod 500 .
+  if [ "$(cat "$here/stays")" = unproven ]; then exit 0; fi
+fi
 if [ "$1" = --silent ]; then shift; fi
 shift
 exec "$@"
@@ -90,9 +97,23 @@ exec "$@"
             assert!(!elsewhere.join(name).exists(), "{name}");
             std::fs::remove_file(link).unwrap();
         }
+        std::fs::write(root.join("stays"), "").unwrap();
+        for other in [elsewhere.join("pnpm-probe-0-0"), qaren_home.join("other")] {
+            std::fs::create_dir(&other).unwrap();
+            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let refused = Command::new(&pnpm)
+                .args(["exec", "true"])
+                .current_dir(&other)
+                .status()
+                .unwrap();
+            assert_eq!(refused.code(), Some(97), "{other:?}");
+            let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{other:?}");
+        }
+        std::fs::remove_file(root.join("stays")).unwrap();
 
-        if stays {
-            std::fs::write(root.join("stays"), "").unwrap();
+        if let Some(stays) = stays {
+            std::fs::write(root.join("stays"), stays).unwrap();
         }
         let config = root.join("config.yaml");
         std::fs::write(&config, "appId: com.example.fixture\n").unwrap();
@@ -131,7 +152,7 @@ exec "$@"
         assert_eq!(&written, probe_package);
         assert_eq!(said("spec"), child_spec);
         assert_eq!(std::fs::read_to_string(&package).unwrap(), app_package);
-        if stays {
+        if let Some(stays) = stays {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(row["status"], "warn", "{row}");
             let detail = row["detail"].as_str().unwrap();
@@ -139,6 +160,12 @@ exec "$@"
                 detail.contains(&format!("the test folder {} was not removed", folder.display())),
                 "{detail}"
             );
+            let fix = row["fix"].as_str().unwrap();
+            assert!(fix.ends_with("remove that folder, then re-run qaren doctor"), "{fix}");
+            if stays == "unproven" {
+                assert!(detail.contains("PNPM_PROCESS_GROUP_UNSUPPORTED"), "{detail}");
+                assert!(fix.starts_with("qaren check tests the app's own pnpm"), "{fix}");
+            }
         } else {
             assert_eq!(row["status"], "pass", "{row}");
             assert!(!folder.exists());

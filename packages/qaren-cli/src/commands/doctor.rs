@@ -1020,22 +1020,25 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) 
     if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&folder) {
         return warn(&detail, cannot(e), home_fix);
     }
-    let written = std::fs::write(folder.join("package.json"), package.to_string())
-        .and_then(|()| std::fs::write(folder.join("pnpm-workspace.yaml"), ""));
-    let check = match written {
-        Ok(()) => pnpm_probe(runner, &folder, version.is_some(), detail),
+    let probed = std::fs::write(folder.join("package.json"), package.to_string())
+        .and_then(|()| std::fs::write(folder.join("pnpm-workspace.yaml"), ""))
+        .map(|()| pnpm_probe(runner, &folder, version.is_some()));
+    // The folder goes before the answer is judged, and a removal that failed only adds to what the answer says.
+    let removed = std::fs::remove_dir_all(&folder);
+    let mut check = match probed {
+        Ok(probe) => pnpm_row(probe, version.is_some(), detail),
         Err(e) => warn(&detail, cannot(e), home_fix),
     };
-    match std::fs::remove_dir_all(&folder) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            let problem = format!("the test folder {} was not removed: {e}", folder.display());
-            warn(&check.detail, problem, "remove that folder, then re-run qaren doctor")
-        }
-        _ => check,
+    if let Some(e) = removed.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound) {
+        let remove = "remove that folder, then re-run qaren doctor";
+        check.status = Status::Warn;
+        check.detail += &format!("; the test folder {} was not removed: {e}", folder.display());
+        check.fix = Some(check.fix.map_or(remove.into(), |fix| format!("{fix}; also {remove}")));
     }
+    check
 }
 
-fn pnpm_probe(runner: &mut dyn Runner, folder: &Path, named: bool, mut detail: String) -> Check {
+fn pnpm_probe(runner: &mut dyn Runner, folder: &Path, named: bool) -> pnpm::GroupProof {
     let mut spec = pnpm::group_probe_spec(folder)
         .env("COREPACK_ENABLE_NETWORK", "0")
         .env("COREPACK_ENABLE_AUTO_PIN", "0");
@@ -1043,13 +1046,16 @@ fn pnpm_probe(runner: &mut dyn Runner, folder: &Path, named: bool, mut detail: S
     // the caller's environment has it, or Corepack ignores that version too.
     if !named {
         spec = spec.env("COREPACK_ENABLE_PROJECT_SPEC", "0");
-        detail.push_str(
-            "; the app names no pnpm version, so this computer's default pnpm was tested",
-        );
     } else {
         spec = spec.env_remove("COREPACK_ENABLE_PROJECT_SPEC");
     }
-    let probe = pnpm::prove_group(runner, &spec, 1, spec.timeout_seconds);
+    pnpm::prove_group(runner, &spec, 1, spec.timeout_seconds)
+}
+
+fn pnpm_row(probe: pnpm::GroupProof, named: bool, mut detail: String) -> Check {
+    if !named {
+        detail.push_str("; the app names no pnpm version, so this computer's default pnpm was tested");
+    }
     let output = &probe.attempts[0].output;
     match probe.outcome {
         pnpm::GroupOutcome::Proved => Check::pass("pnpm-source", detail),
