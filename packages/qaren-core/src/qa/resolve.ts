@@ -105,7 +105,9 @@ import { clip, holds, HOLDS_SLACK, sameRect } from './native-presence.js';
 import {
   coversByPicture,
   hiddenBy,
+  type ListView,
   nearestList,
+  pairNow,
   viewHolds,
   viewsInDoubt,
   withoutPaint,
@@ -3891,7 +3893,7 @@ function checkHiddenBy(text: string, screen: Screen): Element | undefined {
 // What Android's picture of the list's words adds to a quoted Wait, a literal check or a Scroll until.
 export interface PictureRule {
   // Each view only a picture can judge whose answer the line needs, with its list.
-  doubts(screen: Screen): (readonly [list: Element, view: Element])[];
+  doubts(screen: Screen): ListView[];
   // The view a picture shows in the line's way; undefined when the line's answer is the same without the picture.
   hidden(screen: Screen): Element | undefined;
   // Scroll until: such a view that leaves no room for a drag on its list. `short` is that of the step's last drag.
@@ -3902,13 +3904,13 @@ export interface PictureRule {
 const partInView = (element: Element): Rect | undefined =>
   element.offscreen ? oversizedView(element)?.shown : undefined;
 
-const doubtsOver = (carriers: readonly Element[], screen: Screen): [Element, Element][] =>
+const doubtsOver = (carriers: readonly Element[], screen: Screen): ListView[] =>
   carriers.flatMap((carrier) => {
     const list = nearestList(carrier);
     return list
       ? viewsInDoubt(list, screen)
           .filter((view) => viewHolds(view, carrier, partInView(carrier)))
-          .map((view): [Element, Element] => [list, view])
+          .map((view): ListView => [list, view])
       : [];
   });
 
@@ -3961,6 +3963,28 @@ export function waitPictureRule(target: Target): PictureRule {
   );
 }
 
+/**
+ * A Wait whose words a reading right after the Tap listed under views in doubt. That reading had no picture, so once the
+ * words are gone a later picture tells whether those views hide their list.
+ */
+export function afterTapPictureRule(rule: PictureRule, over: readonly ListView[]): PictureRule {
+  return {
+    ...rule,
+    doubts: (screen) => {
+      const doubts = rule.doubts(screen);
+      if (doubts.length) return doubts;
+      return over.map((pair) => pairNow(pair, screen)).filter((pair) => pair !== undefined);
+    },
+  };
+}
+
+// A view that left with the words may have been a cover.
+export const hidNothing = (over: readonly ListView[], screen: Screen): boolean =>
+  over.every((pair) => {
+    const now = pairNow(pair, screen);
+    return now !== undefined && !coversByPicture(now[0], screen).includes(now[1]);
+  });
+
 export function scrollPictureRule(target: Target, direction: ScrollDirection): PictureRule {
   const listOn = (screen: Screen): Element | undefined => {
     if (scrollAxis(direction) === 'vertical') return scrollUntilContainer(target, screen);
@@ -3991,7 +4015,7 @@ export function scrollPictureRule(target: Target, direction: ScrollDirection): P
         const counted = frontOverlayFrames(list, frame, bare).map(({ element }) => element);
         return viewsInDoubt(list, screen)
           .filter((view) => !counted.includes(view))
-          .map((view): [Element, Element] => [list, view]);
+          .map((view): ListView => [list, view]);
       });
     },
     hidden: (screen) => {

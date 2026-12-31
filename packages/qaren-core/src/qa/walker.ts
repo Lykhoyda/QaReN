@@ -189,7 +189,7 @@ import {
 } from './screen.js';
 import { clip, sameRect } from './native-presence.js';
 import { CoverLook, type UnjudgedReason } from './cover-look.js';
-import { dropPaint } from './painted-cover.js';
+import { dropPaint, type ListView } from './painted-cover.js';
 import {
   type Resolution,
   type CentreCoverageDiagnostic,
@@ -204,6 +204,8 @@ import {
   decideScreen,
   questionIds,
   scrollPictureRule,
+  afterTapPictureRule,
+  hidNothing,
   waitPictureRule,
   type PictureRule,
   elementSelector,
@@ -1342,8 +1344,15 @@ export interface WalkSequence {
   // When the plan's last acting or waiting step passed; a paced step counts its wait from here. Unset until the
   // first action passes, so nothing waits before it.
   screenSince?: number;
-  // The first reading after a Tap's send that showed the words of the quoted Wait right after it.
-  seenAfterTap?: { item: Item & { kind: 'wait' }; selector: Selector | undefined; afterMs: number };
+  // The first reading after a Tap's send that showed the words of the quoted Wait right after it, or a later one
+  // without the views that were over them in the first.
+  seenAfterTap?: {
+    item: Item & { kind: 'wait' };
+    selector: Selector | undefined;
+    afterMs: number;
+    // Android: each view that may have hidden the words in that reading, with its list.
+    over: ListView[];
+  };
   // Authorized dispatches a top-level plan item made for its own action that reached or may have
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
   // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
@@ -2572,8 +2581,12 @@ async function walkBlockScoped(
   const pictureRuleOf = (item: Item): PictureRule | undefined => {
     if (item.kind === 'check')
       return item.literal && !item.absent ? checkPictureRule(item) : undefined;
-    if (item.kind === 'wait')
-      return item.target.quoted === undefined ? undefined : waitPictureRule(item.target);
+    if (item.kind === 'wait') {
+      if (item.target.quoted === undefined) return undefined;
+      const rule = waitPictureRule(item.target);
+      const seen = seenFor(item);
+      return seen ? afterTapPictureRule(rule, seen.over) : rule;
+    }
     return item.kind === 'scroll' && item.until
       ? scrollPictureRule(item.until, item.direction)
       : undefined;
@@ -2909,10 +2922,13 @@ async function walkBlockScoped(
         if (sentAt === undefined) old.push(screen);
         // Words in an alert are not the page's message, and one open before the Tap may have covered the words.
         else if (
-          !sequence.seenAfterTap &&
+          (!sequence.seenAfterTap || sequence.seenAfterTap.over.length) &&
           ![...old, screen].some(alertOpen) &&
           old.every((o) => wordsAppeared(asPlanned, o, screen))
         ) {
+          const over = deps.platform === 'android' ? waitPictureRule(target).doubts(screen) : [];
+          // Only a reading with nothing over the words is better proof than the first one.
+          if (sequence.seenAfterTap && over.length) return;
           const found = visibleSelector(target, screen);
           sequence.seenAfterTap = {
             item: next,
@@ -2921,6 +2937,7 @@ async function walkBlockScoped(
               ? exactSelector(next.target)
               : found && (found.id === quoted ? found : { text: quoted }),
             afterMs: deps.now() - sentAt,
+            over,
           };
         }
       },
@@ -8622,7 +8639,9 @@ async function walkBlockScoped(
           // The passing observation no longer shows the words; a reading after the Tap did.
           let counted = false;
           const seenEarlier = ({ screen }: Observation): boolean =>
-            seen !== undefined && wordsLeft((item.declared ?? item.target).quoted!, screen);
+            seen !== undefined &&
+            wordsLeft((item.declared ?? item.target).quoted!, screen) &&
+            hidNothing(seen.over, screen);
           let absent = 0;
           let observations = 0;
           let reactOnlyObservations = 0;

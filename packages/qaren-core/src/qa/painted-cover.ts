@@ -111,6 +111,8 @@ const hiddenByOwnList = (word: Element, list: Element, screen: Screen): boolean 
       drawnBelow(word, view),
   );
 
+export type ListView = readonly [list: Element, view: Element];
+
 interface Judged {
   covers: Element[];
   // Views the picture showed to hide nothing of their own.
@@ -203,6 +205,13 @@ const sameView = (a: Element, b: Element): boolean =>
   nativeTypeOf(a) === nativeTypeOf(b) &&
   a.testID === b.testID &&
   sameRect(elementFrame(a), elementFrame(b));
+
+/** A list and a view over it as a later read lists them, both in place. */
+export function pairNow([list, view]: ListView, screen: Screen): ListView | undefined {
+  const now = screen.elements.find((other) => isScrollContainer(other) && sameView(list, other));
+  const over = now && foreignViews(now, screen).find((other) => sameView(view, other));
+  return over && [now, over];
+}
 
 /**
  * Gives a later read the covers of an earlier one. A view stays a cover while the read lists it in the same parent with

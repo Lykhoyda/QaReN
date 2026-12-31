@@ -25,6 +25,7 @@ import {
   RUNNER_PROTOCOL_VERSION,
 } from '../../../dist/runners/protocol.js';
 import { classifyAndroidHealth } from '../../../dist/runners/qaren-android-runner-client.js';
+import { phone, save, walkAfterTap } from './early-wait-fixtures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 type Rect = [x: number, y: number, width: number, height: number];
@@ -677,6 +678,66 @@ test('a quoted Wait fails under a cover whichever way it finds its target', asyn
     assert.equal(open.outcome, 'pass', `${way}, shown through: ${open.failure}`);
     assert.equal((await walked([...on], plan)).outcome, 'fail', way);
   }
+});
+
+// A row that a reading right after a Tap lists and that is gone when the Wait looks. That reading has no picture. The
+// row shows with no view over it from `open` ms after the Tap.
+async function brieflyListed(
+  page: Saved[],
+  {
+    paint = 'measured',
+    later = page,
+    open = Infinity,
+  }: { paint?: Paint; later?: Saved[]; open?: number } = {},
+) {
+  const { id, text } = rowAt(page, 1170);
+  const gone = later.map(
+    (node) => node.map((part) => (part === id || part === text ? 'other' : part)) as Saved,
+  );
+  let pictures = 0;
+  const { ledger, row } = await walkAfterTap({
+    android: true,
+    plan: `1. Tap "save"\n2. Wait for "${text}" to appear`,
+    before: () => ({ ...phone([save]), appProcessIdentifier: undefined }),
+    after: (age, _settle, picture) => {
+      if (picture) pictures += 1;
+      const listed = age < open ? page : UNCOVERED;
+      return screen(age < 1_700 ? listed : gone, picture ? paint : 'none');
+    },
+  });
+  return { verdict: ledger.verdict, line: ledger.steps.at(-1)!.line, row: row(2), pictures };
+}
+
+test('a row that only a reading right after a Tap listed does not pass the Wait when it was under a cover', async () => {
+  const under = saved.screens['release cover'];
+  for (const [left, later] of [
+    ['the cover stays', under],
+    ['the cover left with it', UNCOVERED],
+  ] as const) {
+    const { verdict, line } = await brieflyListed(under, { later });
+    assert.deepEqual([verdict, line], ['FAIL', 2], left);
+  }
+});
+
+test('a row that only a reading right after a Tap listed passes the Wait when nothing shows a cover over it', async () => {
+  const container = saved.screens['release cover'];
+  for (const [over, page, paint, asks] of [
+    ['a container it shows through', container, 'shown', true],
+    ['a view no picture can judge', container, 'none', true],
+    ['no view', UNCOVERED, 'measured', false],
+  ] as const) {
+    const { verdict, row, pictures } = await brieflyListed(page, { paint });
+    assert.equal(verdict, 'PASS', over);
+    assert.match(row!.reason ?? '', /no longer seen when this step looked$/, over);
+    assert.equal(pictures > 0, asks, over);
+  }
+});
+
+test('a row that showed after its cover left, and then went, passes the Wait', async () => {
+  const under = saved.screens['release cover'];
+  const { verdict, row } = await brieflyListed(under, { later: UNCOVERED, open: 1_000 });
+  assert.equal(verdict, 'PASS');
+  assert.match(row!.reason ?? '', /^seen 1\.\d s after the Tap was sent/);
 });
 
 test('a row that shows through an empty container passes a quoted Wait and a check', async () => {
