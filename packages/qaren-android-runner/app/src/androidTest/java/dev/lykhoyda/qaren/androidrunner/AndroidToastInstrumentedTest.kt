@@ -92,12 +92,17 @@ class AndroidToastInstrumentedTest {
         awaitToastState("absent", 6_000L)
     }
 
-    // Source: the README's promises that the list makes no step wait for a toast, that a later screen read brings one that
-    // was late, and that a clip without a listed text goes in.
+    // Source: the README's promises that only a list asks for the toast on every screen read, that it makes no step wait
+    // for one, that a later screen read brings one that was late, and that a clip without a listed text goes in.
     @Test
     fun aSnapshotAnswersWhileTheToastReadBesideItHangsAndOnAQuietScreenThatReadIsInTime() {
         val opened = AtomicInteger()
-        val dump = dispatcher.toastDump
+        val androidsDump = dispatcher.toastDump
+        val dump = {
+            opened.incrementAndGet()
+            androidsDump()
+        }
+        dispatcher.toastDump = dump
         val brought = HashMap<String, String>()
         fun look(vararg ask: String, qaReadOnly: Boolean = true, id: String = newLook()): JSONObject {
             val data = JSONObject(snapshotOverHttp(*ask, qaReadOnly = qaReadOnly, id = id)).getJSONObject("data")
@@ -111,7 +116,6 @@ class AndroidToastInstrumentedTest {
         fun lateLook(id: String, qaReadOnly: Boolean, openedAfterMs: Long) {
             val released = CountDownLatch(1)
             dispatcher.toastDump = {
-                opened.incrementAndGet()
                 released.await()
                 dump()
             }
@@ -126,15 +130,37 @@ class AndroidToastInstrumentedTest {
                 dispatcher.toastDump = dump
             }
         }
-        for (qaReadOnly in listOf(true, false)) assertFalse(look(qaReadOnly = qaReadOnly).has("toast"))
-        assertEquals(0, opened.get())
+        // A read beside the look can open the queue after the answer, but its thread runs by then.
+        fun opensSince(before: Int): Int {
+            val deadline = SystemClock.uptimeMillis() + 5_000L
+            while (Thread.getAllStackTraces().keys.any { it.name.startsWith("qaren-toast") }) {
+                assertTrue("A toast read is still out", SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(1L)
+            }
+            return opened.get() - before
+        }
+        for (qaReadOnly in listOf(true, false)) {
+            val before = opened.get()
+            assertFalse(look(qaReadOnly = qaReadOnly).has("toast"))
+            assertEquals(0, opensSince(before))
+            // The count does see a read that no answer shows.
+            ToastProbe.beside("extra", testPackage, dispatcher.toastDump)
+            assertFalse(look(qaReadOnly = qaReadOnly).has("toast"))
+            assertEquals(1, opensSince(before))
+        }
+        val beforeLate = opened.get()
         lateLook("opened-soon", qaReadOnly = true, openedAfterMs = 0L)
         // A short toast of this look would be gone by then, so the empty queue says nothing about the look.
         lateLook("opened-after-a-toast", qaReadOnly = false, openedAfterMs = 2_000L)
+        assertEquals(2, opensSince(beforeLate))
         val deadline = SystemClock.uptimeMillis() + 5_000L
         // An absence check asks for both and is answered with the toast it waited for.
         while (brought.size < 2 && SystemClock.uptimeMillis() < deadline) {
-            assertEquals("absent", look("toastBeside", "includeToast").getJSONObject("toast").optString("state"))
+            val before = opened.get()
+            val data = look("toastBeside", "includeToast")
+            assertEquals("absent", data.getJSONObject("toast").optString("state"))
+            assertFalse(data.has("toastStale"))
+            assertEquals(1, opensSince(before))
         }
         assertEquals(
             mapOf(
@@ -143,7 +169,6 @@ class AndroidToastInstrumentedTest {
             ),
             brought,
         )
-        assertEquals(2, opened.get())
 
         val reads = List(QUIET_LOOKS) { look("toastBeside").getJSONObject("toast") }
             .groupingBy { it.optString("reason", it.optString("state")) }.eachCount()
@@ -151,6 +176,40 @@ class AndroidToastInstrumentedTest {
         instrumentation.sendStatus(0, Bundle().apply { putString("late toast reads", "$late of $QUIET_LOOKS") })
         assertEquals("$reads", QUIET_LOOKS, late + (reads["absent"] ?: 0))
         assertTrue("$late of $QUIET_LOOKS toast reads came after the screen", late * 100 <= QUIET_LOOKS)
+    }
+
+    // Source: the README's promises that a queue which comes more than 1.5 s after its screen read began counts as unread,
+    // and that the list changes no verdict.
+    @Test
+    fun anAbsenceCheckIsAnsweredWithTheSameToastAndToldOnlyWithAListThatTheQueueCameTooLate() {
+        val dump = dispatcher.toastDump
+        val getChild = dispatcher.childGetter
+        fun answer(vararg ask: String): Pair<String, Boolean> =
+            JSONObject(snapshotOverHttp(*ask)).getJSONObject("data").run { getString("toast") to has("toastStale") }
+        val absent = """{"state":"absent"}"""
+        assertEquals(absent to false, answer("includeToast", "toastBeside"))
+        val slow = mapOf(
+            "queue" to { dispatcher.toastDump = { SystemClock.sleep(2_000L); dump() } },
+            "screen" to {
+                val waits = AtomicInteger()
+                dispatcher.childGetter = { parent, index ->
+                    if (waits.getAndIncrement() == 0) SystemClock.sleep(2_000L)
+                    getChild(parent, index)
+                }
+            },
+        )
+        for ((what, slowDown) in slow) {
+            for (list in listOf(true, false)) {
+                slowDown()
+                try {
+                    val ask = if (list) arrayOf("includeToast", "toastBeside") else arrayOf("includeToast")
+                    assertEquals("A slow $what", absent to list, answer(*ask))
+                } finally {
+                    dispatcher.toastDump = dump
+                    dispatcher.childGetter = getChild
+                }
+            }
+        }
     }
 
     @Test

@@ -20,13 +20,11 @@ export const nextMoment = (): number => (moments += 1);
 // unreadable one: the next snapshot can be too late for it. `asked`: when the toast was asked for.
 export function noteSnapshotReply<T>(reply: T, asked?: number, look?: string): T {
   if (observer) {
-    const data = (
-      reply as { data?: { nodes?: unknown; toast?: unknown; earlierToasts?: object } } | undefined
-    )?.data;
+    const data = (reply as { data?: Record<string, unknown> } | undefined)?.data;
     const nodes = Array.isArray(data?.nodes) ? data.nodes : undefined;
     const answer: ToastAnswer | undefined = asked
       ? {
-          toast: toastToPublish(data?.toast),
+          toast: toastToPublish(data?.toast, data?.toastStale === true),
           look,
           asked,
           answered: nextMoment(),
@@ -42,10 +40,14 @@ export function noteSnapshotReply<T>(reply: T, asked?: number, look?: string): T
 }
 
 // A check takes a queue that is no list for an empty one. It can still hold a listed text, so publishing must not.
-function toastToPublish(raw: unknown): AndroidToast {
+// `stale`: a check also judges by a queue that came late for its look. A listed toast can be gone from it, so for
+// publishing it proves only what it still shows.
+function toastToPublish(raw: unknown, stale = false): AndroidToast {
   const toast = validateAndroidToast(raw);
+  if (stale && toast.state === 'absent')
+    return { state: 'unreadable', reason: 'probe-unavailable' };
   const queue = (raw as { queuedTexts?: unknown } | undefined)?.queuedTexts;
-  return 'text' in toast && queue !== undefined && !Array.isArray(queue)
+  return 'text' in toast && (stale || (queue !== undefined && !Array.isArray(queue)))
     ? { ...toast, queuedUnreadable: true }
     : toast;
 }

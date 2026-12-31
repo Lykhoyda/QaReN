@@ -152,6 +152,21 @@ object ToastProbe {
         }
     }
 
+    private fun leftMs(since: Long) = READ_BUDGET_MS - (System.nanoTime() - since) / 1_000_000L
+
+    /** [stale]: the queue came so long after its look began that a listed toast of that look can be gone from it. */
+    data class Waited(val toast: State, val stale: Boolean)
+
+    /** The toast that an absence check waits for and judges by, however late it is for a look with a private list. */
+    fun waited(appPackage: String, listedSince: Long?, dump: () -> InputStream): Waited {
+        val queue = try {
+            readNotificationHeader(dump())?.let(::parseToastQueue)
+        } catch (_: Exception) {
+            null
+        }
+        return Waited(evaluate(appPackage, queue), listedSince != null && leftMs(listedSince) <= 0)
+    }
+
     // Guarded by [besideLock], which nobody holds while a dump is opened, read or closed.
     private class Look(val id: String) {
         var found: State? = null
@@ -170,7 +185,7 @@ object ToastProbe {
     fun beside(id: String, appPackage: String, dump: () -> InputStream): () -> State {
         // From here and not from the opened dump: a toast of this look can be gone from a queue that opens late.
         val started = System.nanoTime()
-        fun leftMs() = READ_BUDGET_MS - (System.nanoTime() - started) / 1_000_000L
+        fun leftMs() = leftMs(started)
         val look = Look(id)
         val hasPlace = synchronized(besideLock) { (besideOut < MAX_BESIDE).also { if (it) besideOut += 1 } }
         if (!hasPlace) return { evaluate(appPackage, null) }

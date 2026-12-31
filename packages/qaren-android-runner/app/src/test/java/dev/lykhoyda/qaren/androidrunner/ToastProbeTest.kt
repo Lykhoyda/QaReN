@@ -15,7 +15,6 @@ import java.nio.channels.Channels
 import java.nio.channels.Pipe
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -121,8 +120,13 @@ class ToastProbeTest {
     private val late = ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.LATE)
     private val refused = ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.PROBE_UNAVAILABLE)
 
-    private fun reads(name: String = "qaren-toast") =
-        Thread.getAllStackTraces().keys.count { it.name.startsWith(name) }
+    // Thread.getAllStackTraces leaves out a thread that ends during the call and the one it has just started, so it can
+    // say that no read is out while one is.
+    private fun reads(name: String = "qaren-toast"): Int {
+        val threads = arrayOfNulls<Thread>(64)
+        Thread.enumerate(threads)
+        return threads.count { it?.name?.startsWith(name) == true }
+    }
 
     private fun awaitNoReads(name: String = "qaren-toast") {
         while (reads(name) > 0) Thread.sleep(1L)
@@ -189,13 +193,34 @@ class ToastProbeTest {
         assertEquals(2, ended.get())
     }
 
+    // Source: the README's promises that a queue which comes more than 1.5 s after its screen read began counts as unread,
+    // and that the list changes no verdict: the check judges by the same toast, with a list and without one.
+    @Test(timeout = 20_000L)
+    fun anAbsenceCheckKeepsTheToastItWaitedForAndTellsWhenItsQueueCameTooLateForTheLook() {
+        fun waited(listedSince: Long?, dump: String = head, opensAfterMs: Long = 0L) =
+            ToastProbe.waited(app, listedSince) { Thread.sleep(opensAfterMs); dump.byteInputStream() }
+        val none = ToastProbe.State.Absent
+        assertEquals(ToastProbe.Waited(none, stale = false), waited(System.nanoTime()))
+        assertEquals(ToastProbe.Waited(none, stale = true), waited(System.nanoTime(), opensAfterMs = 2_000L))
+        // The queue opens at once, after a screen that took two seconds.
+        val slowScreen = System.nanoTime() - 2_000_000_000L
+        assertEquals(ToastProbe.Waited(none, stale = true), waited(slowScreen))
+        assertEquals(ToastProbe.Waited(shown, stale = true), waited(slowScreen, tulip))
+        assertEquals(ToastProbe.Waited(none, stale = false), waited(null))
+    }
+
     // Source: at most four reads are out at once, and each late one is told once, also when looks come together.
     @Test(timeout = 60_000L)
     fun looksThatComeTogetherTakeFourPlacesAndTellEachLateToastOnce() {
         val callers = Executors.newFixedThreadPool(8)
+        // They spin at the gate: a CyclicBarrier wakes one after another, too far apart to meet in the short lock.
         fun <T> together(call: (Int) -> T): List<T> {
-            val gate = CyclicBarrier(8)
-            return List(8) { callers.submit(Callable { gate.await(); call(it) }) }.map { it.get() }
+            val arrived = AtomicInteger()
+            fun await() {
+                arrived.incrementAndGet()
+                while (arrived.get() < 8) Thread.onSpinWait()
+            }
+            return List(8) { callers.submit(Callable { await(); call(it) }) }.map { it.get() }
         }
         try {
             repeat(ROUNDS) { round ->

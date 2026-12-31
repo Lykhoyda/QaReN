@@ -39,6 +39,8 @@ interface Case {
   // The first look from line `from` on is answered before its toast is read. The next answer brings what that read found,
   // or that answer is lost, or none ever brings it.
   late?: Toast | 'lost' | 'never';
+  // The screen took so long that the toast an absence check waited for says nothing about the time before it.
+  stale?: true;
   // Every answer brings this toast, late for a look of another run.
   stray?: Toast;
   plan?: string;
@@ -183,6 +185,7 @@ function walk(cases: Case[]): Outcome[] {
           normalizationDroppedNodes: 0,
           ...(body.qaReadOnly ? {snapshotGeneration: generation, pointScale: 2.75, keyboardVisible: false} : {}),
           ...(toastBeside ? {earlierToasts: earlier} : {}),
+          ...(body.includeToast && one.stale ? {toastStale: true} : {}),
           ...((body.includeToast || toastBeside) && shown
             ? {toast: isLate ? {state: 'unreadable', reason: 'late'} : shown} : {})}});
       });
@@ -421,6 +424,39 @@ test('an absence check that ends the plan brings what was late before it, and is
   assert.equal(clean.video, 'eligible');
   assert.deepEqual(seen.listed, { texts: 1, seen: seenAt(2) });
   assert.equal(seen.video, 'withheld-privacy');
+});
+
+// Source: the README's promise that a queue which comes more than 1.5 s after its screen read began counts as unread, and
+// that the list changes no verdict.
+test('an absence check whose toast queue came too late keeps its verdict and holds the clip and the picture', () => {
+  const at = { from: 3, plan: ABSENCE };
+  const other = { state: 'shown', text: 'Saved' };
+  const [plain, timely, slow, plainOther, slowOther, slowSeen] = walk([
+    { ...at, toast: GONE },
+    { ...at, toast: GONE, listed: LIST },
+    { ...at, toast: GONE, listed: LIST, stale: true },
+    { ...at, toast: other },
+    { ...at, toast: other, listed: LIST, stale: true },
+    { ...at, toast: TULIP, listed: LIST, stale: true },
+  ]);
+  for (const [one, same] of [
+    [timely, plain],
+    [slow, plain],
+    [slowOther, plainOther],
+  ] as const) {
+    assert.deepEqual(one.run, same.run);
+    assert.equal(one.failure, same.failure.replace('Tulip total', '•••'));
+  }
+  assert.deepEqual(timely.listed, { texts: 1 });
+  assert.equal(timely.video, 'eligible');
+  // The CLI keeps the failing step's picture back for an unread line too.
+  for (const one of [slow, slowOther]) {
+    assert.deepEqual(one.listed, { texts: 1, unread: { line: 3 } });
+    assert.deepEqual(one.cause, { reason: 'listed-unread', line: 3 });
+    assert.equal(one.video, 'withheld-privacy');
+  }
+  assert.deepEqual(slowSeen.listed, { texts: 1, seen: seenAt(3), unread: { line: 3 } });
+  assert.deepEqual(slowSeen.cause, { reason: 'listed-private', ...seenAt(3) });
 });
 
 test('a toast that only the snapshots of hiding the dev menu meet during a step counts, and the step stays the same', () => {
