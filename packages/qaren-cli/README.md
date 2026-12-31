@@ -3705,6 +3705,8 @@ ledger row carries `firstTouchTaken`, and the receipt's `ledger.first_touch_take
 each such passing line. A person has to tap twice there. The note also appears on a row
 choice cleared by the rule above when a scroll view would take its first touch.
 
+Neither rule closes the keyboard while a system prompt is in front of the app.
+
 A line that taps a control in such a scroll view only to close the keyboard now fails,
 because the keyboard is already closed and the press changes nothing. The failure says to
 delete the line, or to replace it with a Tap on plain text in the same scroll view, such as a

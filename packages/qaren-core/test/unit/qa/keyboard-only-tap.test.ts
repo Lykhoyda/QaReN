@@ -41,6 +41,8 @@ interface App {
   // Done stands on a bar in the app's window above the keyboard and leaves with it.
   keyboardBar?: true;
   alertOpen?: true;
+  // Expo's developer button floats over the app in a window of its own.
+  developerButton?: true;
   // A second Send, without a testID, stands in a scroll view that takes the first touch.
   twin?: 'listed-first' | 'listed-last';
   // The keyboard leaves by itself this long after a Fill.
@@ -105,6 +107,17 @@ function nativeRows(app: App, state: State, now: number): Node[] {
     nodes.push(
       row('shift', 'Key', 'shift', 600, { identifier: undefined, parentIndex: window + 1 }),
     );
+  }
+  if (app.developerButton) {
+    const window = nodes.length + 1;
+    nodes.push({ ref: '@dev-window', type: 'Window', parentIndex: 0, enabled: true, rect: FULL });
+    nodes.push({
+      ref: '@dev-button',
+      type: 'Image',
+      parentIndex: window,
+      enabled: true,
+      rect: { x: 328, y: 120, width: 44, height: 44 },
+    });
   }
   if (state.alert) {
     const alert = nodes.length + 1;
@@ -302,6 +315,7 @@ for (const [name, app] of [
   ['a button', {}],
   ['a button only React names', { composite: true }],
   ['a button whose field shows a text when it loses focus', { blurText: true }],
+  ["a button while Expo's developer button floats over the app", { developerButton: true }],
 ] as [string, App][])
   test(`R1 a scroll view would take the first touch at ${name}: QaReN closes the keyboard, presses once and notes it`, async () => {
     const seen = await run(app, SEND);
