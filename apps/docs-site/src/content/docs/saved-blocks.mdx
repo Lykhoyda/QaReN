@@ -35,8 +35,9 @@ for start waits and refusal behavior.
 | Situation                                                        | Outcome                                                         |
 | ---------------------------------------------------------------- | --------------------------------------------------------------- |
 | A stored identity resolves                                       | The step replays                                                |
+| A `Wait for` or scroll `until` line quotes words, not its stored `testID` | The words decide, as in a walk; quote the `testID` if they may change |
 | A stored identity no longer resolves, before the step changed the app | The block is walked again from that line; earlier steps stay done |
-| A stored identity is ambiguous                                   | `TARGET_AMBIGUOUS`, without walking again                        |
+| A stored identity that the line looks for is ambiguous           | `TARGET_AMBIGUOUS`, without walking again                        |
 | A check fails after any eligible recovery                        | FAIL; the block is never walked again or rewritten               |
 
 When a re-walked block passes, only the commands from the re-walked line on are rewritten,

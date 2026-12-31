@@ -1625,6 +1625,7 @@ for (const [name, shown] of Object.entries(STILL_DRAGGED))
 // The bug: a saved step whose stored testID was not on the screen ended the run with that miss. The cover was not
 // named, and the line was not walked again from the plan's words.
 const SAVED = '1. Scroll down until "Last profile"';
+const SAVED_ID = '1. Scroll down until "profile-row-old"';
 const APP = { appId: 'com.example.app', platform: 'ios' as const };
 function savedStep(line = SAVED): { block: Block; yaml: string } {
   const [block] = parsePlan(line).blocks!;
@@ -1683,8 +1684,9 @@ for (const [name, after] of [
 ] as const)
   test(`a saved step with a changed testID names a cover that ${name}, without a drag`, async () => {
     const [covered, later] = [await dimmed(), await after()];
-    const { drags, reason, cause, rows, path, ms } = await replay((_, ms) =>
-      ms < 15_200 ? covered : later,
+    const { drags, reason, cause, rows, path, ms } = await replay(
+      (_, ms) => (ms < 15_200 ? covered : later),
+      SAVED_ID,
     );
     assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
     assert.equal(cause, 'scroll_container_unreachable');
@@ -1701,7 +1703,7 @@ test('a saved step that is walked again still knows the clear view that it named
   let expired = false;
   const { drags, reason, path } = await replay(
     (_, ms) => (expired ? lower : ms < 2_000 ? covered : open),
-    DOWN,
+    SAVED_ID,
     (deps) => {
       const { scroll } = deps;
       deps.scroll = async (...drag) => {
@@ -1721,7 +1723,7 @@ test("a saved step with a changed testID passes on the plan's words on the cover
   shown.screen.elements.find(({ testID }) => testID === 'qa-dim-text')!.label = 'Last profile';
   shown.screen.visibleText.push('Last profile');
   const { drags, verdict, path } = await replay(shown);
-  assert.deepEqual([drags, verdict, path], [[], 'PASS', 'replay→walk@1']);
+  assert.deepEqual([drags, verdict, path], [[], 'PASS', 'replay']);
 });
 
 test('a saved step with a changed testID names a cover that comes after its drag', async () => {

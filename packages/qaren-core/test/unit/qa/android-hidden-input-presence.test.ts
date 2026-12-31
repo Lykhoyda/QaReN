@@ -771,8 +771,6 @@ const ADVICE = {
     `${INPUT(line)}; this Wait did not establish the input's presence during polling. Wait for the testID of a visible part of the field, such as its wrapper or a digit box.`,
   blockStart: (line: number) =>
     `Android reports the target of line ${line} as not visible to the user (hidden in place); a block's starts on: line counts only what the user can see. Use the testID of a visible control of that screen in starts on:, then re-record the block if it is saved.`,
-  storedLabel: (line: number) =>
-    `${INPUT(line)}; this saved line quotes other text than the input's testID, and a Wait counts such an input present only when its line quotes that testID. Quote the field's testID itself in the saved plan line, then re-record the block, or wait for a visible control.`,
 };
 
 async function walk(plan: string, page: Page, options?: Parameters<typeof android>[2]) {
@@ -1240,24 +1238,23 @@ for (const focus of ['unfocused', 'focused'] as const)
       assert.equal(outcome.failure, undefined, text(outcome.failure?.seen));
       assert.equal(outcome.rows[0].reason, PRESENT);
     });
-    test(`W6r: ${how}, ${focus}: a label Wait saved with the testID fails with the stored-label advice`, async () => {
-      // The visible label's Wait stored the input's id; its line quotes the label, so it is no presence Wait
-      // for that id, and the advice must not prescribe the form the line already has.
-      const replayed = replay(LABEL_WAIT);
-      const outcome = await walkBlock(replayed, android(page).deps, 0, [], undefined, undefined, {
-        mode: 'replay',
-      });
-      assert.ok(outcome.failure, 'the replay fails');
-      assert.equal(outcome.failure.subreason, 'absent');
-      assert.ok(text(outcome.failure.seen).includes(WORDS), text(outcome.failure.seen));
-      // The advice names the replayed item's own plan line (4 in the plan file, 1 in a login block).
-      assert.equal(outcome.failure.suggestion, ADVICE.storedLabel(replayed.items[0].line));
+    test(`W6r: ${how}, ${focus}: a label Wait saved with the testID fails as a walk of its line does`, async () => {
+      // The visible label's Wait stored the input's id; its line quotes the label, which is on no screen here.
+      const [replayed, walked] = await Promise.all([
+        walkBlock(replay(LABEL_WAIT), android(page).deps, 0, [], undefined, undefined, {
+          mode: 'replay',
+        }),
+        walk(LABEL_WAIT, page),
+      ]);
+      assert.equal(replayed.failure?.subreason, 'absent');
+      assert.equal(text(replayed.failure.seen), walked.seen);
+      assert.ok(!walked.seen.includes('hidden in place'), walked.seen);
     });
   }
 
 for (const [name, line, advice] of [
   ['not in a presence form', VISIBLE_FORM, ADVICE.form(1)],
-  ['a label Wait saved with the testID', LABEL_WAIT, ADVICE.storedLabel(1)],
+  ['a label Wait saved with the testID', LABEL_WAIT, undefined],
   ['a saved block start', `starts on: "${ID}"`, ADVICE.blockStart(1)],
 ] as const)
   test(`W6l: a saved login block whose Wait is ${name} carries its advice to the interrupted step`, async () => {
@@ -1273,8 +1270,9 @@ for (const [name, line, advice] of [
     assert.equal(ledger.failure?.subreason, undefined);
     const seen = text(ledger.failure?.seen);
     assert.ok(seen.startsWith('the login block did not pass: '), seen);
-    assert.ok(seen.includes(WORDS), seen);
-    assert.equal(ledger.failure?.suggestion, `in the saved login block: ${advice}`);
+    assert.equal(seen.includes(WORDS), advice !== undefined, seen);
+    const walked = advice ?? (await walk(line, { loginMarker: true })).result.failure?.suggestion;
+    assert.equal(ledger.failure?.suggestion, `in the saved login block: ${walked}`);
   });
 
 // A Wait whose counted testID privacy withholds (the identifier is the content description, W3), hidden and visible,

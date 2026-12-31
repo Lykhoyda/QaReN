@@ -5258,8 +5258,8 @@ refuses `PLAN_UNPARSEABLE` with "an absence
 check needs the intended screen named before it in its block". That screen stays
 mounted in the native tree on every passing read; a scrolled-out anchor counts.
 A [saved block](#saved-blocks), a saved login block included, picks the same line
-from the plan's own words; when that line is a Wait replayed by its stored
-identity, the screen is checked by that identity.
+from the plan's own words and checks the screen by them, or by the stored
+identity when [the replayed line looks for that](#saved-blocks).
 
 The check reads the screen for up to 15 s, sending nothing and running no
 [step recovery](#step-recovery), so no dismissal can close the very card it
@@ -5916,9 +5916,7 @@ screen shows that element hidden in place, and that screen's own diagnosis is
 that the target is absent, the failure says so and the suggestion names what
 that screen lacks, with a next step; when that screen shows no condition the
 suggestion can name, it says only that the Wait did not establish the input's
-presence and points to a visible part of the field. A saved block whose Wait
-line quotes a label while its stored selector is the testID is told to quote the
-testID in that line and re-record the block; in a saved login block replay, a
+presence and points to a visible part of the field. In a saved login block replay, a
 `starts on:` line on such an element is told to use a visible control of that
 screen. When recovery has a plan edit for an interruption, the failure keeps
 that edit. When a saved login block replayed by [recovery](#step-recovery) fails
@@ -5939,7 +5937,9 @@ testID rules above (one element carrying its testID, onscreen or shown over at
 least half its clip when larger than it, and that centre not covered). The ledger row's reason reads
 `present: iOS exposes this field only through its one native wrapper, whose React view holds no other input`,
 and its stored selector is the wrapper's testID, so a saved block replays
-against what the native capture shows. A wrapper holding a second input, a
+against what the native capture shows. A wrapper whose testID is not the field's
+plus `-pressable` replays by the field's testID, which needs that React evidence again:
+in an installed app the line then fails. A wrapper holding a second input, a
 second element carrying the wrapper's testID or incomplete React evidence
 leaves the Wait on the rules above, which can end in `TARGET_REACT_ONLY`.
 
@@ -5956,7 +5956,7 @@ see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 A failed quoted Wait or literal check reports `keyboard-covered` when its last
 admitted observation shows the target in one place and the on-screen keyboard is
 the sole reason it did not count, on Android and iOS. The target is the quoted
-text or, for a Wait, the quoted testID or the one a saved block stored for it. A
+text or, for a Wait, the quoted testID. A
 control and the one text it shows count as one place, as do the bare views iOS
 gives the same label. The keyboard includes the strip iOS draws above
 the frame XCUI reports. The failure adds “the on-screen keyboard covers this
@@ -6253,7 +6253,7 @@ says what covers the list: a React Native `Modal`, a native sheet or a screen sh
 this one, each with the first testID inside it; or a view, by its testID or else by its
 frame. Close the cover in an earlier step, for example with a Tap on its close control.
 Whether the target is in the list is not known then, so the failure does not say that it
-is missing. A saved step whose stored testID is not on the screen waits those 15 s only
+is missing. A saved step that does not find the stored testID it looks for waits those 15 s only
 once. The [walk from the plan's words](#saved-blocks) that follows looks for them once and
 sends no drag: it passes if they are on the screen, and otherwise the step fails as above.
 
@@ -6441,8 +6441,7 @@ plain text the phone draws and leaves out of its list before the Tap, such as on
 labelled view that is no control, can still count as new. A message the app keeps
 mounted while it is not shown does not pass this way when the Wait names its testID or
 when a control holds its words: React's part already has it before the Tap.
-A replayed [saved block](#saved-blocks) looks for the plan's quoted words here too, also
-when the block stored the element's testID for that Wait.
+A replayed [saved block](#saved-blocks) looks for the plan's quoted words here too.
 Any step between the Tap and the Wait turns it off. The Wait's picture is taken
 after the words have gone and does not show them. QaReN cannot tell whether a plain view
 hid the words during the early reading: on an iOS development build the row is marked as
@@ -8926,8 +8925,14 @@ comment, then the commands with the exact `testID` (or, without one, the label) 
 step used. On the next run a block whose plan lines, platform, app and
 [runtime input](#runtime-inputs) policy are unchanged is replayed by those stored identities through the same walk, without Jev for quoted
 targets or literal checks, including [absence checks](#absence-checks) stored as
-`assertNotVisible`; phrase checks still ask Jev. An ambiguous stored
-identity refuses `TARGET_AMBIGUOUS` without re-walking. A stored identity that no
+`assertNotVisible`; phrase checks still ask Jev. A quoted Wait or scroll-until
+whose quote is not the stored identity itself is judged by the quote, as in a
+walk: other words in the stored element fail the line, and the same words under
+another testID pass it. In a saved login block that includes `starts on:`. Quote
+the testID when the words may change, such as translated text or the label of a
+field that gets a value. A line that quotes an iOS field's testID still replays by
+that field's `-pressable` wrapper. For every other line, an ambiguous stored
+identity refuses `TARGET_AMBIGUOUS` without re-walking, and one that no
 longer resolves before that step authorizes any mutation re-walks
 the block from that line; earlier completed steps are kept. The exception is the
 run's first Tap on Android when its stored identity is absent from a launch screen
@@ -8986,7 +8991,7 @@ presence status and label source must agree too. Excluded labels cannot supply a
 fallback witness. Discovery keeps preferring a unique testID for an eligible
 text match. An ambiguous text target without a unique testID
 can satisfy discovery but leaves the block unsaved; replay follows the
-ambiguity refusal above. A stored testID on a replayed press, wait or scroll resolves
+ambiguity refusal above. A testID that a replayed press, wait or scroll looks for resolves
 to its one native element even when a React-only element shares that testID, and
 duplicate counting and stored-testID fills follow the [targeting rules](#check-a-plan).
 

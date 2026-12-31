@@ -130,7 +130,7 @@ import { isAbort, cancellationSignal, withDeadline } from '../domain/cancellatio
 import { MIN_SCROLL_BAND_HEIGHT } from '../domain/scroll-gesture.js';
 import {
   absenceAnchorOf,
-  authoredWaitTarget,
+  authoredTarget,
   fillLabels,
   parseStep,
   waitAllowanceMs,
@@ -297,6 +297,7 @@ import {
 } from '../domain/scroll-gesture.js';
 import { scrollNavigationChange } from './scroll-navigation.js';
 import {
+  PRESSABLE_SUFFIX,
   applyContainmentFallback,
   exactIdentities,
   focusIdentityOf,
@@ -1719,6 +1720,7 @@ function storedIdentities(block: Block): string[] {
     [
       'target' in item ? item.target?.quoted : undefined,
       'until' in item ? item.until?.quoted : undefined,
+      item.stored?.id ?? item.stored?.text,
     ].filter((quoted): quoted is string => quoted !== undefined && !literals.has(quoted)),
   );
 }
@@ -2782,7 +2784,7 @@ async function walkBlockScoped(
       block.items[block.items.indexOf(item) + 1] ??
       (opts.login ? undefined : opts.nextBlockItem?.());
     if (next?.kind !== 'wait') return undefined;
-    // A replayed Wait may look for a stored testID, and that element can show other words than the plan quotes.
+    // A replayed Wait may look for its stored testID alone; the message after the Tap counts by the plan's words.
     const target = next.declared ?? next.target;
     const { quoted } = target;
     if (quoted === undefined) return undefined;
@@ -8800,6 +8802,8 @@ async function walkBlockScoped(
                 : counted
                   ? stored(seen!.selector)
                   : targetSelector(item.target, observation)),
+            // Last: a patched save writes this row back, and a line judged by its words keeps what it was saved with.
+            ...stored(item.stored),
             outcome: 'pass',
           });
           continue items;
@@ -9124,6 +9128,7 @@ async function walkBlockScoped(
               ...base(item, Math.max(attempts, 1)),
               ...(shot ? { screenshot: shot } : {}),
               ...targetSelector(item.until, observation),
+              ...stored(item.stored),
               outcome: 'pass',
             });
             continue items;
@@ -12760,6 +12765,25 @@ const exact = (selector: Selector): Target =>
     ? { quoted: selector.id, phrase: selector.id, exact: 'id' }
     : { quoted: selector.text!, phrase: selector.text!, exact: 'text' };
 
+// What a replayed Wait or Scroll until looks for. A line that quotes words is judged by them, as in the walk that
+// saved it: the element that carried them may show others now, and its testID alone would pass.
+function replayTarget(
+  selector: Selector,
+  authored: Target | undefined,
+): { target: Target; declared?: Target; stored?: Selector } {
+  const quoted = authored?.quoted;
+  // The line quotes a field's testID, and its native wrapper is what the saved block replays against.
+  const wrapper = quoted !== undefined && selector.id === quoted + PRESSABLE_SUFFIX;
+  if (authored && quoted !== undefined && quoted !== (selector.id ?? selector.text) && !wrapper)
+    return { target: authored, stored: selector };
+  return { target: exact(selector), ...(authored ? { declared: authored } : {}) };
+}
+
+function replayUntil(selector: Selector, authored: Target | undefined) {
+  const { target: until, ...saved } = replayTarget(selector, authored);
+  return { until, ...saved };
+}
+
 export function replayBlock(block: Block, stored: StoredBlock): Block {
   return {
     ...block,
@@ -12768,19 +12792,15 @@ export function replayBlock(block: Block, stored: StoredBlock): Block {
       // A person waits for the words they were shown: the cue and the target stay the plan's own, and a stored
       // selector that missed would ask them again with a second full limit.
       if (item.kind === 'wait' && (item.precondition || item.person !== undefined)) return item;
-      if (
-        item.kind === 'press' ||
-        item.kind === 'fill' ||
-        item.kind === 'wait' ||
-        item.kind === 'draw'
-      )
+      if (item.kind === 'wait') return { ...item, ...replayTarget(step.selector!, item.target) };
+      if (item.kind === 'press' || item.kind === 'fill' || item.kind === 'draw')
         return {
           ...item,
           target: exact(step.selector!),
           declared: item.target,
         };
       if (item.kind === 'scroll' && item.until)
-        return { ...item, until: exact(step.until!), declared: item.until };
+        return { ...item, ...replayUntil(step.until!, item.until) };
       return item;
     }),
   };
@@ -12816,7 +12836,7 @@ function presenceQuote(raw: string): string | undefined {
 }
 
 // Read from the authored line, so a stored id replays under the same words as the walk that saved it: the
-// line must quote the target itself (a label Wait saved with an id selector does not).
+// line must quote the target itself (a field's line replayed by its native wrapper's testID does not).
 export function presenceWait(item: Item): boolean {
   if (item.kind !== 'wait' || item.precondition || item.target.exact === 'text') return false;
   const quote = presenceQuote(item.raw);
@@ -12825,23 +12845,17 @@ export function presenceWait(item: Item): boolean {
 
 // What a Wait's hidden-in-place advice names, from the read failure.screen shows: a saved login block's starts on:
 // first (it counts only visible evidence, whatever the element; an authored block start keeps its precondition and
-// fails before this advice), then a non-input (no Wait form counts it), then a presence-form
-// line that quotes something other than its stored target (a label Wait replayed with the id it saved), then a
-// Wait not in a presence form, then the first condition that read lacks.
+// fails before this advice), then a non-input (no Wait form counts it), then a Wait not in a presence form, then the
+// first condition that read lacks.
 function hiddenInPlaceNeed(item: Item, element: Element, screen: Screen): HiddenInPlaceNeed {
   if (BLOCK_START.test(planLineBody(item.raw).trim())) return 'block-start';
   const gap = hiddenInputGap(element, screen);
   if (gap === 'not-input') return gap;
-  if (!presenceWait(item)) {
-    const quote = presenceQuote(item.raw);
-    return item.kind === 'wait' && quote !== undefined && quote !== item.target.quoted
-      ? 'stored-label'
-      : 'form';
-  }
-  return gap ?? 'unmet';
+  return presenceWait(item) ? (gap ?? 'unmet') : 'form';
 }
 
-// A saved block replayed on its own, as the login recovery does: every target is its stored identity.
+// A saved block replayed on its own, as the login recovery does: every target is its stored identity, except the
+// words a Wait or Scroll until quotes (replayTarget).
 export function loginBlock(slug: string, stored: StoredBlock): Block {
   const { steps } = stored;
   if (!loginStepsAllowed(steps))
@@ -12856,16 +12870,13 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
           ...(step.double ? { double: true as const } : {}),
           ...at,
         };
-      case 'wait': {
-        const declared = authoredWaitTarget(planLineBody(step.raw));
+      case 'wait':
         return {
           kind: 'wait',
-          target: exact(step.selector!),
+          ...replayTarget(step.selector!, authoredTarget(planLineBody(step.raw))),
           ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
-          ...(declared ? { declared } : {}),
           ...at,
         };
-      }
       case 'fill':
         return {
           kind: 'fill',
@@ -12879,16 +12890,12 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
         };
       case 'scroll': {
         const direction = step.direction!;
+        const until = step.until && replayUntil(step.until, authoredTarget(planLineBody(step.raw)));
         if (direction === 'left' || direction === 'right') {
-          if (!step.until) throw new Error(`a ${direction} scroll needs an until target`);
-          return { kind: 'scroll', direction, until: exact(step.until), ...at };
+          if (!until) throw new Error(`a ${direction} scroll needs an until target`);
+          return { kind: 'scroll', direction, ...until, ...at };
         }
-        return {
-          kind: 'scroll',
-          direction,
-          ...(step.until ? { until: exact(step.until) } : {}),
-          ...at,
-        };
+        return { kind: 'scroll', direction, ...until, ...at };
       }
       case 'back':
         return { kind: 'back', ...at };

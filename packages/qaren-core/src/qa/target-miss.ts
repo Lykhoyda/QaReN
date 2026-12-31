@@ -345,10 +345,9 @@ export function missSuggestion(
 const HIDDEN_ADVICE_OPENING = 'Android reports the target of line ';
 
 // What the hidden-in-place advice names: a block's starts on: line ('block-start'), the condition the read
-// failure.screen shows lacks ('not-input' and the read's gaps), a saved presence-form line quoting a label rather
-// than the stored testID ('stored-label'), a Wait not written in a presence form ('form'), or none the read shows
-// ('unmet').
-export type HiddenInPlaceNeed = HiddenInputGap | 'block-start' | 'stored-label' | 'form' | 'unmet';
+// failure.screen shows lacks ('not-input' and the read's gaps), a Wait not written in a presence form ('form'), or
+// none the read shows ('unmet').
+export type HiddenInPlaceNeed = HiddenInputGap | 'block-start' | 'form' | 'unmet';
 
 const VISIBLE_PART =
   'wait for the testID of a visible part of the field, such as its wrapper or a digit box';
@@ -362,8 +361,6 @@ export function hiddenInPlaceSuggestion(need: HiddenInPlaceNeed, line: number): 
       return `${HIDDEN_ADVICE_OPENING}${line} as not visible to the user (hidden in place); a block's starts on: line counts only what the user can see. Use the testID of a visible control of that screen in starts on:, then re-record the block if it is saved.`;
     case 'not-input':
       return `${HIDDEN_ADVICE_OPENING}${line} as not visible to the user (hidden in place); a Wait counts a hidden element present only when it is a native text input. Wait for the testID of a visible control instead.`;
-    case 'stored-label':
-      return `${input}; this saved line quotes other text than the input's testID, and a Wait counts such an input present only when its line quotes that testID. Quote the field's testID itself in the saved plan line, then re-record the block, or wait for a visible control.`;
     case 'form':
       return `${input}; only a Wait written Wait for "<testID>", optionally followed by "to appear", or Wait until "<testID>" appears counts such an input present. If the plan needs only the input to be present, write line ${line} in one of those forms; otherwise ${VISIBLE_PART}.`;
     case 'disabled':

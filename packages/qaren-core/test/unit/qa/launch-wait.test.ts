@@ -709,17 +709,18 @@ test('a re-walk after a replay miss is not a launch', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qaren-launch-'));
   mkdirSync(join(dir, '.qaren'));
   const store: BlockStore = { appRoot: dir, platform: 'ios', appId: 'com.example.app' };
-  const plan = '### Profile\n1. Wait for "Home"\n2. Tap "Profile"\n';
+  const plan = '### Profile\n1. Wait for "home-title"\n2. Tap "Profile"\n';
   try {
     const first = app(lateProfile(0));
     const saved = (await runPlan(blocks(plan), first.deps, [], store)) as Ledger;
     assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
-    // The stored home testID no longer matches, so the replay misses at line 1 and re-walks.
-    const renamed = element('@home', 'Home', { kind: 'text', testID: 'home-heading' });
-    const second = app(() => view([renamed]));
+    // The saved testID comes only after the replay's 15 s, so the replay misses at line 1 and re-walks.
+    const loading = element('@loading', 'Loading', { kind: 'text' });
+    const second = app((t) => view([t < WAIT_BUDGET_MS + 1_500 ? loading : home]));
     const ledger = (await runPlan(blocks(plan), second.deps, [], store)) as Ledger;
     assert.match(ledger.path ?? '', /^replay→walk@/);
     assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure!.step, 3);
     assert.match(ledger.failure!.seen, /^TARGET_NOT_FOUND: /);
     assert.ok(ledger.steps.every((row) => row.implicitWaitMs === undefined));
   } finally {

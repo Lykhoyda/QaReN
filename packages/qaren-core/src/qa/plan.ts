@@ -12,6 +12,7 @@ import {
   projectPlanLine,
 } from './privacy.js';
 import { NAVIGATION_ONLY_REPAIRS } from './interaction-policy.js';
+import type { Selector } from './ledger.js';
 import {
   LINK_REPAIRS,
   LINK_REPEATED,
@@ -97,11 +98,13 @@ export interface Check {
 }
 
 // declared: runtime only, set by replay; the plan's own target for a step replayed by its stored selector.
+// stored: runtime only, set by replay instead of declared; the stored selector of a line replayed by its own words.
 export type Item = (Step | Check) & {
   line: number;
   raw: string;
   source: 'grammar' | 'jev';
   declared?: Target;
+  stored?: Selector;
 };
 
 export interface Block {
@@ -906,13 +909,14 @@ function startsOnTarget(value: string): Target {
   return targetFrom(`"${quoted ? (quoted[1] ?? quoted[2]) : trimmed}"`);
 }
 
-// The target a stored Wait line names in the plan's own words: a numbered Wait or a block's starts on: line.
-export function authoredWaitTarget(body: string): Target | undefined {
+// The target a stored Wait or Scroll until line names in the plan's own words; a block's starts on: line is a Wait.
+export function authoredTarget(body: string): Target | undefined {
   const text = body.trim();
   const startsOn = STARTS_ON.exec(text);
   if (startsOn) return startsOnTarget(startsOn[1]);
   const step = parseStepDeclaration(text);
-  return step && !('refuse' in step) && step.kind === 'wait' ? step.target : undefined;
+  if (!step || 'refuse' in step) return undefined;
+  return step.kind === 'wait' ? step.target : step.kind === 'scroll' ? step.until : undefined;
 }
 
 // Carry an open HTML comment across lines.

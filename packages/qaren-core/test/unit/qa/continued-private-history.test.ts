@@ -364,10 +364,11 @@ test('under inherited history only plan literals leave as a selector, in rows, t
 });
 
 // Saves the Account block with app identifiers, as a fresh check would, and returns a run that continues from it.
-async function savedAccount(appRoot: string) {
-  const plan = parsePlan(
-    '### Account\n1. Tap "Account"\n2. Tap "Done"\n3. Wait for "Saved"',
-  ).blocks!;
+async function savedAccount(
+  appRoot: string,
+  lines = '1. Tap "Account"\n2. Tap "Done"\n3. Wait for "Saved"',
+) {
+  const plan = parsePlan(`### Account\n${lines}`).blocks!;
   const store = { appRoot, appId: 'com.example.app', platform: 'ios' as const };
   const shown = (done?: string, saved?: string) =>
     screen([
@@ -380,10 +381,10 @@ async function savedAccount(appRoot: string) {
   const saved = await runPlan(plan, first.deps, [], store);
   assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
   assert.deepEqual(saved.blocksWritten, ['account']);
-  return async (done?: string, saved?: string) => {
+  return async (done?: string, saved?: string, inherited = true) => {
     const continued = walker([shown(done, saved)], withheldJudge);
     const privacy = new ObservedPrivacy();
-    privacy.inheritHistory();
+    if (inherited) privacy.inheritHistory();
     continued.deps.privacy = privacy;
     const ledger = await runPlan(plan, continued.deps, [], store);
     assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
@@ -420,13 +421,28 @@ test('a continued replay rewrites its block only with plan words', async () => {
   }
 });
 
+// A Wait in words is judged by them, and a patched save still writes its line back as it was saved.
+for (const [name, saved, inherited] of [
+  ['its element has another testID now', 'saved_v2', false],
+  ['the run withholds screens', 'z9', true],
+] as const)
+  test(`a patched save keeps the testID of a Wait in words before the missed line when ${name}`, async () => {
+    const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
+    const again = await savedAccount(appRoot, '1. Wait for "Saved"\n2. Tap "Done"');
+    const { ledger } = await again(undefined, saved, inherited);
+    assert.deepEqual(ledger.blocksWritten, ['account'], JSON.stringify(ledger.blocks));
+    const after = filesUnder(appRoot).join('\n');
+    assert.match(after, /visible: \{ id: "z9" \}/u);
+    assert.match(after, /tapOn: \{ text: "Done" \}/u);
+  });
+
 test('a continued replay withholds a short saved identity from its failure reasons', async () => {
   const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
   try {
     const continued = await savedAccount(appRoot);
-    // Saved lost its two-letter id: the stored Wait misses at line 3.
+    // Saved lost its two-letter id: the Wait finds its words and names no id.
     const wait = (await continued('q7')).out;
-    assert.ok(wait.includes(`0 identities match the stored id \\"${MASK}\\"`), wait);
+    assert.ok(!wait.includes('match the stored'), wait);
     // Done lost its two-letter id: the stored Tap misses at line 2.
     const tap = (await continued()).out;
     assert.ok(tap.includes(`0 eligible elements match the stored testID \\"${MASK}\\"`), tap);
