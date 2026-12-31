@@ -10044,8 +10044,9 @@ async function walkBlockScoped(
                 deps.dismissKeyboard &&
                 !itemKeyboardAttempted &&
                 !keyboardAttempted &&
-                // The developer button only floats over the app, whose scroll view still takes the first touch.
-                (before.screen.front === 'app' || before.screen.front === 'dev-fab') &&
+                // Not `=== 'app'`: words on an app's page can read as a developer menu or launcher in front, and Expo's
+                // developer button only floats over the app. The scroll view there still takes the first touch.
+                before.screen.front !== 'dialog' &&
                 before.screen.keyboardVisible === true &&
                 element !== undefined &&
                 (selectionPressCandidate(element, before.screen) || scrollViewTakesIt)

@@ -2,4 +2,4 @@
 "qaren": patch
 ---
 
-On iOS, before a Tap closes the keyboard, QaReN now checks for itself that no system prompt is in front of the app. No run is known to have closed a keyboard behind a prompt.
+On iOS, QaReN no longer closes the keyboard before a Tap when its reading before that Tap recognizes a system prompt in front of the app. No run is known to have closed a keyboard behind a prompt.

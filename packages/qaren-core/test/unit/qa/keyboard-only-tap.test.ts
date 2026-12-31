@@ -4,6 +4,7 @@ import '../../helpers/private-tmp.ts';
 // This models such an app and counts the presses the app really receives.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { classifyForegroundSurface } from '../../../dist/handlers/expo-dev-menu.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { navigationOnly } from '../../../dist/qa/interaction-policy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
@@ -43,6 +44,8 @@ interface App {
   alertOpen?: true;
   // Expo's developer button floats over the app in a window of its own.
   developerButton?: true;
+  // The words of the page's heading.
+  heading?: string;
   // A second Send, without a testID, stands in a scroll view that takes the first touch.
   twin?: 'listed-first' | 'listed-last';
   // The keyboard leaves by itself this long after a Fill.
@@ -73,7 +76,7 @@ function nativeRows(app: App, state: State, now: number): Node[] {
   });
   const nodes: Node[] = [
     { ref: '@window', type: 'Window', parentIndex: 0, enabled: true, hittable: true, rect: FULL },
-    row('title', 'StaticText', 'Replies', 60),
+    row('title', 'StaticText', app.heading ?? 'Replies', 60),
     row('field', 'TextField', 'Reply', 300),
     row('send', app.composite ? 'Other' : 'Button', 'Send', 360, {
       ...(app.selected ? { selected: true } : {}),
@@ -156,6 +159,7 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
     ...base,
     nodes,
     keyboardVisible: state.keyboard,
+    surface: classifyForegroundSurface(nodes, 'com.test'),
     snapshotVerdict: { ...base.snapshotVerdict, nodeCount: nodes.length },
     ...(presence ? {} : { presenceCapture: undefined }),
   } as unknown as ReturnType<typeof nativeCapture>;
@@ -316,6 +320,8 @@ for (const [name, app] of [
   ['a button only React names', { composite: true }],
   ['a button whose field shows a text when it loses focus', { blurText: true }],
   ["a button while Expo's developer button floats over the app", { developerButton: true }],
+  ['a button on a page headed "Open debugger"', { heading: 'Open debugger' }],
+  ['a button on a page headed "Development servers"', { heading: 'Development servers' }],
 ] as [string, App][])
   test(`R1 a scroll view would take the first touch at ${name}: QaReN closes the keyboard, presses once and notes it`, async () => {
     const seen = await run(app, SEND);
