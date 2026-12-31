@@ -734,6 +734,10 @@ export async function admitWalkProcess(
   return walk.launched === undefined ? admitAndroidApp(reads, pause) : [walk.launched];
 }
 
+// Exported here, not where it is declared: two tests run the built file from `act` to `openSession` as a script,
+// and a script with an `export` in it does not parse.
+export { codedError };
+
 function act(
   handler: () => Promise<ToolResult>,
   proven: boolean,
@@ -882,7 +886,7 @@ function act(
 }
 
 // The runners' own texts already start with their code; every other text gets it in front.
-export const codedError = (code: string, message: string): string =>
+const codedError = (code: string, message: string): string =>
   message.startsWith(`${code}: `) ? message : `${code}: ${message}`;
 
 function tapCoverFrom(error: unknown): Pick<ActResult, 'cover'> {
