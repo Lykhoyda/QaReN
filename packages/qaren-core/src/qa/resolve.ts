@@ -1015,6 +1015,19 @@ export function centreCovered(
   return result('none');
 }
 
+// Whether the middle of an element is in reach on a bar an app docks on the open iOS keyboard. Most of such a bar stands
+// in the drag margin that centreCovered counts to the keyboard, so that test calls every control there covered. The
+// keyboard covers nothing on the bar, and closing it takes the bar away.
+export function tapOnDockedBar(element: Element, screen: Screen): boolean {
+  const bar = dockedBarOf(element);
+  const frame = elementFrame(element);
+  const viewport = elementViewport(element);
+  if (screen.keyboardVisible !== true || !bar || !frame || !viewport) return false;
+  const x = frame.x + frame.width / 2;
+  const y = frame.y + frame.height / 2;
+  return inside(bar, x, y) && inside(viewport, x, y);
+}
+
 // Only app-local list-order inference is eligible for a live hit override.
 export function inferredOverlayCoverage(
   element: Element,
@@ -1637,8 +1650,7 @@ export interface RaisedCover {
  * The view that takes a tap at the middle of an element on iOS because a zIndex raises it over the element, as the row
  * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. `clear` when the read
  * shows no such view, although one that iOS lists nowhere, or that no zIndex raises, may still take the tap. No answer
- * when the read is incomplete or does not hold the element, nor for an element on a bar docked on the keyboard: a Tap
- * closes the keyboard first, and the bar goes with it. [at] as for paintCover.
+ * when the read is incomplete or does not hold the element. [at] as for paintCover.
  */
 export function raisedCover(
   element: Element,
@@ -1651,7 +1663,6 @@ export function raisedCover(
   const app = applicationFrame(screen);
   const frame = elementFrame(element);
   if (insideAlert(element) || !evidence || !typography || !app || !frame) return undefined;
-  if (dockedBarOf(element)) return undefined;
   const x = at?.x ?? frame.x + frame.width / 2;
   const y = at?.y ?? frame.y + frame.height / 2;
   const drawn = laterViews(element, evidence, screen, !layout, app, x, y);

@@ -2695,9 +2695,15 @@ function devFabWindow(nodes: NativeNode[]): boolean {
       y1: Math.max(box?.y1 ?? r.y + r.height, r.y + r.height),
     });
   });
-  return [...content.values()].some(
-    (box) => !!box && box.x1 - box.x0 <= DEV_FAB_MAX_PT && box.y1 - box.y0 <= DEV_FAB_MAX_PT,
+  const small = [...content].filter(
+    ([, box]) => !!box && box.x1 - box.x0 <= DEV_FAB_MAX_PT && box.y1 - box.y0 <= DEV_FAB_MAX_PT,
   );
+  if (!small.length) return false;
+  // An app's bar docked on the keyboard can show as little as that button does. The window of the layer iOS docks it on
+  // is not Expo's, and only join proves that layer.
+  const layer = join(nodes, []).elements.find(isKeyboardLayer);
+  const dock = layer && ancestorsOf(layer).find(isWindow);
+  return !dock || small.some(([window]) => nodes[window].ref !== dock.ref);
 }
 
 const ANDROID_DEV_FAB_HOST = 'androidx.compose.ui.platform.ComposeView';

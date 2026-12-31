@@ -9,13 +9,14 @@ export function resolveKeyboardGuard(env: NodeJS.ProcessEnv): boolean {
 
 const GUARDED_VERBS = new Set(['tap', 'press', 'longPress']);
 
+// A payload keeps its own `guardKeyboard: false`: that press must never close the keyboard.
 export function withKeyboardGuard<T extends object>(
   payload: T,
   verb: string,
   env: NodeJS.ProcessEnv,
 ): T & { guardKeyboard?: boolean } {
   if (!GUARDED_VERBS.has(verb)) return payload;
-  return { ...payload, guardKeyboard: resolveKeyboardGuard(env) };
+  return { guardKeyboard: resolveKeyboardGuard(env), ...payload };
 }
 
 export function surfaceKeyboardGuard<T extends ToolResult>(result: T): T {

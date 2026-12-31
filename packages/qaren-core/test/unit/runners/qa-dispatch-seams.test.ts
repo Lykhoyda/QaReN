@@ -81,7 +81,7 @@ function runner(
         protocolVersion: RUNNER_PROTOCOL_VERSION,
         runnerVersion: getPluginVersion(),
         commands: REQUIRED_IOS_COMMANDS,
-        capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'],
+        capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1', 'STRICT_LIVE_HIT_V1'],
       });
     }
     const body = JSON.parse(String(init?.body));
@@ -601,6 +601,37 @@ for (const code of ['KEYBOARD_RELAYOUT_REQUIRED', 'KEYBOARD_OCCLUDED', 'KEYBOARD
     assert.equal(reasonOf(context), 'keyboard-visible');
   });
 }
+
+// The bug: the press of a button on a docked iOS bar left the runner's keyboard guard on, and the guard closes a keyboard
+// that the button's frame touches before the live hit read. The intent: that press never closes the keyboard, and only
+// the runner's proof sends it.
+test('a press that keeps the keyboard reaches the iOS runner with its keyboard guard off, and its refusal closes nothing', async () => {
+  session();
+  const bodies: Record<string, unknown>[] = [];
+  const sends = runner((body) => {
+    bodies.push(body);
+    const message =
+      'LIVE_HIT_UNPROVEN: not-hittable; the live hit read did not prove the target hittable and no tap was performed.';
+    return { ok: false, error: { code: 'LIVE_HIT_UNPROVEN', message, mutation: 'none' } };
+  });
+  const press = createDevicePressHandler(() => ({
+    isConnected: () => true,
+    evaluate: async () => assert.fail('the app was asked to close the keyboard'),
+  }));
+  for (const options of [{ keepKeyboard: true }, { requireLiveHit: true }]) {
+    const qaContext = new QaDispatchContext(10, () => 1);
+    const result = await press({ x: 10, y: 20, qaContext, ...options });
+    assert.equal(JSON.parse(result.content[0].text).code, 'LIVE_HIT_UNPROVEN');
+  }
+  assert.deepEqual(sends, ['tap', 'tap']);
+  assert.deepEqual(
+    bodies.map(({ guardKeyboard, requireLiveHit }) => ({ guardKeyboard, requireLiveHit })),
+    [
+      { guardKeyboard: false, requireLiveHit: true },
+      { guardKeyboard: true, requireLiveHit: true },
+    ],
+  );
+});
 
 function androidRunner(reply: (body: Record<string, unknown>) => unknown, health = () => {}) {
   _setAndroidRunnerStateForTest({

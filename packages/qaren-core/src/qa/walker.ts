@@ -168,6 +168,7 @@ import {
   screenSignature,
   firstTouchOf,
   onKeyboard,
+  dockedBarOf,
   alertPressEffect,
   appAlertInFront,
   behindAppAlert,
@@ -197,6 +198,7 @@ import {
   questionIds,
   elementSelector,
   centreCovered,
+  tapOnDockedBar,
   everyViewMayShow,
   waitCover,
   type PaintCover,
@@ -603,11 +605,13 @@ export interface WalkerDeps {
   // One settle read after a planned Tap, joined without React; it leaves nothing a later step reads.
   settleScreen?(read: ToolResult): Promise<Screen | undefined>;
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
+  // keepKeyboard: iOS only, such a strict press for which the keyboard is never closed either.
   press(
     ref: string,
     context: QaDispatchContext,
     options?: {
       requireLiveHit?: true;
+      keepKeyboard?: true;
       deferKeyboardDismissal?: true;
       requireExactAndroid?: true;
       doubleTap?: true;
@@ -1448,7 +1452,7 @@ const NEAR_MISS: Record<LiteralNearMiss, string> = {
     ' (not-literal-kind: a node with this text exists but is not counted as literal text)',
 };
 
-// Fixed words for what ended a literal check's wait in front of the app.
+// Fixed words for what is in front of the app: it ends a literal check's wait, and a press on a docked bar is not sent.
 const SETTLE_ENDED_BY: Record<Exclude<Screen['front'], 'app'>, string> = {
   dialog: 'a system dialog',
   'dev-menu': 'the development menu',
@@ -3771,6 +3775,19 @@ async function walkBlockScoped(
   const coverTargets = new Map<number, Element>();
   // The raised view for which a line's tap was not sent; it names the cover when a presence read cannot.
   const raisedCovers = new Map<number, RaisedCover>();
+  // Not a Double tap: its first touch can take the bar away, and the second, which the runner does not check again,
+  // would land on the page behind it.
+  const tapsDockedBar = (item: Item, element: Element, screen: Screen): boolean =>
+    item.kind === 'press' &&
+    !item.double &&
+    deps.platform === 'ios' &&
+    tapOnDockedBar(element, screen);
+  // React counts the frames on a docked bar from the bar's corner, so at a point of the screen its hit test finds only
+  // the page behind the bar. That page takes no touch there: name no cover, and take no presence read to look for one.
+  const coverOf = (item: Item, element: Element, screen: Screen): ReturnType<typeof coverOwner> =>
+    tapsDockedBar(item, element, screen)
+      ? { gap: 'multiple-windows' }
+      : coverOwner(element, screen);
   const recordCover = (
     line: number,
     cover: ReturnType<typeof coverOwner> | { gap: WalkerCoverGap } | undefined,
@@ -3831,7 +3848,7 @@ async function walkBlockScoped(
     recordCover(
       item.line,
       matches.length === 1
-        ? coverOwner(matches[0], proven.screen)
+        ? coverOf(item, matches[0], proven.screen)
         : { gap: 'target-not-recaptured' },
     );
     return proven;
@@ -4966,14 +4983,17 @@ async function walkBlockScoped(
     if (deps.platform !== 'ios' || !reads || !(raises || found) || screen.front !== 'app')
       return undefined;
     const layout = await layoutRead(reads);
-    let over = layout && raisedCover(element, screen, layout);
+    // Only a Tap is judged on a bar docked on the keyboard: how a Fill reaches a field there is not proven yet.
+    const coverIn = (target: Element, shown: Screen, read?: ReactHostEvidence) =>
+      item.kind === 'fill' && dockedBarOf(target) ? undefined : raisedCover(target, shown, read);
+    let over = layout && coverIn(element, screen, layout);
     const look = over === 'look' && mayLook;
     if (look) {
       const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
       const every = await listEveryView(Number.isFinite(until) ? until : undefined);
       const same = every?.screen.elements.filter((e) => sameIdentity(e, element)) ?? [];
       const told = every?.screen.front === 'app' && same.length === 1;
-      over = told ? raisedCover(same[0], every.screen) : undefined;
+      over = told ? coverIn(same[0], every.screen) : undefined;
     }
     const cover = over === undefined || over === 'look' ? found : over;
     if (cover && cover !== 'clear') {
@@ -9971,10 +9991,14 @@ async function walkBlockScoped(
                   centreDiagnostic = facts;
                 });
               const overlay = centreIsCovered ? inferredOverlay(centreDiagnostic) : undefined;
+              const onDockedBar =
+                centreIsCovered &&
+                element !== undefined &&
+                tapsDockedBar(item, element, before.screen);
               // Name the view that takes the target's touch before any tap; never the inferred band cutter.
               const cover =
                 (item.kind === 'press' || item.kind === 'fill') && element
-                  ? coverOwner(element, before.screen)
+                  ? coverOf(item, element, before.screen)
                   : undefined;
               recordCover(item.line, cover);
               if (cover && element) coverTargets.set(item.line, element);
@@ -10022,7 +10046,7 @@ async function walkBlockScoped(
                 deps.platform === 'ios'
               )
                 liveHit = overlay;
-              else if (centreIsCovered && element !== undefined) {
+              else if (centreIsCovered && !onDockedBar && element !== undefined) {
                 if (
                   (scrolled || withheldDrag) &&
                   deps.platform === 'android' &&
@@ -10510,7 +10534,19 @@ async function walkBlockScoped(
                 );
                 break;
               }
-              const send: typeof mutate = over && !looksFirst ? async () => RAISED_OVER : mutate;
+              // Only the runner can tell what takes the touch on a docked bar, so a press there is live-hit-strict too.
+              const strictFor = onDockedBar ? centreDiagnostic : liveHit;
+              const strict = onDockedBar
+                ? { keepKeyboard: true as const }
+                : { requireLiveHit: true as const };
+              // With anything else in front, no raised cover is looked for on the bar and the first touch is not judged.
+              const inFront = onDockedBar && before.screen.front !== 'app' && before.screen.front;
+              const unsent: ActResult | undefined = inFront
+                ? { ...RAISED_OVER, error: `${SETTLE_ENDED_BY[inFront]} was in front of the app` }
+                : over && !looksFirst
+                  ? RAISED_OVER
+                  : undefined;
+              const send: typeof mutate = unsent ? async () => unsent : mutate;
               act = await send(
                 item,
                 before,
@@ -10539,13 +10575,13 @@ async function walkBlockScoped(
                     }
                     if (navigating)
                       return deps.press(ref!, context, {
-                        requireLiveHit: true,
+                        ...strict,
                         ...(deps.platform === 'ios' && deps.dismissKeyboard
                           ? { deferKeyboardDismissal: true as const }
                           : {}),
                       });
-                    return liveHit || alertAction
-                      ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })
+                    return strictFor || alertAction
+                      ? deps.press(ref!, context, { ...strict, ...gesture })
                       : item.target.quoted !== undefined &&
                           deps.platform === 'ios' &&
                           deps.dismissKeyboard
@@ -10704,12 +10740,23 @@ async function walkBlockScoped(
                 });
                 break;
               }
-              // Not hittable, unavailable, ambiguous, expired or moved: the inferred overlay refuses.
-              if (liveHit && !over && item.kind === 'press' && !act.ok && act.mutation === 'none') {
+              // Not hittable, unavailable, ambiguous, expired or moved: the inferred overlay refuses. A press on a docked
+              // bar ends here whatever refused it: a scroll moves only the page behind the bar, and closing the keyboard
+              // takes the bar away.
+              if (
+                strictFor &&
+                (onDockedBar || !over) &&
+                item.kind === 'press' &&
+                !act.ok &&
+                act.mutation === 'none'
+              ) {
+                const refused = `the live hit read refused the press (${liveHitRefusal(act.error)})`;
                 outcome = failed(
                   item,
                   attempt,
-                  `${scrollError ? `${scrollError}; ` : ''}${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${keyboardClearedOnStep && !scrolled ? 'stayed covered after keyboard clearance' : OFF_SCREEN_AFTER_SCROLL}`}${await coverText(item)}${cutterText(liveHit)}; the live hit read refused the press (${liveHitRefusal(act.error)}); no tap was performed`,
+                  onDockedBar
+                    ? `"${item.target.phrase}" on the app's bar above the keyboard was not pressed: ${unsent ? act.error : refused}${await coverText(item)}; the keyboard was left open and no tap was performed`
+                    : `${scrollError ? `${scrollError}; ` : ''}${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${keyboardClearedOnStep && !scrolled ? 'stayed covered after keyboard clearance' : OFF_SCREEN_AFTER_SCROLL}`}${await coverText(item)}${cutterText(strictFor)}; ${refused}; no tap was performed`,
                   before.screen,
                   await shoot(item),
                   ref,
@@ -10725,7 +10772,7 @@ async function walkBlockScoped(
                   undefined,
                   undefined,
                   {
-                    predicate: liveHit,
+                    predicate: strictFor,
                     scrollOrigin,
                     requestedDirection: scrollDirection,
                     targetCentreChanged: centreChanged(element),

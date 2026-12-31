@@ -2120,6 +2120,8 @@ export interface RunIOSArgs {
   platformPresence?: boolean;
   /** Tap only when the live hit read proves the target hittable; refuse otherwise. */
   requireLiveHit?: boolean;
+  /** Tap without the runner's keyboard guard, which closes a keyboard that the target overlaps. */
+  guardKeyboard?: false;
   /** Send two taps back to back; the runner answers with taps: 2. */
   doubleTap?: boolean;
   labelProvenance?: number[];
@@ -3108,6 +3110,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   if (args.focusWaitMs !== undefined) body.focusWaitMs = args.focusWaitMs;
   if (args.focused === true) body.focused = true;
   if (args.requireLiveHit === true) body.requireLiveHit = true;
+  if (args.guardKeyboard === false) body.guardKeyboard = false;
   if (args.doubleTap === true) body.doubleTap = true;
   if (args.operationToken !== undefined) body.operationToken = args.operationToken;
 
@@ -3280,7 +3283,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   // Protocol-v1 runners ignore fresh-geometry fields. Enforce the corrected
   // policy client-side instead of silently downgrading to point containment.
   if (
-    withKeyboardGuard({}, args.command, process.env).guardKeyboard === true &&
+    withKeyboardGuard(body, args.command, process.env).guardKeyboard === true &&
     runnerState?.protocolVersion === 1
   ) {
     args.qaContext?.invalidate();

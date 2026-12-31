@@ -4,6 +4,7 @@ import {
   behindAlertRows,
   behindPresentedModal,
   contributesLiteralText,
+  dockedBarOf,
   elementFrame,
   isKeyboardLayer,
   isWindow,
@@ -174,6 +175,14 @@ function withoutKeyboard(screen: Screen, frame: Frame) {
   return { drawn: (dock && elementFrame(dock)) ?? frame, window, bare };
 }
 
+// What stands on a bar an app docks on the keyboard, and the view iOS docks both in: they leave with the keyboard. On an
+// iPhone with a Home button that view hangs from the application, not from a window, so withoutKeyboard keeps it.
+function dockedWithKeyboard(screen: Screen): Set<Element | undefined> {
+  const onBar = screen.elements.filter(dockedBarOf);
+  const layer = onBar.length ? screen.elements.find(isKeyboardLayer) : undefined;
+  return new Set([...onBar, layer && ancestorsOf(layer)[0]]);
+}
+
 // iOS counts a list's pages by its visible height, so the keyboard leaving can change this label by itself.
 const SCROLL_BAR = /"(?:Vertical|Horizontal) scroll bar, \d+ pages?"/;
 
@@ -185,18 +194,21 @@ export function onlyKeyboardClosed(before: Screen, after: Screen): boolean {
   if (appAlertInFront(before) !== appAlertInFront(after)) return false;
   const was = behindAlertRows(before, true);
   const now = behindAlertRows(after, true);
-  const bare = before.keyboardFrame
-    ? new Set(behindAlertRows(withoutKeyboard(before, before.keyboardFrame).bare, true).rows)
-    : undefined;
+  const docked = dockedWithKeyboard(before);
+  const left = before.keyboardFrame && withoutKeyboard(before, before.keyboardFrame).bare;
+  const bare =
+    left &&
+    behindAlertRows({ ...left, elements: left.elements.filter((e) => !docked.has(e)) }, true).rows;
   // The keyboard's rows are dropped from both sides, since iOS can keep its emptied layer for a moment.
   const skip = new Set([
     ...was.overlay,
     ...now.overlay,
-    ...(bare ? was.rows.filter((r) => !bare.has(r)) : []),
+    ...(bare ? was.rows.filter((r) => !bare.includes(r)) : []),
   ]);
   const own = (rows: string[]) =>
     JSON.stringify(rows.filter((r) => !skip.has(r) && !SCROLL_BAR.test(r)).sort());
-  return own(was.rows) === own(now.rows);
+  // The bar left with the keyboard, or still stands. Repeated rows count, since the page can show a word of the bar too.
+  return [bare ?? was.rows, was.rows].some((rows) => own(rows) === own(now.rows));
 }
 
 // An iOS app alert's window can be listed out of layer order; behindAppAlert judges it.
