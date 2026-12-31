@@ -63,7 +63,7 @@ printf '%s\n' "$above" > "$here/seen.workspace"
 printf '%s\n' "${{COREPACK_ENABLE_PROJECT_SPEC-unset}}" > "$here/seen.spec"
 if [ -e "$here/stays" ]; then
   cwd=$(pwd -P)
-  [ "${{cwd%/*}}" = "$here/home/.qaren" ] || exit 97
+  [ "${{cwd%/*}}" = '{parent}' ] || exit 97
   case ${{cwd##*/}} in pnpm-probe-*) ;; *) exit 97 ;; esac
   chmod 500 .
   if [ "$(cat "$here/stays")" = unproven ]; then exit 0; fi
@@ -73,6 +73,7 @@ shift
 exec "$@"
 "#,
             here = root.display(),
+            parent = qaren_home.display(),
             names = SEEN.join(" ")
         );
         // A child writes the stand-in: a handle of this process could leak into another child and keep the file busy.
