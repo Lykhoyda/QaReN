@@ -936,7 +936,8 @@ for (const verb of ['Wait for "Ready" to appear', 'Scroll down until "Ready"'])
 for (const [platform, id, raw] of [
   ['ios', 'ready-id', '1. Wait for "Ready" to appear'],
   ['ios', 'ready-id', 'starts on: "Ready"'],
-  ['ios', 'ready-id', '1. Please scroll down until the "Ready" row'],
+  ['ios', 'ready-id', '1. swipe up until you spot "Ready"'], // Saved by 2.6.0; a plan refuses it now.
+  ['ios', 'ready-id', '1. wait for "Ready" within 20 s'], // Saved by 2.5.1; a plan refuses it now.
   ['android', 'Ready-pressable', '1. Wait for "Ready" to appear'],
   ['ios', 'Ready-pressable', '1. Wait until "Ready" is visible'],
   ['ios', 'Ready-pressable', 'starts on: "Ready"'],
@@ -944,7 +945,7 @@ for (const [platform, id, raw] of [
   ['ios', 'Ready-pressable', '1. Scroll up until "Ready"'],
 ] as const)
   test(`a saved line fails on other words in its element: ${raw} (${platform}, ${id})`, async () => {
-    const direction = /scroll (\w+)/i.exec(raw)?.[1];
+    const direction = raw.includes('swipe') ? 'down' : /scroll (\w+)/i.exec(raw)?.[1];
     const kind = direction ? 'scroll' : 'wait';
     const step = { raw, kind, direction, selector: { id }, until: { id } };
     const saved = { header: { plan: 'login', platform }, steps: [step] } as never;
