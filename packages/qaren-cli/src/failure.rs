@@ -854,9 +854,9 @@ pub(crate) fn uncertain_plan_edit(
     use crate::core::StepCause::{KeyboardClosedFirst, SavedLoginKeyboardClosedFirst};
     let edit = match (subreason, cause) {
         ("press-retry-keyboard-closed", _) =>
-            "before this line, add a Tap on plain text, such as a heading. For this run, ",
+            "before this line, add a Tap on plain text in the same scroll view, such as a heading. For this run, ",
         (_, Some(KeyboardClosedFirst | SavedLoginKeyboardClosedFirst)) =>
-            "if this line only closes the keyboard, delete it, or replace it with a Tap on plain text, such as a heading, when the next step needs the keyboard closed. For this run, ",
+            "if this line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed. For this run, ",
         _ => return String::new(),
     };
     in_saved_login(cause, edit)

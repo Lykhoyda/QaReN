@@ -16,9 +16,9 @@ const FULL = { x: 0, y: 0, width: 400, height: 800 };
 const FLAGGED =
   'UNVERIFIED_PRESS: a scroll view may have taken this touch to close the keyboard, so the press was not verified';
 const KEYBOARD_ONLY =
-  'ACTION_OUTCOME_UNCERTAIN: Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text, such as a heading. The original action may have taken effect.';
+  'ACTION_OUTCOME_UNCERTAIN: Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text in the same scroll view, such as a heading. The original action may have taken effect.';
 const DELETE_THE_LINE =
-  'QaReN closed the keyboard before this Tap. If the line only closes the keyboard, delete it, or replace it with a Tap on plain text, such as a heading, when the next step needs the keyboard closed.';
+  'QaReN closed the keyboard before this Tap. If the line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed.';
 
 interface App {
   // The scroll view takes the first touch unless this says otherwise. `unreadable` takes it too, and React cannot say.

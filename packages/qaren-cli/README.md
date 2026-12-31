@@ -3666,8 +3666,9 @@ choice cleared by the rule above when a scroll view would take its first touch.
 
 A line that taps a control in such a scroll view only to close the keyboard now fails,
 because the keyboard is already closed and the press changes nothing. The failure says to
-delete the line, or to replace it with a Tap on plain text, such as a heading, when the next
-step needs the keyboard closed: that Tap still closes the keyboard and passes.
+delete the line, or to replace it with a Tap on plain text in the same scroll view, such as a
+heading, when the next step needs the keyboard closed: that Tap still closes the keyboard and
+passes.
 
 When QaReN cannot read the setting, it sends nothing extra. That is so for an
 `--installed-app` run, an incomplete React read, a gesture-handler control and a control
@@ -4125,10 +4126,11 @@ final state. Both next actions start with the explanation and `; ` (subject to
 [input value masking](#input-value-masking), like any receipt text) and go on
 in complete sentences. In two cases a fixed plan edit stands in front of the
 review. When QaReN closed the keyboard before the Tap, it is to delete the line
-if it only closes the keyboard, or to replace it with a Tap on plain text when
-the next step needs the keyboard closed. With `press-retry-keyboard-closed`, it
-is to add a Tap on plain text before the failed line: a scroll view took the
-touch of its Tap, or of a decline QaReN tapped for it, to close the keyboard.
+if it only closes the keyboard, or to replace it with a Tap on plain text in the
+same scroll view when the next step needs the keyboard closed. With
+`press-retry-keyboard-closed`, it is to add such a Tap before the failed line: a
+scroll view took the touch of its Tap, or of a decline QaReN tapped for it, to
+close the keyboard.
 For a Tap of the saved login block the edit starts with
 `in the saved login block:`. Nothing in them comes from the app or
 the plan: a ledger `suggestion` stays in `failure.suggestion` and is not repeated in them
@@ -5163,12 +5165,13 @@ not finish. When the check is a step of the saved login block that
 [recovery](#step-recovery) replayed, the next action starts with
 `in the saved login block:`.
 
-How to clear it depends on what was in front. A dialog needs a step that answers
-it. The development menu, its button or an error overlay needs a Wait or Tap,
-whose recovery clears it. The development launcher or its tutorial needs a
-return to the app and then a Wait. A read-only or navigation-only plan answers
-nothing, and the steps of a saved login block start no recovery, so there the
-next action is to close it before the next run.
+How to clear it depends on what was in front. A dialog or the development menu
+needs a step that answers or closes it, such as a Tap on the menu's own close
+button. A Wait does not clear the menu when its target can be read behind it.
+The development launcher or its tutorial needs a return to the app and then a
+Wait. No one step takes the development menu's floating button away, and a
+read-only or navigation-only plan answers nothing, so there the next action is
+to close it before the next run.
 
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,
@@ -8108,7 +8111,7 @@ the outcome and, where a plan edit applies, gives a suggestion:
 | --- | --- | --- |
 | Pass | One matching native control is on screen and not covered | None |
 | `FIELD_ABSENT` | The app is in front, native and React reads are complete, and no element carries the testID | Quote the control's exact testID or open the screen that shows it first |
-| `front` | The app is not in front | Answer or close a system dialog first. For the development menu, its button or an error overlay, add a Wait or Tap before the field line. For the development launcher or its tutorial, return to the app and add a Wait for the intended screen. Where the plan's own lines cannot clear it ([when](#absence-checks)), close it before the next run |
+| `front` | The app is not in front | Answer or close a system dialog or the development menu first. For the development launcher or its tutorial, return to the app and add a Wait for the intended screen. Where the plan's own lines cannot clear it ([when](#absence-checks)), close it before the next run |
 | `capture` | No complete native read proves presence or absence | No plan edit applies |
 | `ambiguous` | More than one identity carries the testID | Give the control a unique testID |
 | `react-only` | The testID appears only in React, not on a native control, and no single iOS native wrapper stands for it | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |

@@ -1478,18 +1478,15 @@ const CLEAR_FRONT = {
   answer: 'add a step before this line that answers or closes what is in front of the app',
   picker:
     'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run',
-  recovers:
-    'put a Wait or Tap line before this line; those lines clear what is in front of the app',
   byHand: 'close what is in front of the app before you re-run',
 } as const;
 
-// answers: a line may answer a prompt. recovers: a Wait or Tap clears the dev menu, its button and an error overlay on
-// its way, which the saved login block's own lines do not. Nothing in a plan leaves the launcher or its tutorial.
-function clearFrontStep(front: Screen['front'], answers: boolean, recovers: boolean): string {
+// answers: a line may answer or close what is in front. Never promise that a Wait clears the dev menu: the app behind it
+// can still be read, so the Wait finds its target there and the recovery that hides the menu never starts. Nothing in a
+// plan leaves the launcher or its tutorial, and no one step takes the menu's floating button away.
+function clearFrontStep(front: Screen['front'], answers: boolean): string {
   if (front === 'picker') return CLEAR_FRONT.picker;
-  if (front === 'app' || front === 'dialog')
-    return answers ? CLEAR_FRONT.answer : CLEAR_FRONT.byHand;
-  return answers && recovers ? CLEAR_FRONT.recovers : CLEAR_FRONT.byHand;
+  return answers && front !== 'dev-fab' ? CLEAR_FRONT.answer : CLEAR_FRONT.byHand;
 }
 
 // The next action of a check QaReN could not decide, in fixed words: the failure's own text keeps the cause. Another
@@ -1970,7 +1967,7 @@ async function walkBlockScoped(
     screen?.front === 'app' &&
     loginWall(screen, deps.login.marker);
   const clearFront = (front: Screen['front']): string =>
-    clearFrontStep(front, !deps.readOnly && !navigating, opts.recover !== false);
+    clearFrontStep(front, !deps.readOnly && !navigating);
   const loginNeverBegan = (item: Item, screen: Screen): string =>
     !loginsBegun.has(item) && (loginSeen.has(item) || loginShows(screen))
       ? `; ${LOGIN_NEVER_BEGAN}`

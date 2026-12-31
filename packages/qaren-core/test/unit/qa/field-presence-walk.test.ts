@@ -363,13 +363,11 @@ test('field presence never sends to a dialog, dev menu or error overlay', async 
       );
       assert.equal(
         result.failure?.suggestion,
-        front === 'dialog'
-          ? 'add a step before this line that answers or closes what is in front of the app'
-          : front === 'picker'
-            ? 'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run'
-            : readOnly
-              ? 'close what is in front of the app before you re-run'
-              : 'put a Wait or Tap line before this line; those lines clear what is in front of the app',
+        front === 'picker'
+          ? 'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run'
+          : readOnly
+            ? 'close what is in front of the app before you re-run'
+            : 'add a step before this line that answers or closes what is in front of the app',
       );
     }
   }

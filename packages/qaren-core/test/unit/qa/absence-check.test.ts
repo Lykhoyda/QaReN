@@ -370,6 +370,8 @@ const RUN_AGAIN = 'Re-run once; if it repeats, report the failure with the run i
 const BACK_TO_THE_APP =
   'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run';
 const CLOSE_BY_HAND = 'close what is in front of the app before you re-run';
+const CLOSE_WITH_A_STEP =
+  'add a step before this line that answers or closes what is in front of the app';
 
 test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the step to take', async () => {
   const cases: [Screen, RegExp, string][] = [
@@ -383,12 +385,17 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the s
     [
       view([welcome], { front: 'dialog' }),
       /a system dialog was in front of the app/,
-      'add a step before this line that answers or closes what is in front of the app',
+      CLOSE_WITH_A_STEP,
     ],
     [
       view([welcome], { front: 'dev-menu' }),
       /the development menu was in front of the app/,
-      'put a Wait or Tap line before this line; those lines clear what is in front of the app',
+      CLOSE_WITH_A_STEP,
+    ],
+    [
+      view([welcome], { front: 'dev-fab' }),
+      /the development floating button was in front of the app/,
+      CLOSE_BY_HAND,
     ],
     [view([welcome], { front: 'picker' }), /a picker was in front of the app/, BACK_TO_THE_APP],
     [
@@ -428,6 +435,19 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the s
   }
 });
 
+// Intent: the printed advice must work when followed. A Wait it once named passed on the app behind the open menu, and
+// the same check stopped with the same advice.
+test('a Tap on the close button of the development menu lets the check after it pass', async () => {
+  const menuClose = element('@menu-close', 'Close');
+  const device = app((_, pressed) =>
+    pressed.has('@menu-close') ? home : view([menuClose, welcome], { front: 'dev-menu' }),
+  );
+  const followed = PLAN.replace('\n', '\n2. Tap "Close"\n');
+  const ledger = await ledgerOf(followed, device.deps);
+  assert.equal(ledger.verdict, 'PASS', seenOf(ledger));
+  assert.deepEqual(device.actions, ['press @menu-close']);
+});
+
 // Intent: the advice sends the reader to the line that stopped, which is the login block's, not the plan's.
 test('an unsure check in the saved login block carries its step to the interrupted line and names the block', async () => {
   const expired = text('@expired', 'Session expired');
@@ -438,8 +458,7 @@ test('an unsure check in the saved login block carries its step to the interrupt
   for (const [checked, next] of [
     [view([welcome, expired, hiddenPromo]), PROVE_IT_GONE],
     [view([expired]), OTHER_SCREEN],
-    // The block's own Wait and Tap clear nothing.
-    [view([welcome, expired], { front: 'dev-menu' }), CLOSE_BY_HAND],
+    [view([welcome, expired], { front: 'dev-menu' }), CLOSE_WITH_A_STEP],
   ] as const) {
     let reads = 0;
     // The third read is the login's own Wait; its check reads after it.
