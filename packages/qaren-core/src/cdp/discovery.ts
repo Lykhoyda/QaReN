@@ -615,13 +615,6 @@ export function inferPlatformFromDeviceName(
   return null;
 }
 
-/**
- * B116 (D639): the installed-app lists are the last resort, for a page that neither its device name
- * nor the device inventories place. An app on one side only gives the page that platform. An app on
- * both leaves it ambiguous: callers must pass `targetId`, or `bundleId` + `platform`. An app on
- * neither side, or a list that could not be read or was withheld (`platformReaders`), leaves it
- * defaulted to iOS, which is a guess and not proof.
- */
 export function inferPlatforms(
   targets: HermesTarget[],
   readers: PlatformInferenceReaders = {},
