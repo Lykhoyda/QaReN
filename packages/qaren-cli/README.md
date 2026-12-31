@@ -467,6 +467,8 @@ qaren update [--check] [--force] [--link] [--verbose] [--json]
 `scripts/install-qaren-from-source.sh` and whose own clone has `qaren.sourceInstall` set to
 `true` in its Git settings. `bash scripts/install-qaren-from-source.sh` sets it after a
 successful install. Git does not copy these settings on clone, and linked worktrees share them.
+`qaren update`, the doctor's `source-checkout` row and the source installer ignore `GIT_DIR`,
+`GIT_WORK_TREE` and `GIT_COMMON_DIR`, so every step uses the clone you run it in.
 
 - A clone you have not installed from since this rule, or a checkout you keep beside a release
   install: run `git pull`, then `bash scripts/install-qaren-from-source.sh`, once.

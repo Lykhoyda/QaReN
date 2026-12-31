@@ -304,6 +304,57 @@ fn an_inherited_git_dir_does_not_lend_its_mark() {
     nothing_ran(&c, command, 2, UNMARKED);
 }
 
+/// A second clone for the environment to point at, marked or not.
+fn other_clone(c: &Checkout, marked: bool) -> PathBuf {
+    let other = c.root.join("elsewhere");
+    git(&c.root, &["init", "-q", other.to_str().unwrap()]);
+    git(&other, &["commit", "-qm", "elsewhere", "--allow-empty"]);
+    if marked {
+        git(&other, &["config", "qaren.sourceInstall", "true"]);
+    }
+    other
+}
+
+#[test]
+fn an_inherited_git_common_dir_does_not_lend_its_mark() {
+    let c = checkout();
+    let other = other_clone(&c, true);
+    git(&c.work, &["config", "--unset", "qaren.sourceInstall"]);
+    let mut command = update_command(&c, &[]);
+    command.env("GIT_COMMON_DIR", other.join(".git"));
+    nothing_ran(&c, command, 2, UNMARKED);
+}
+
+// Intent: the mark, the pull and the build use the clone update runs in, whatever the environment
+// points Git at.
+#[test]
+fn a_source_update_stays_in_the_current_clone_under_redirecting_git_settings() {
+    for (key, below) in [
+        ("GIT_DIR", ".git"),
+        ("GIT_WORK_TREE", ""),
+        ("GIT_COMMON_DIR", ".git"),
+    ] {
+        let c = checkout();
+        let other = other_clone(&c, false);
+        let head = Command::new("git")
+            .args(["rev-parse", "--short=12", "HEAD"])
+            .current_dir(&c.work)
+            .output()
+            .unwrap();
+        let done = update_command(&c, &[])
+            .env(key, other.join(below))
+            .output()
+            .unwrap();
+        assert_eq!(done.status.code(), Some(0), "{key}: {}", text(&done.stderr));
+        let installed = format!("installed qaren 2.6.0-dev.{}", text(&head.stdout).trim());
+        assert!(
+            text(&done.stdout).starts_with(&installed),
+            "{key}: {}",
+            text(&done.stdout)
+        );
+    }
+}
+
 #[test]
 fn a_linked_worktree_of_a_marked_clone_updates_from_source() {
     let c = checkout();

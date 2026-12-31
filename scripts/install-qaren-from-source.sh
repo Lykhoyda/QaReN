@@ -24,6 +24,8 @@ case "${1:-}" in
 esac
 
 cd "$(dirname "$0")/.."
+# Every Git read and write here, the build's included, stays in the clone this folder belongs to.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 
 need() { echo "install-qaren-from-source: $*" >&2; exit 1; }
 # The installer's own host checks (Apple silicon, or x86_64 Linux with glibc 2.35 as a regular

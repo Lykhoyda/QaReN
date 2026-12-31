@@ -1,6 +1,7 @@
 use crate::adapters::{android, ios, pnpm};
 use crate::buildplan::FolderRule;
 use crate::commands::prepare::missing_android_sdk;
+use crate::commands::update::process::CLONE_SELECTING_ENV;
 use crate::commands::update::release::ONE_COMMAND_INSTALL;
 use crate::commands::update::{
     dev_version, source_mark, SourceMark, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST,
@@ -1585,8 +1586,13 @@ fn source_checkout(runner: &mut dyn Runner, cwd: &Path) -> Check {
     if !cwd.join(INSTALLER).is_file() || !manifest.is_file() {
         return Check::skip("source-checkout", "not in a QaReN checkout");
     }
-    let mark =
-        runner.run(&CmdSpec::new("git-source-mark", "git", &SOURCE_MARK_QUESTION, 10).cwd(cwd));
+    let in_this_clone = |label: &str, args: &[&str]| {
+        CLONE_SELECTING_ENV.iter().fold(
+            CmdSpec::new(label, "git", args, 10).cwd(cwd),
+            |spec, key| spec.env_remove(key),
+        )
+    };
+    let mark = runner.run(&in_this_clone("git-source-mark", &SOURCE_MARK_QUESTION));
     if source_mark(mark.exit_code, &mark.stdout) != SourceMark::Set {
         return Check::skip(
             "source-checkout",
@@ -1597,7 +1603,7 @@ fn source_checkout(runner: &mut dyn Runner, cwd: &Path) -> Check {
         .ok()
         .and_then(|json| json.get("version")?.as_str().map(str::to_string))
         .unwrap_or_else(|| "unknown".to_string());
-    let head = runner.run(&CmdSpec::new("git-head", "git", &DEV_COMMIT, 10).cwd(cwd));
+    let head = runner.run(&in_this_clone("git-head", &DEV_COMMIT));
     let (head, version) = if head.ok() {
         let head = head.stdout.trim().to_string();
         let version = dev_version(&version, &head);
@@ -3801,6 +3807,16 @@ mod tests {
         );
         let check = source_checkout(&mut runner, &s.0);
         assert_eq!(check.status, Status::Warn, "{check:?}");
+        // Both reads stay in this folder's clone, whatever the environment points Git at.
+        assert_eq!(runner.calls.len(), 2, "{:?}", runner.calls);
+        for call in &runner.calls {
+            for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+                assert!(
+                    call.unset.iter().any(|unset| unset == key),
+                    "{key}: {call:?}"
+                );
+            }
+        }
         assert!(
             check.detail.contains(&format!(
                 "is version 2.0.0-dev.abcdef123456; this binary is {VERSION}"

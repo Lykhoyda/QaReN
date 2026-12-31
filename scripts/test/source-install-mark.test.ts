@@ -58,8 +58,14 @@ function sandbox(t: TestContext) {
       encoding: 'utf8',
     });
   const mark = (dir: string) =>
-    git(dir, `--git-dir=${join(dir, '.git')}`, 'config', '--local', '--get', 'qaren.sourceInstall')
-      .stdout.trim();
+    git(
+      dir,
+      `--git-dir=${join(dir, '.git')}`,
+      'config',
+      '--local',
+      '--get',
+      'qaren.sourceInstall',
+    ).stdout.trim();
   return { root, repository, checkout, install, mark };
 }
 
@@ -88,6 +94,18 @@ test('a copy without .git leaves the surrounding repository unmarked', (t) => {
   installed(result);
   assert.match(result.stderr, notice);
   assert.equal(mark(outer), '');
+});
+
+test('an install marks its own clone when GIT_COMMON_DIR names another', (t) => {
+  const { root, repository, checkout, install, mark } = sandbox(t);
+  const clone = join(root, 'clone');
+  const other = join(root, 'other');
+  repository(clone);
+  repository(other);
+  checkout(clone);
+  installed(install(clone, { GIT_COMMON_DIR: join(other, '.git') }));
+  assert.equal(mark(clone), 'true');
+  assert.equal(mark(other), '');
 });
 
 for (const marked of [false, true]) {

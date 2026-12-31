@@ -18,8 +18,8 @@ use domain::{
     UpdateError, UpdateMode, UpdateOptions, UpdateOutcome, UpdateReport, MAX_LINE, MAX_SUBJECTS,
 };
 use process::{
-    git, git_value, git_write, run_bounded, RunError, LOCAL_GIT_DEADLINE, PULL_DEADLINE,
-    REMOTE_READ_DEADLINE,
+    git, git_value, git_write, run_bounded, RunError, CLONE_SELECTING_ENV, LOCAL_GIT_DEADLINE,
+    PULL_DEADLINE, REMOTE_READ_DEADLINE,
 };
 use release::ReleasePort;
 
@@ -1070,6 +1070,9 @@ impl Run<'_> {
             None => installer.env_remove("QAREN_INSTALL_REPORT"),
         };
         crate::redact::scrub_secret_env(&mut installer, "", &[]);
+        for key in CLONE_SELECTING_ENV {
+            installer.env_remove(key);
+        }
         let spawned = {
             use std::os::unix::process::CommandExt;
             installer
