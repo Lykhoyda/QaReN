@@ -447,3 +447,17 @@ for (const [given, secret, listed, cause, shown] of [
       { code: 'TEXT_ENTRY_UNVERIFIED', message: shown },
     );
   });
+
+test('one run with a SECRET input names a refused Fill and a refused iOS Tap and withholds any other error', () => {
+  const inputs = new RunInputs({ CODE: VALUE }, ['CODE'], new ObservedPrivacy());
+  const shown = (code: string, message: string, meta?: Record<string, unknown>) =>
+    withInputs(inputs, () => describeError(new HandlerError(code, message, meta))).message;
+  assert.deepEqual(
+    [
+      shown('TEXT_ENTRY_UNVERIFIED', `the handler quotes ${VALUE}`, { fillCause: 'unchanged' }),
+      shown('LIVE_HIT_UNPROVEN', `LIVE_HIT_UNPROVEN: deadline; near ${VALUE}`),
+      shown('TEXT_ENTRY_UNVERIFIED', `the handler quotes ${VALUE}`),
+    ],
+    [UNCHANGED, 'deadline; [private output withheld]', '[private output withheld]'],
+  );
+});
