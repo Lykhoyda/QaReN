@@ -14,7 +14,8 @@ import { baseScan } from './base-implementation.ts';
 type World = {
   renderers?: number[];
   // Root names per renderer ID, or 'throws' for a renderer that fails to answer.
-  roots?: Record<number, string[] | 'throws' | 'unreadable'>;
+  // An object is handed to the scan as the renderer's root set.
+  roots?: Record<number, string[] | 'throws' | 'unreadable' | object>;
   extra?: () => unknown;
   clockStep?: number;
   deadline?: number;
@@ -83,7 +84,8 @@ function app(world: World) {
           },
         };
       }
-      return new Set((held ?? []).map((name) => ({ current: { name } })));
+      if (held && !Array.isArray(held)) return held;
+      return new Set(((held ?? []) as string[]).map((name) => ({ current: { name } })));
     },
   };
   const bounds =
@@ -171,5 +173,44 @@ test('R1: a user instance gives its fiber only in the three accepted shapes', ()
     { _reactInternalFiber: fiber },
   ]) {
     assert.equal(fiberOfInstance(instance), baseScan().extractFiberFromInstance!(instance));
+  }
+});
+
+test('R1: a root iterator value that throws on a later read is read as often as on the base', () => {
+  for (const throwsAt of [1, 2, 3, Infinity]) {
+    for (const bounds of [undefined, { deadline: 100, private: true }]) {
+      const [typed, base] = [typedRun, baseRun].map((start) => {
+        let valueReads = 0;
+        const root = { current: { name: 'once' } };
+        const world: World = {
+          renderers: [1],
+          deadline: bounds?.deadline,
+          private: bounds?.private,
+          roots: {
+            1: {
+              size: 1,
+              values() {
+                let done = false;
+                return {
+                  next() {
+                    if (done) return { done: true, value: undefined };
+                    done = true;
+                    return {
+                      done: false,
+                      get value() {
+                        if (++valueReads >= throwsAt) throw new Error('value unreadable');
+                        return root;
+                      },
+                    };
+                  },
+                };
+              },
+            },
+          },
+        };
+        return { ...observe(start(world), 'walk'), valueReads };
+      });
+      assert.deepEqual(typed, base, `throws at read ${throwsAt}, private ${bounds !== undefined}`);
+    }
   }
 });

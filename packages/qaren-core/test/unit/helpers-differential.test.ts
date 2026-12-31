@@ -566,6 +566,8 @@ type Hook = { renderers?: Map<number, object>; getFiberRoots: (id: number) => un
 type Nested = {
   side: Side;
   hook: Hook;
+  /** Adds a fiber the nested scan reached to the compared log. */
+  reached: (fiber: unknown, rendererId: number) => void;
   /** True while the armed scan of the outer call runs, false inside the nested one. */
   armed: () => boolean;
   inner: () => boolean;
@@ -592,7 +594,7 @@ async function nestedScan(
   { registered = [1, 2], empty = false, fail = (_world: Nested, _id: number): boolean => false },
 ) {
   const { side, roots } = scanSide(program);
-  const log: number[] = [];
+  const log: Array<number | string> = [];
   let outerScans = -1;
   let depth = 0;
   let nestedRuns = 0;
@@ -614,6 +616,7 @@ async function nestedScan(
   const world: Nested = {
     side,
     hook,
+    reached: (fiber, rendererId) => log.push(`${rendererId}:${fibers.indexOf(fiber as Fiber)}`),
     armed: () => depth === 0 && outerScans === at,
     inner: () => depth > 0,
   };
@@ -623,8 +626,11 @@ async function nestedScan(
   return JSON.stringify([reply, log]).replace(/\\"__v\\":\d+/gu, '');
 }
 
-const scanAll = ({ side }: Nested): void => {
-  side.api.__findAllRootFibers!();
+type Found = Array<{ fiber: unknown; rendererId: number }>;
+
+const scanAll = ({ side, reached }: Nested): void => {
+  for (const { fiber, rendererId } of side.api.__findAllRootFibers!() as Found)
+    reached(fiber, rendererId);
 };
 
 const NESTED_CASES: Record<string, (program: string) => Promise<string[]>> = {
@@ -635,7 +641,16 @@ const NESTED_CASES: Record<string, (program: string) => Promise<string[]>> = {
       ),
     ),
   'the inner scan is cut short by its callback and the outer completes': async (program) => [
-    await nestedScan(program, 2, ({ side }) => side.api.__forEachRootFiber!(() => true), {}),
+    await nestedScan(
+      program,
+      2,
+      ({ side, reached }) =>
+        side.api.__forEachRootFiber!((fiber: unknown, rendererId: number) => {
+          reached(fiber, rendererId);
+          return true;
+        }),
+      {},
+    ),
   ],
   'the inner scan exits early without a registry and the outer completes': async (program) => [
     await nestedScan(
@@ -662,8 +677,9 @@ const NESTED_CASES: Record<string, (program: string) => Promise<string[]>> = {
     await nestedScan(
       program,
       2,
-      ({ side }) =>
-        side.api.__forEachRootFiber!(() => {
+      ({ side, reached }) =>
+        side.api.__forEachRootFiber!((fiber: unknown, rendererId: number) => {
+          reached(fiber, rendererId);
           throw new Error('callback failed');
         }),
       {},
@@ -675,7 +691,7 @@ const NESTED_CASES: Record<string, (program: string) => Promise<string[]>> = {
 
 async function scanFromHookGetter(program: string, at: number): Promise<string> {
   const { side, roots } = scanSide(program);
-  const log: number[] = [];
+  const log: Array<number | string> = [];
   let hookReads = 0;
   let depth = 0;
   let nestedRuns = 0;
@@ -696,7 +712,8 @@ async function scanFromHookGetter(program: string, at: number): Promise<string> 
       if (depth === 0 && hookReads++ === at) {
         nestedRuns++;
         depth++;
-        side.api.__findAllRootFibers!();
+        for (const { fiber, rendererId } of side.api.__findAllRootFibers!() as Found)
+          log.push(`${rendererId}:${fibers.indexOf(fiber as Fiber)}`);
         depth--;
       }
       return hook;
@@ -733,6 +750,7 @@ async function underStepClock(program: string, step: number, name: string, args:
   const { side, roots } = scanSide(program);
   const log: number[] = [];
   let reads = 0;
+  let terminal: unknown;
   side.sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
     renderers: new Map([
       [1, {}],
@@ -751,24 +769,75 @@ async function underStepClock(program: string, step: number, name: string, args:
     return side.clock.now;
   };
   const reply = await call(side, name, args);
-  return JSON.stringify([reply, reads, log])
+  const begun = (reply as { result?: { id?: string; state?: string } }).result;
+  let state = begun?.state;
+  for (let turn = 0; state === 'pending' && turn < 20; turn++) {
+    side.advance(100);
+    await settle();
+    terminal = await call(side, 'readQaCapture', [begun!.id]);
+    state = (terminal as { result: { state: string } }).result.state;
+  }
+  assert.notEqual(state, 'pending', 'the capture settled');
+  return JSON.stringify([reply, terminal, reads, log])
     .replace(/\\"__v\\":\d+/gu, '')
     .replace(/"id":"[0-9a-f]+"/gu, '');
 }
 
 test('D: capture deadlines, clock reads and visit order hold under a clock that moves on every read', async () => {
   const before = beforeScanMove();
+  const replies: string[] = [];
   for (const [name, args] of [
     ['beginQaCapture', [false]],
     ['beginQaCapture', [true]],
     ['getTree', [{ interactiveOnly: true, semanticEvidence: true, typographyEvidence: true }]],
   ] as const) {
     for (const step of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 1000]) {
+      const now = await underStepClock(INJECTED_HELPERS, step, name, [...args]);
       assert.equal(
-        await underStepClock(INJECTED_HELPERS, step, name, [...args]),
+        now,
         await underStepClock(before, step, name, [...args]),
         `${name} ${JSON.stringify(args)} step ${step}`,
       );
+      replies.push(now);
     }
   }
+  // The steps must reach captures that end either way, or the comparison proves no deadline.
+  for (const state of ['ready', 'refused'])
+    assert.ok(
+      replies.some((reply) => reply.includes(`"state":"${state}"`)),
+      state,
+    );
+});
+
+// The base program reads the hook and the extra roots from globalThis at each call.
+test('D: a replaced global object is scanned as before', async () => {
+  const [now, before] = await Promise.all(
+    [INJECTED_HELPERS, baseline.program].map(async (program) => {
+      const { side, roots } = scanSide(program);
+      const hookOf = (index: number) => ({
+        renderers: new Map([[1, {}]]),
+        getFiberRoots: (id: number) => (id === 1 ? roots[index]! : new Set()),
+      });
+      side.sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = hookOf(0);
+      // One scan first, so a global object held from an earlier call would show.
+      side.api.__findAllRootFibers!();
+      const [replacement] = roots[2]!;
+      side.sandbox.replacement = {
+        __REACT_DEVTOOLS_GLOBAL_HOOK__: hookOf(1),
+        __QAREN_EXTRA_ROOTS__: () => [{ _reactInternals: replacement!.current }],
+      };
+      vm.runInContext('globalThis = replacement', side.sandbox);
+      const found = (side.api.__findAllRootFibers!() as Found).map(({ fiber, rendererId }) => [
+        rendererId,
+        side.corpus.fibers.indexOf(fiber as Fiber),
+      ]);
+      // Copied out of the sandbox, whose arrays are never strictly equal to this realm's.
+      return JSON.parse(JSON.stringify(found)) as number[][];
+    }),
+  );
+  assert.deepEqual(
+    now!.map(([rendererId]) => rendererId),
+    [1, -1],
+  );
+  assert.deepEqual(now, before);
 });

@@ -1,4 +1,4 @@
-// Shapes both the host and the injected program use. Types only: nothing here reaches the program.
+// Shapes of the injected program's scan replies. Types only: nothing here reaches the program.
 export type RootScanReason =
   | 'renderer-error'
   | 'root-enumeration-incomplete'

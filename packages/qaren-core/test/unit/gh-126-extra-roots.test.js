@@ -1,7 +1,7 @@
 // GH #126 Gap B — extra fiber roots for portal modal support.
 //
 // Tests cover (1) the extractFiberFromInstance helper in isolation,
-// (2) the iterateAllRoots primitive's extra-roots step exercised via
+// (2) the scanRoots primitive's extra-roots step exercised via
 // the findAllRootFibers wrapper, (3) the forEachRootFiber wrapper's
 // delegation preserves short-circuit semantics through to extra-roots,
 // and (4) end-to-end: cdp_interact press testID inside an extra-root
@@ -133,17 +133,17 @@ test('extractFiberFromInstance: already-a-fiber input passes through; generator-
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// iterateAllRoots extra-roots integration — exercised via findAllRootFibers.
+// scanRoots extra-roots integration — exercised via findAllRootFibers.
 // Each test seeds a tiny synthetic renderer root + an extra-roots resolver,
-// then calls __QAREN.__findAllRootFibers() to read them. iterateAllRoots
-// itself is private; we test through its closest public wrapper.
+// then calls __QAREN.__findAllRootFibers() to read them. scanRoots
+// is not on the public surface; we test through a wrapper over it.
 // ─────────────────────────────────────────────────────────────────────────────
 
 function callFindAllRootFibers(sandbox) {
   return vm.runInContext('__QAREN.__findAllRootFibers()', sandbox);
 }
 
-test('iterateAllRoots: instance with neither _reactInternals nor _reactInternalFiber → that entry skipped, others succeed', () => {
+test('scanRoots: instance with neither _reactInternals nor _reactInternalFiber → that entry skipped, others succeed', () => {
   const goodFiber = fiber({ displayName: 'GoodPortal' });
   const sandbox = makeSandbox({
     extraRoots: () => [
@@ -157,7 +157,7 @@ test('iterateAllRoots: instance with neither _reactInternals nor _reactInternalF
   assert.equal(extras[0].fiber, goodFiber);
 });
 
-test('iterateAllRoots: mixed array with null items → nulls skipped, valid ones added', () => {
+test('scanRoots: mixed array with null items → nulls skipped, valid ones added', () => {
   const goodFiber = fiber({ displayName: 'GoodPortal' });
   const sandbox = makeSandbox({
     extraRoots: () => [null, { _reactInternals: goodFiber }, undefined, null].filter(Boolean),
@@ -167,7 +167,7 @@ test('iterateAllRoots: mixed array with null items → nulls skipped, valid ones
   assert.equal(extras[0].fiber, goodFiber);
 });
 
-test('iterateAllRoots: resolver throws → renderer roots remain in output, extra-roots step skipped', () => {
+test('scanRoots: resolver throws → renderer roots remain in output, extra-roots step skipped', () => {
   const rendererRoot = fiber({ displayName: 'MainApp' });
   const sandbox = makeSandbox({
     rootFiber: rendererRoot,
@@ -183,7 +183,7 @@ test('iterateAllRoots: resolver throws → renderer roots remain in output, extr
   assert.equal(extras.length, 0, 'no extras when resolver throws');
 });
 
-test('iterateAllRoots: resolver returns non-array → skipped silently, renderer roots still in output', () => {
+test('scanRoots: resolver returns non-array → skipped silently, renderer roots still in output', () => {
   const rendererRoot = fiber({ displayName: 'MainApp' });
   const sandbox = makeSandbox({
     rootFiber: rendererRoot,
@@ -194,7 +194,7 @@ test('iterateAllRoots: resolver returns non-array → skipped silently, renderer
   assert.equal(all.filter((r) => r.rendererId === 1).length, 1);
 });
 
-test('iterateAllRoots: __QAREN_EXTRA_ROOTS__ undefined → output equals pre-PR baseline (backward compat)', () => {
+test('scanRoots: __QAREN_EXTRA_ROOTS__ undefined → output equals pre-PR baseline (backward compat)', () => {
   const rendererRoot = fiber({ displayName: 'MainApp' });
   const sandbox = makeSandbox({ rootFiber: rendererRoot });
   // Note: extraRoots NOT passed — __QAREN_EXTRA_ROOTS__ is undefined.
@@ -241,7 +241,7 @@ test('forEachRootFiber: cb returning truthy on an extra-root short-circuits iter
 // review — they pin behavior the original 5 tests didn't discriminate.
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('iterateAllRoots: sparse array (holes) — holes treated as undefined and skipped', () => {
+test('scanRoots: sparse array (holes) — holes treated as undefined and skipped', () => {
   // A resolver returning `Array(N)` produces an array with `length === N`
   // but no own indices. instances[i] reads undefined for each hole. The
   // for-loop must skip them via extractFiberFromInstance's null-return,
@@ -259,7 +259,7 @@ test('iterateAllRoots: sparse array (holes) — holes treated as undefined and s
   assert.equal(extras[0].fiber, goodFiber);
 });
 
-test('iterateAllRoots: non-function resolver (e.g., array assigned directly) — typeof guard skips silently', () => {
+test('scanRoots: non-function resolver (e.g., array assigned directly) — typeof guard skips silently', () => {
   // Users will plausibly try `__QAREN_EXTRA_ROOTS__ = [ref.current]`
   // (an array) instead of `() => [ref.current]` (a function). The
   // `typeof extraResolver === 'function'` guard MUST treat non-functions

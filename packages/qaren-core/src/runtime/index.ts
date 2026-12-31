@@ -29,11 +29,12 @@ import type { FiberRoot, ScanBounds, ScanCell, ScanEnv } from './fiber-access/ty
 declare let __rt: unknown;
 
 const scanState: ScanCell = { scan: newScan() };
-// String keys, because the fragment check refuses identifiers that start with two underscores.
-const app = globalThis as Record<string, unknown>;
+// Read globalThis at each call: the app can replace it. String keys, because the fragment check refuses
+// identifiers that start with two underscores.
+const appValue = (key: string): unknown => (globalThis as Record<string, unknown>)[key];
 const env: ScanEnv = {
-  hook: () => app['__REACT_DEVTOOLS_GLOBAL_HOOK__'],
-  extraRoots: () => app['__QAREN_EXTRA_ROOTS__'],
+  hook: () => appValue('__REACT_DEVTOOLS_GLOBAL_HOOK__'),
+  extraRoots: () => appValue('__QAREN_EXTRA_ROOTS__'),
   now: () => Date.now(),
 };
 

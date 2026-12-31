@@ -651,7 +651,6 @@ export const DECLARED_EDITS: EditList = {
       to: '    __role: __role\n',
       count: 1,
     },
-    // After every other replacement, so it also reaches reads that an earlier one added.
     { from: 'lastRootScan.', to: 'scanState.scan.', count: 3 },
   ],
   insertion: {

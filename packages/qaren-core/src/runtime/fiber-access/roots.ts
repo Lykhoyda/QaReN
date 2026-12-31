@@ -5,8 +5,8 @@ import type { RootScanCoverage, RootScanError, RootScanReason } from '../contrac
 import { qaData } from './read.js';
 import type { DevtoolsHook, RootSet, ScanBounds, ScanCell, ScanEnv, ScanRecord } from './types.js';
 
-// The numeric range is scanned beside the hook's registered IDs, so a sparse ID or a partial registry
-// hides no root.
+// IDs 1 to this are scanned beside the hook's registered ones, so a registry that omits one of them
+// does not hide its roots.
 export const MAX_RENDERER_IDS = 20;
 export const MAX_REGISTERED_RENDERER_IDS = 100;
 // Ends a scan early only when no registry is usable; the record then stays unfinished.
@@ -128,7 +128,8 @@ export const scanCoverage = (
   };
 };
 
-// A malformed or overflowing registry answers no IDs, which leaves the numeric range to the scan.
+// Answers no IDs for a registry that cannot be iterated or is over the limit, which leaves the numeric
+// range to the scan. A key that is not a number is skipped.
 export const registeredRendererIds = (hook: DevtoolsHook | null | undefined): number[] => {
   try {
     if (!hook || !hook.renderers || typeof hook.renderers.keys !== 'function') return [];
@@ -234,13 +235,15 @@ export const scanRoots = (
           let step: IteratorResult<{ readonly current?: unknown } | null | undefined>;
           while (!(step = iterator.next()).done) {
             if (bounds && (++rootVisits > 100 || env.now() >= bounds.deadline)) return null;
-            const root = step.value;
+            // Each use reads the iterator's value again: the app's getter can throw on a later read.
             const current =
-              bounds && bounds.private ? qaData(root, 'current') : root && root.current;
+              bounds && bounds.private
+                ? qaData(step.value, 'current')
+                : step.value && step.value.current;
             if (bounds && bounds.private && (!current || typeof current !== 'object'))
               throw new Error('Capture refused');
             if (current) {
-              const result = visit(current, rendererId, root);
+              const result = visit(current, rendererId, step.value);
               if (result) return result;
             }
           }
