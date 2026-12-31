@@ -9709,9 +9709,17 @@ evidence and no fill-association gaps. Captured fields on the current surface co
 even when offscreen or disabled, as do elements with supported or unknown fill
 capability; inputs proven behind a separate presented modal do not count.
 `Close`, `Dismiss` and `Cancel` on a screen with other controls are not dismissed.
-Known case: an input-free screen under test with an action and a soft decline, such as
-two-button onboarding with `Skip`, looks the same as an interrupting sheet, so an absent
-check or wait target takes its soft decline once. Captured
+
+On iOS 27.2, a page in a native stack can report a full-window `Toolbar` with
+unknown fill capability. If the check or wait target is absent from the capture,
+QaReN can then record `uncovered-target` without tapping `Skip`. In the recovery
+code, that on-screen toolbar also prevents QaReN from counting the controls needed
+to recognise a sole decline or a permission opt-in. If the plan means to skip
+onboarding, add `Tap "Skip"` before the check or wait.
+
+Known case: when QaReN can rule out input fields, a screen with an action and a
+soft decline, such as two-button onboarding with `Skip`, looks the same as an
+interrupting sheet, so an absent check or wait target takes its soft decline once. Captured
 matches, including offscreen or keyboard-covered text and IDs, do not trigger this
 additional surface veto; the other guards still apply. The current target is never
 exempt. ID-only targets are checked
