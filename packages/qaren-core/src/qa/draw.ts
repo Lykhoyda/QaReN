@@ -283,13 +283,10 @@ export function drawBlockers(
   for (const layer of 'layers' in over ? over.layers : []) {
     const id = identifierBeside(surface, layer.testID);
     const { x, y, width, height } = layer.frame;
-    const at = `${id ? `id=${id}` : 'no-id'} frame=${[x, y, width, height].map(Math.round).join(',')}`;
-    // A cover that iOS lists too keeps iOS's name, so that the refusal names it once.
-    const listed = id && blockers.find((b) => b.what.includes(` ${at} native`));
     blockers.push({
       kind: 'control',
       frame: pad(layer.frame, BLOCKER_PADDING * scale),
-      what: listed ? listed.what : `view ${at} (drawn over the area)`,
+      what: `view ${id ? `id=${id}` : 'no-id'} frame=${[x, y, width, height].map(Math.round).join(',')} (drawn over the area)`,
     });
   }
   // iOS draws its row with the globe and the microphone below the frame it reports, so the whole cover counts.

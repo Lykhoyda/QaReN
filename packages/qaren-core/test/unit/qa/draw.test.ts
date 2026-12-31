@@ -1286,7 +1286,8 @@ test('the views iOS lists for its keyboard count as the keyboard, on a page whos
       assert.deepEqual(both.refused, ['DRAW_AREA_TOO_SMALL', 'keyboard-and-others', 0], which);
       assert.equal(
         both.message.split('; blocked by ')[1],
-        `the keyboard; button id=clear frame=${area} native (a control overlapping the area)`,
+        `the keyboard; button id=clear frame=${area} native (a control overlapping the area); ` +
+          `view id=clear frame=${area} (drawn over the area)`,
         which,
       );
       // The binding read and the read before stroke 1, then the keyboard over the lower part.
