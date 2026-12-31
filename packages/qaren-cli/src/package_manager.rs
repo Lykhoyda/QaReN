@@ -158,6 +158,31 @@ fn package_json_field(project_root: &Path) -> Result<Option<String>, Failure> {
     Ok(Some(name.to_string()))
 }
 
+// The pnpm version that the app, or else its workspace, names in `packageManager`; the nearest field decides. Read as
+// data: the value goes into a file that Corepack reads, so only a plain version counts. A package.json that cannot be
+// read or parsed leaves the choice unknown: a farther field must not stand in for it.
+pub(crate) fn pnpm_named(project_root: &Path) -> Result<Option<String>, String> {
+    let top = crate::node_pin::workspace_root(project_root);
+    for dir in project_root.ancestors().take_while(|dir| dir.starts_with(top)) {
+        let path = dir.join("package.json");
+        let value: serde_json::Value = match read_file(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read
+                .and_then(|raw| Ok(serde_json::from_slice(&raw)?))
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+        };
+        if let Some(field) = value.get("packageManager") {
+            let version = field.as_str().and_then(|text| text.strip_prefix("pnpm@"));
+            let plain = version.filter(|v| {
+                v.starts_with(|c: char| c.is_ascii_digit())
+                    && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+            });
+            return Ok(plain.map(str::to_string));
+        }
+    }
+    Ok(None)
+}
+
 // The nearest lockfile of this name above the app folder, up to and including the repository root.
 fn parent_lockfile(project_root: &Path, repo_root: &Path, name: &str) -> Option<PathBuf> {
     let mut dir = project_root.parent();
@@ -1660,5 +1685,63 @@ pub fn check_registry_auth(
             )),
             None => Ok(()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pnpm_named;
+    use crate::test_tmp::TestDir;
+
+    #[test]
+    fn pnpm_named_takes_the_nearest_plain_version_up_to_the_workspace_root() {
+        let root = TestDir::new("qaren-pnpm-named");
+        let workspace = root.join("repo");
+        let app = workspace.join("apps/app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            workspace.join("pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\n",
+        )
+        .unwrap();
+        let package = |dir: &std::path::Path, body: &str| {
+            std::fs::write(dir.join("package.json"), body).unwrap();
+        };
+
+        let named_for_app = || pnpm_named(&app).unwrap();
+        package(&app, r#"{"name":"app"}"#);
+        package(&root, r#"{"packageManager":"pnpm@9.0.0"}"#);
+        package(&workspace, r#"{"name":"repo"}"#);
+        assert_eq!(named_for_app(), None);
+
+        package(&workspace, r#"{"packageManager":"pnpm@10.34.5"}"#);
+        assert_eq!(named_for_app().as_deref(), Some("10.34.5"));
+
+        package(&app, r#"{"packageManager":"pnpm@11.5.2"}"#);
+        assert_eq!(named_for_app().as_deref(), Some("11.5.2"));
+
+        for named in [
+            r#""pnpm@^11""#,
+            r#""pnpm@https://example.com/pnpm.tgz""#,
+            "11",
+            r#""npm@11.6.0""#,
+        ] {
+            package(&app, &format!(r#"{{"packageManager":{named}}}"#));
+            assert_eq!(named_for_app(), None, "{named}");
+        }
+
+        // The workspace still names a version, which must not stand in for a file nobody could read.
+        package(&app, "{");
+        let cause = pnpm_named(&app).unwrap_err();
+        assert!(cause.contains("apps/app/package.json: "), "{cause}");
+        std::fs::remove_file(app.join("package.json")).unwrap();
+        std::fs::create_dir(app.join("package.json")).unwrap();
+        let cause = pnpm_named(&app).unwrap_err();
+        assert!(cause.ends_with("apps/app/package.json: not a regular file"), "{cause}");
+        std::fs::remove_dir(app.join("package.json")).unwrap();
+        assert_eq!(named_for_app().as_deref(), Some("10.34.5"));
+        package(&workspace, "[");
+        let cause = pnpm_named(&app).unwrap_err();
+        assert!(cause.contains("repo/package.json: "), "{cause}");
     }
 }
