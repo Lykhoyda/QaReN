@@ -663,6 +663,13 @@ for (const [name, runtimeInput, value, result, fixed] of [
 // refusal words hides none of them; a value that is such a word, or holds one whole, still hides it.
 const RUNNER_REFUSAL =
   'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.';
+const refusedRun = (inputs: RunInputs, privacy: ObservedPrivacy) =>
+  withInputs(inputs, () => {
+    const { code, message } = describeError(new HandlerError('LIVE_HIT_UNPROVEN', RUNNER_REFUSAL));
+    const f = queued([draft], refused(`${code}: ${message}`));
+    f.deps.privacy = privacy;
+    return runPlan(plan(), f.deps);
+  });
 for (const [value, named, code = 'ACTION_OUTCOME_UNCERTAIN:'] of [
   ['liveLINE9', 'LIVE_HIT_UNPROVEN: deadline'],
   ['deadline', 'LIVE_HIT_UNPROVEN'],
@@ -680,20 +687,27 @@ for (const [value, named, code = 'ACTION_OUTCOME_UNCERTAIN:'] of [
         tier === 'TEST-PII' ? ['TOKEN'] : [],
       );
       const wire: string[] = [];
-      const ledger = await withInputs(inputs, () => {
-        const { code, message } = describeError(
-          new HandlerError('LIVE_HIT_UNPROVEN', RUNNER_REFUSAL),
-        );
-        const f = queued([draft], refused(`${code}: ${message}`));
-        f.deps.privacy = privacy;
-        return runPlan(plan(), f.deps);
-      });
+      const ledger = await refusedRun(inputs, privacy);
       const detail = `${code} No effect was observed within the window. The iOS runner refused the Tap: ${named}. The original action was never sent.`;
       assert.equal(ledger.steps[0].reason, detail);
       assert.equal(ledger.failure?.seen, detail);
       createWriter((line) => wire.push(line), 'press-test').result(resultForWalk(ledger, 'lease'));
       assert.equal(JSON.parse(wire[0]).payload.failure.seen, detail);
     });
+
+// Source: the two masking rules of one run. Its log hides app text, the same word included; the refused Tap's own
+// sentence names that word.
+test('a refused Tap keeps its reason while the log hides a listed text over two lines beside that word', async () => {
+  const privacy = new ObservedPrivacy();
+  privacy.listTexts(['Robin Hood']);
+  const inputs = new RunInputs({ TOKEN: 'liveLINE9' }, ['TOKEN'], privacy, ['TOKEN']);
+  assert.equal(inputs.logMask()('saw Robin\nHood deadline\nleft\n'), `saw ${MASK} ${MASK}\nleft\n`);
+  const ledger = await refusedRun(inputs, privacy);
+  assert.equal(
+    ledger.steps[0].reason,
+    'ACTION_OUTCOME_UNCERTAIN: No effect was observed within the window. The iOS runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never sent.',
+  );
+});
 
 test('every refusal a Tap can name stays whole beside a value that shares any three of its letters', () => {
   for (const refusal of [
