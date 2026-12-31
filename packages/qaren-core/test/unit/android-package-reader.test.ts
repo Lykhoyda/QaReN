@@ -24,7 +24,6 @@ const bin = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-adb-')));
 const adbCalls = join(bin, 'calls');
 standIn(
   join(bin, 'adb'),
-  [adbCalls],
   `echo "$*" >> '${adbCalls}'\nprintf 'package:com.android.settings\\npackage:com.example.shop\\n'`,
 );
 
@@ -122,7 +121,6 @@ test('a run on an iOS simulator is placed by its name alone, not by an app list'
   const booted = { devices: { iOS: [{ udid: 'SIM-2', name: 'other-lane', state: 'Booted' }] } };
   standIn(
     join(simulators, 'xcrun'),
-    [],
     `case "$*" in
   "simctl list devices booted -j") echo '${JSON.stringify(booted)}' ;;
   "simctl listapps SIM-2") printf '{\\n    "com.example.shop" =     {\\n' ;;

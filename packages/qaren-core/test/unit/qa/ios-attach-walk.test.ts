@@ -5,7 +5,7 @@ import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -33,7 +33,6 @@ function standIns(dir: string) {
   const pidPart = `${pidFile}.partial`;
   standIn(
     join(dir, 'xcrun'),
-    [read, launches, pidPart, simulatorReads],
     `case "$*" in
   *" launchctl list")
     pid=$(cat "${pidFile}")
@@ -54,15 +53,14 @@ esac`,
   const driver = join(dir, 'driver');
   standIn(
     join(dir, 'ps'),
-    [],
     `[ "$1" = axww ] || exec /bin/ps "$@"
 echo "501 /sbin/launchd_sim"
 if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} test flow.yaml"; fi`,
   );
   // A walk that gets as far as the runner must not start a real one.
-  standIn(join(dir, 'xcodebuild'), [], 'exit 1');
+  standIn(join(dir, 'xcodebuild'), 'exit 1');
   // An attached Android phone that has the same app.
-  standIn(join(dir, 'adb'), [adbCalls], `echo "$*" >> "${adbCalls}"\necho 'package:${APP}'`);
+  standIn(join(dir, 'adb'), `echo "$*" >> "${adbCalls}"\necho 'package:${APP}'`);
   return { pidFile, launches, read, simulatorReads, adbCalls, driver };
 }
 
@@ -384,10 +382,8 @@ test('the stand-in xcrun and adb refuse to write into another folder', async (t)
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'qaren-app-end-')));
   t.after(() => rm(dir, { recursive: true }));
   const files = standIns(dir);
-  writeFileSync(files.pidFile, '1');
   refusesAnotherFolder(t, join(dir, 'adb'), ['devices'], files.adbCalls);
-  const xcrun = join(dir, 'xcrun');
-  refusesAnotherFolder(t, xcrun, 'simctl list devices booted -j'.split(' '), files.simulatorReads);
-  refusesAnotherFolder(t, xcrun, `simctl spawn ${UDID} launchctl list`.split(' '), files.read);
-  refusesAnotherFolder(t, xcrun, `simctl launch ${UDID} ${APP}`.split(' '), files.launches);
+  const launch = ['simctl', 'launch', UDID, APP];
+  refusesAnotherFolder(t, join(dir, 'xcrun'), launch, files.pidFile);
+  assert.equal(existsSync(files.launches), false);
 });

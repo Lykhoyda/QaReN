@@ -583,24 +583,12 @@ function sides(ios: boolean, android: boolean): 'neither' | 'ios_only' | 'androi
 }
 
 /**
- * B116 (D639): look up each target's description against BOTH iOS simctl and
- * Android adb installed-package sets. If present in only one, tag that
- * platform. If present in both (same bundleId installed on both devices),
- * we can't disambiguate from bundleId alone — leave the target ambiguous
- * (callers must pass `targetId` or `bundleId` + `platform`).
- * If present in neither (or lookup failed), fall back to iOS (matches prior
- * behavior — iOS-first bias).
- *
- * Readers are injectable for unit testing without spawning subprocesses.
- */
-/**
  * B131 (D660): infer platform from Metro's `deviceName` field when present.
  * Metro 0.76+ includes this in /json/list (e.g. `"iPhone 17 Pro"` or
  * `"sdk_gphone16k_arm64 - 17 - API 37"`). Deterministic and survives the
  * ambiguous-bundle case where the same appId is installed on both platforms
- * (which defeats the B116 package-list inference). Returns null if the name
- * doesn't match either platform convention; caller falls back to package-list
- * inference.
+ * (which defeats the app lists). Returns null if the name doesn't match either
+ * platform convention; `inferPlatforms` then goes on to the device inventories.
  */
 export function inferPlatformFromDeviceName(
   deviceName: string | undefined,
@@ -627,6 +615,13 @@ export function inferPlatformFromDeviceName(
   return null;
 }
 
+/**
+ * B116 (D639): the installed-app lists are the last resort, for a page that neither its device name
+ * nor the device inventories place. An app on one side only gives the page that platform. An app on
+ * both leaves it ambiguous: callers must pass `targetId`, or `bundleId` + `platform`. An app on
+ * neither side, or a list that could not be read or was withheld (`platformReaders`), leaves it
+ * defaulted to iOS, which is a guess and not proof.
+ */
 export function inferPlatforms(
   targets: HermesTarget[],
   readers: PlatformInferenceReaders = {},
@@ -647,7 +642,7 @@ export function inferPlatforms(
     // B131 (D660): deviceName is the most reliable signal when present.
     // It's deterministic (doesn't depend on adb/simctl running) and correct
     // even when the same bundleId is installed on both iOS and Android
-    // (the exact case B116 marks `ambiguousPlatform`).
+    // (the exact case the app lists leave ambiguous).
     const fromDeviceName = inferPlatformFromDeviceName(t.deviceName);
     if (fromDeviceName) {
       t.platform = fromDeviceName;
@@ -705,8 +700,6 @@ export function inferPlatforms(
       t.ambiguousPlatform = true;
       t.platformInference = 'ambiguous';
     } else {
-      // No information (adb/simctl both failed, or target bundle unknown) —
-      // default to iOS to preserve prior behavior for iOS-only setups.
       t.platform = 'ios';
       t.platformInference = 'defaulted';
     }
