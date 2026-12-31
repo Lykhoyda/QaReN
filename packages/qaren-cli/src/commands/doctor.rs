@@ -270,7 +270,7 @@ pub fn doctor(
         },
     ];
     if matches!(manager, Ok(crate::package_manager::Manager::Pnpm)) {
-        checks.push(pnpm_source(runner, &app_root));
+        checks.push(pnpm_source(runner, &app_root, qaren_home));
     }
     checks.extend(android_checks(
         runner,
@@ -990,7 +990,30 @@ fn tool(
     )
 }
 
-fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
+// pnpm is tried outside the app, in a folder that holds only what QaReN writes. The empty workspace file ends pnpm's
+// search upward.
+fn pnpm_probe_folder(qaren_home: &Path, version: Option<&str>) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let folder = qaren_home.join(format!("pnpm-probe-{}-{nanos}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let mut package = serde_json::json!({ "private": true });
+    if let Some(version) = version {
+        package["packageManager"] = format!("pnpm@{version}").into();
+    }
+    let written = std::fs::write(folder.join("package.json"), package.to_string())
+        .and_then(|()| std::fs::write(folder.join("pnpm-workspace.yaml"), ""));
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(error);
+    }
+    Ok(folder)
+}
+
+fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) -> Check {
     let detail = pnpm::source_detail(runner);
     if pnpm::source(runner).is_none() {
         return Check::warn(
@@ -999,17 +1022,42 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
             "put an installed pnpm executable on PATH",
         );
     }
-    let spec = pnpm::group_probe_spec(project_root)
+    let version = crate::package_manager::pnpm_named(project_root);
+    let folder = match pnpm_probe_folder(qaren_home, version.as_deref()) {
+        Ok(folder) => folder,
+        Err(error) => {
+            return Check::warn(
+                "pnpm-source",
+                format!(
+                    "{detail}; pnpm was not tested: cannot make a test folder in {} ({})",
+                    qaren_home.display(),
+                    error.kind()
+                ),
+                "make sure the QaReN home exists and is writable, then re-run qaren doctor",
+            )
+        }
+    };
+    let mut spec = pnpm::group_probe_spec(&folder)
         .env("COREPACK_ENABLE_NETWORK", "0")
         .env("COREPACK_ENABLE_AUTO_PIN", "0");
+    let mut detail = detail;
+    if version.is_none() {
+        // Without this Corepack takes a version from the folders above. It must stay unset when a version is named,
+        // or Corepack ignores that one too.
+        spec = spec.env("COREPACK_ENABLE_PROJECT_SPEC", "0");
+        detail.push_str(
+            "; the app names no pnpm version, so this computer's default pnpm was tested",
+        );
+    }
     let probe = pnpm::prove_group(runner, &spec, 1, spec.timeout_seconds);
+    let _ = std::fs::remove_dir_all(&folder);
     let output = &probe.attempts[0].output;
     match probe.outcome {
         pnpm::GroupOutcome::Proved => Check::pass("pnpm-source", detail),
         pnpm::GroupOutcome::Unproven => Check::warn(
             "pnpm-source",
             format!("{detail}; PNPM_PROCESS_GROUP_UNSUPPORTED: exec did not prove process-group preservation ({})", output.summary()),
-            pnpm::GROUP_FIX,
+            format!("qaren check tests the app's own pnpm before it builds; if that refuses, {}", pnpm::GROUP_FIX),
         ),
         pnpm::GroupOutcome::NoTerminal(ref reason) => Check::warn(
             "pnpm-source",
@@ -2714,7 +2762,7 @@ mod tests {
             .environment
             .insert("PATH".into(), entry.parent().unwrap().display().to_string());
         runner.expect_run("QAREN_PNPM_LAUNCH_GROUP", CmdOutput::failed(1, ""));
-        let check = pnpm_source(&mut runner, &scratch.0);
+        let check = pnpm_source(&mut runner, &scratch.0, &scratch.0);
         assert_eq!(check.status, Status::Warn);
         assert!(check.detail.contains("PNPM_PROCESS_GROUP_UNSUPPORTED"));
         assert!(check.detail.contains(entry.to_str().unwrap()));
@@ -2746,7 +2794,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let check = pnpm_source(&mut runner, &scratch.0);
+        let check = pnpm_source(&mut runner, &scratch.0, &scratch.0);
         assert_eq!(check.status, Status::Warn);
         assert!(check.detail.contains("PNPM_PROBE_TIMED_OUT"));
         assert!(check.detail.contains("30056"));
@@ -2764,6 +2812,62 @@ mod tests {
         assert!(runner.calls[0]
             .env
             .contains(&("COREPACK_ENABLE_AUTO_PIN".into(), "0".into())));
+    }
+
+    // Plan row R10: the row says which pnpm it tested, and starts none without a QaReN home.
+    #[test]
+    fn pnpm_source_says_which_pnpm_it_tested() {
+        const DEFAULT: &str =
+            "the app names no pnpm version, so this computer's default pnpm was tested";
+        for (package, home, tested_default) in [
+            (r#"{"name":"app"}"#, "home", true),
+            (r#"{"packageManager":"pnpm@11.5.2"}"#, "home", false),
+            (r#"{"packageManager":"pnpm@11.5.2"}"#, "missing", false),
+        ] {
+            let scratch = Scratch::new("pnpm-source-version");
+            let entry = scratch.exe("bin/pnpm");
+            scratch.file("app/package.json", package);
+            scratch.dir("home");
+            let mut runner = MockRunner::new();
+            runner
+                .environment
+                .insert("PATH".into(), entry.parent().unwrap().display().to_string());
+            runner.expect_run(
+                "QAREN_PNPM_LAUNCH_GROUP",
+                CmdOutput::success("qaren-pnpm-group-ok\n"),
+            );
+            let check = pnpm_source(&mut runner, &scratch.path("app"), &scratch.path(home));
+            if home == "missing" {
+                assert_eq!(check.status, Status::Warn);
+                assert!(
+                    check.detail.contains("pnpm was not tested"),
+                    "{}",
+                    check.detail
+                );
+                assert_eq!(
+                    check.fix.as_deref(),
+                    Some(
+                        "make sure the QaReN home exists and is writable, then re-run qaren doctor"
+                    )
+                );
+                assert!(runner.calls.is_empty());
+                assert!(!scratch.path("missing").exists());
+                continue;
+            }
+            assert_eq!(check.status, Status::Pass, "{}", check.detail);
+            assert_eq!(
+                check.detail.contains(DEFAULT),
+                tested_default,
+                "{}",
+                check.detail
+            );
+            let project_spec = runner.calls[0]
+                .env
+                .iter()
+                .find(|(key, _)| key == "COREPACK_ENABLE_PROJECT_SPEC")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(project_spec, tested_default.then_some("0"));
+        }
     }
 
     fn df(available_kb: u64) -> CmdOutput {

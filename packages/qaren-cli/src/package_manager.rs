@@ -158,6 +158,26 @@ fn package_json_field(project_root: &Path) -> Result<Option<String>, Failure> {
     Ok(Some(name.to_string()))
 }
 
+// The pnpm version that the app, or else its workspace, names in `packageManager`; the nearest field decides. Read as
+// data: the value goes into a file that Corepack reads, so only a plain version counts.
+pub(crate) fn pnpm_named(project_root: &Path) -> Option<String> {
+    let top = crate::node_pin::workspace_root(project_root);
+    let field = project_root
+        .ancestors()
+        .take_while(|dir| dir.starts_with(top))
+        .find_map(|dir| {
+            let raw = read_file(&dir.join("package.json")).ok()?;
+            let mut value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            value.get_mut("packageManager").map(serde_json::Value::take)
+        })?;
+    let version = field.as_str()?.strip_prefix("pnpm@")?;
+    let plain = version.starts_with(|c: char| c.is_ascii_digit())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    plain.then(|| version.to_string())
+}
+
 // The nearest lockfile of this name above the app folder, up to and including the repository root.
 fn parent_lockfile(project_root: &Path, repo_root: &Path, name: &str) -> Option<PathBuf> {
     let mut dir = project_root.parent();
@@ -1660,5 +1680,49 @@ pub fn check_registry_auth(
             )),
             None => Ok(()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pnpm_named;
+    use crate::test_tmp::TestDir;
+
+    // Plan row R6: which `packageManager` field names the pnpm that doctor tries.
+    #[test]
+    fn pnpm_named_takes_the_nearest_plain_version_up_to_the_workspace_root() {
+        let root = TestDir::new("qaren-pnpm-named");
+        let workspace = root.join("repo");
+        let app = workspace.join("apps/app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            workspace.join("pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\n",
+        )
+        .unwrap();
+        let package = |dir: &std::path::Path, body: &str| {
+            std::fs::write(dir.join("package.json"), body).unwrap();
+        };
+
+        package(&app, r#"{"name":"app"}"#);
+        package(&root, r#"{"packageManager":"pnpm@9.0.0"}"#);
+        package(&workspace, r#"{"name":"repo"}"#);
+        assert_eq!(pnpm_named(&app), None);
+
+        package(&workspace, r#"{"packageManager":"pnpm@10.34.5"}"#);
+        assert_eq!(pnpm_named(&app).as_deref(), Some("10.34.5"));
+
+        package(&app, r#"{"packageManager":"pnpm@11.5.2"}"#);
+        assert_eq!(pnpm_named(&app).as_deref(), Some("11.5.2"));
+
+        for named in [
+            r#""pnpm@^11""#,
+            r#""pnpm@https://example.com/pnpm.tgz""#,
+            "11",
+            r#""npm@11.6.0""#,
+        ] {
+            package(&app, &format!(r#"{{"packageManager":{named}}}"#));
+            assert_eq!(pnpm_named(&app), None, "{named}");
+        }
     }
 }
