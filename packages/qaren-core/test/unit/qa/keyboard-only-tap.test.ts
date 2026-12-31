@@ -345,6 +345,31 @@ test('R2 R7 after QaReN closed the keyboard, a button that does nothing fails it
   }
 });
 
+// Intent: a Tap that the iOS runner refused names its reason, also when QaReN closed the keyboard before it.
+test('after QaReN closed the keyboard, a Tap the runner refused names that refusal and when to delete the line', async () => {
+  const seen = await run({}, TAP, {
+    press: async (_ref, context) => {
+      context.authorize();
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'none',
+        error:
+          'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+      };
+    },
+  });
+  assert.equal(seen.tap, 'fail');
+  assert.deepEqual(seen.sent, ['close the keyboard']);
+  assert.ok(
+    seen.reason.endsWith(
+      ` The iOS runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never sent. ${DELETE_THE_LINE}`,
+    ),
+    seen.reason,
+  );
+  assert.equal(seen.cause, 'keyboard_closed_first');
+});
+
 test('R7 a Done button that left with the keyboard is not pressed, and the failure says when to delete the line', async () => {
   const seen = await run({ keyboardBar: true }, '1. Tap "done"\n');
   assert.equal(seen.tap, 'fail');

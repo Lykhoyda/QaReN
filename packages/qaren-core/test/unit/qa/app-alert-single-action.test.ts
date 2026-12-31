@@ -186,20 +186,20 @@ test('a press on a two-button app alert keeps the unverified press rule and its 
   assert.equal(row?.unverifiedPress, true);
 });
 
-// Both replies as the iOS runner words them, after the core puts the code in front.
+// Both replies as the iOS runner words them.
 for (const [name, buttons, tap, reply, refusal] of [
   [
     'identical two-button alerts whose second query ran out of time',
     ['Discard', 'Save'],
     'Discard',
-    'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+    'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
     'LIVE_HIT_UNPROVEN: deadline',
   ],
   [
     "an alert's only button without an answer from the live hit read",
     ['OK'],
     'OK',
-    'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: unavailable; the live hit read did not prove the target hittable and no tap was performed.',
+    'LIVE_HIT_UNPROVEN: unavailable; the live hit read did not prove the target hittable and no tap was performed.',
     'LIVE_HIT_UNPROVEN: unavailable',
   ],
 ] as const) {

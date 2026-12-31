@@ -298,7 +298,7 @@ for (const policy of ['strict', 'non-strict'] as const) {
         proven: false,
         mutation: 'none',
         error:
-          'TARGET_MOVED_BEFORE_DISPATCH: TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 20.0,700.0,300.0,44.0; live 20.0,702.0,300.0,44.0; delta 0.0,2.0,0.0,0.0; tolerance 1.0); no tap or typing was performed. Refresh the snapshot and retry.',
+          'TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 20.0,700.0,300.0,44.0; live 20.0,702.0,300.0,44.0; delta 0.0,2.0,0.0,0.0; tolerance 1.0); no tap or typing was performed. Refresh the snapshot and retry.',
       };
     };
     let afterFailure = false;

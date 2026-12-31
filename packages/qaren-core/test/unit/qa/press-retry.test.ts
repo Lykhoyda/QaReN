@@ -18,6 +18,7 @@ import { attested, permissionPromptReply, type PromptReply } from './platform-pr
 import { capturePrivateScreen, MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
+import { codedError } from '../../../dist/qa/walk.js';
 import { runPlan, walkBlock, type ActResult, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { createWriter, resultForWalk } from '../../../dist/qa/wire.js';
 import { choice, element, scriptedJudge } from './judgment-fixtures.ts';
@@ -325,12 +326,12 @@ const NO_EFFECT = 'ACTION_OUTCOME_UNCERTAIN: No effect was observed within the w
 for (const [name, error, named] of [
   [
     'a moved target without its frames',
-    'TARGET_MOVED_BEFORE_DISPATCH: TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 24.0,320.0,350.0,56.0; live 24.0,322.0,350.0,56.0; delta 0.0,2.0,0.0,0.0; tolerance 1.0); no tap or typing was performed. Refresh the snapshot and retry.',
+    'TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 24.0,320.0,350.0,56.0; live 24.0,322.0,350.0,56.0; delta 0.0,2.0,0.0,0.0; tolerance 1.0); no tap or typing was performed. Refresh the snapshot and retry.',
     'TARGET_MOVED_BEFORE_DISPATCH',
   ],
   [
     'an open app alert',
-    'APP_ALERT_INTERRUPTION: APP_ALERT_INTERRUPTION: an open app alert blocks the gesture point and no alert button was pressed; no gesture was performed.',
+    'APP_ALERT_INTERRUPTION: an open app alert blocks the gesture point and no alert button was pressed; no gesture was performed.',
     'APP_ALERT_INTERRUPTION',
   ],
   [
@@ -340,10 +341,10 @@ for (const [name, error, named] of [
   ],
   [
     'the code alone beside a word that is not listed',
-    'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: canary; no tap was performed.',
+    'LIVE_HIT_UNPROVEN: canary; no tap was performed.',
     'LIVE_HIT_UNPROVEN',
   ],
-  ['nothing for a code that is not listed', 'CANARY_CODE: CANARY_CODE: deadline; canary'],
+  ['nothing for a code that is not listed', 'CANARY_CODE: deadline; canary'],
   [
     'nothing for a message without a code',
     'Save canary could not be used: LIVE_HIT_UNPROVEN: deadline;',
@@ -363,7 +364,7 @@ for (const [name, error, named] of [
 
 test('a Tap that may have acted names no refusal', async () => {
   const f = queued([draft], {
-    ...refused('LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: deadline; no tap was performed.'),
+    ...refused('LIVE_HIT_UNPROVEN: deadline; no tap was performed.'),
     mutation: 'possible',
   });
   const ledger = await runPlan(plan(), f.deps);
@@ -630,7 +631,7 @@ for (const [name, runtimeInput, value, result, fixed] of [
     undefined,
     'deadline',
     refused(
-      'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+      'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
     ),
     `${CHANGED} The iOS runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never sent.`,
   ],
@@ -666,7 +667,7 @@ const RUNNER_REFUSAL =
 const refusedRun = (inputs: RunInputs, privacy: ObservedPrivacy) =>
   withInputs(inputs, () => {
     const { code, message } = describeError(new HandlerError('LIVE_HIT_UNPROVEN', RUNNER_REFUSAL));
-    const f = queued([draft], refused(`${code}: ${message}`));
+    const f = queued([draft], refused(codedError(code, message)));
     f.deps.privacy = privacy;
     return runPlan(plan(), f.deps);
   });

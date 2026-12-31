@@ -882,7 +882,7 @@ function act(
 }
 
 // The runners' own texts already start with their code; every other text gets it in front.
-const codedError = (code: string, message: string): string =>
+export const codedError = (code: string, message: string): string =>
   message.startsWith(`${code}: `) ? message : `${code}: ${message}`;
 
 function tapCoverFrom(error: unknown): Pick<ActResult, 'cover'> {

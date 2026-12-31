@@ -68,7 +68,7 @@ export const LIVE_HIT_REFUSAL_WORDS = [
 
 /** The listed reason word of a `LIVE_HIT_UNPROVEN` error; the rest of a native message can carry app data. */
 export function liveHitRefusalWord(error: string | undefined): string | undefined {
-  // The core puts the code in front of a runner message that already opens with it.
+  // `describeError` asks with the code in front of a message that can already open with it.
   const word = /^LIVE_HIT_UNPROVEN:(?: LIVE_HIT_UNPROVEN:)? ([a-z-]+);/.exec(error ?? '')?.[1];
   return LIVE_HIT_REFUSAL_WORDS.find((listed) => listed === word);
 }
