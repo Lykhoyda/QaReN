@@ -127,6 +127,7 @@ test('GH-656: iOS feature compatibility rejects old swipe-capable artifacts only
         'SYSTEM_ALERT_TAP_V1',
         'SYSTEM_ALERT_TITLE_V1',
         'OPEN_ALERTS_V1',
+        'UNNAMED_ALERTS_V1',
       ],
     },
   );
@@ -144,6 +145,7 @@ test('GH-656: iOS feature compatibility rejects old swipe-capable artifacts only
           'SYSTEM_ALERT_TAP_V1',
           'SYSTEM_ALERT_TITLE_V1',
           'OPEN_ALERTS_V1',
+          'UNNAMED_ALERTS_V1',
         ],
       },
       null,
@@ -264,6 +266,7 @@ test('GH-656: stale cached keyboard ref refuses before generic iOS healing', asy
             'SYSTEM_ALERT_TAP_V1',
             'SYSTEM_ALERT_TITLE_V1',
             'OPEN_ALERTS_V1',
+            'UNNAMED_ALERTS_V1',
           ],
           commands: REQUIRED_IOS_COMMANDS,
         }),

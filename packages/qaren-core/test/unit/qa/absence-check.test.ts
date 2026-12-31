@@ -27,6 +27,7 @@ import {
   type WalkerDeps,
 } from '../../../dist/qa/walker.js';
 import { element, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { untitledReading } from '../../helpers/untitled-alerts.ts';
 import { replayCapture } from './ios-capture-replay.ts';
 
 function blocks(markdown: string): Block[] {
@@ -1045,5 +1046,30 @@ test('the drawn words of a button spoken under another label never prove them go
   assert.deepEqual(absenceEvidence(screen, 'X', undefined, 'required', 'ios'), {
     verdict: 'unsure',
     cause: 'mounted',
+  });
+});
+
+// The README: beside a view without a size, a check stays unsure behind an alert of the app, since iOS may leave out more
+// than it lists there. An alert without a title hides as much.
+test('beside a view without a size an iOS alert without a title keeps the check unsure', () => {
+  const closedSheet = {
+    hostIndex: 0,
+    parentHostIndex: null,
+    rootIndex: 0,
+    hostType: 'RCTView',
+    rect: { x: 0, y: 844, width: 390, height: 0 },
+    text: { kind: 'none' },
+  } as const;
+  const read = {
+    ...reactRead([{ testID: 'closed-sheet', words: 'clear' }], typography([closedSheet])),
+    wordsOf: 'Card declined',
+  };
+  const screen = { ...untitledReading('untitled-alerts-identical'), reactHostEvidence: read };
+  assert.deepEqual(absenceEvidence(screen, 'Card declined', undefined, 'required', 'ios'), {
+    verdict: 'unsure',
+    cause: 'hidden-unread',
+    views: 1,
+    types: ['alert'],
+    sizeless: ['closed-sheet'],
   });
 });

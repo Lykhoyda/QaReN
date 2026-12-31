@@ -184,8 +184,8 @@ test('AD1: a failed settle read is no screen', async () => {
   assert.equal(await settleReadScreen(read, { appId: APP, releaseApp: false }), undefined);
 });
 
-// The README: an early reading with an alert in front is not used. An ordinary iOS reply leaves out an alert or
-// sheet without a title, label or identifier and still lists its words; `openAlerts` is what the runner counted.
+// The README: an early reading with an alert in front is not used. An iOS reply that ends at the runner's node limit may
+// not list an open alert or sheet; `openAlerts` is what the runner counted.
 const saying = (words: string, extra: Record<string, unknown> = {}) => {
   const reply = golden('ios');
   return {

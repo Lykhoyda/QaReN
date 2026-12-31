@@ -174,7 +174,7 @@ export interface Screen {
   appProcessIdentifier?: number;
   keyboardVisible?: boolean;
   // iOS only: the runner found no alert, sheet or system prompt. Absent when it found one or could not tell;
-  // an ordinary read lists the words of an alert without a title and not the alert.
+  // a read that ends at the runner's node limit may not list an open alert.
   noAlertOpen?: true;
   keyboardFrame?: NonNullable<NativeNode['rect']>;
   // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
