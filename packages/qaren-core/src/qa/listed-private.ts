@@ -380,6 +380,10 @@ export class ListedTexts {
     );
   }
 
+  get toastReadOut(): boolean {
+    return this.late.size > 0;
+  }
+
   // A toast that no answer brought was never read.
   private missing(): FirstFindings {
     const [oldest] = this.late.values();

@@ -1810,6 +1810,18 @@ export async function openSession(
       planLine = line;
       admittedSnapshots.line(line);
     },
+    // The run's last look can be answered before its toast is read, and only the answer to another look brings that
+    // toast. One that fails or comes too late leaves the read out, which keeps the clip back like any unread toast.
+    finishToastReads: async () => {
+      if (!privacy.toastReadOut) return;
+      await stop
+        .track(() =>
+          boundedCapture(Math.min(2_000, remainingMs()), () =>
+            withSingleNativeRead(() => rawSnapshot(false, undefined, undefined, false, true, true)),
+          ),
+        )
+        .catch(() => undefined);
+    },
     readLabelProvenance: async (refs, deadline, report) => {
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;

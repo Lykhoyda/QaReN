@@ -1196,6 +1196,11 @@ export class ObservedPrivacy {
     this.listed?.toasts(answer, line);
   }
 
+  // Whether a look was answered before its toast was read, and no later answer has brought that toast.
+  get toastReadOut(): boolean {
+    return this.listed?.toastReadOut === true;
+  }
+
   watchFirstLine(line: number, clipStart: number): void {
     this.listed?.firstLine(line, clipStart);
   }

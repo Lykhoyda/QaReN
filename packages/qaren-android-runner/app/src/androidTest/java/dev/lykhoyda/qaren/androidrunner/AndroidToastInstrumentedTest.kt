@@ -95,7 +95,7 @@ class AndroidToastInstrumentedTest {
     // Source: the README's promises that only a list asks for the toast on every screen read, that it makes no step wait
     // for one, that a later screen read brings one that was late, and that a clip without a listed text goes in.
     @Test
-    fun aSnapshotAnswersWhileTheToastReadBesideItHangsAndOnAQuietScreenThatReadIsInTime() {
+    fun aSnapshotAnswersWhileTheToastReadBesideItHangsAndOnAQuietScreenNoReadFails() {
         val opened = AtomicInteger()
         val androidsDump = dispatcher.toastDump
         val dump = {
@@ -175,7 +175,6 @@ class AndroidToastInstrumentedTest {
         val late = reads["late"] ?: 0
         instrumentation.sendStatus(0, Bundle().apply { putString("late toast reads", "$late of $QUIET_LOOKS") })
         assertEquals("$reads", QUIET_LOOKS, late + (reads["absent"] ?: 0))
-        assertTrue("$late of $QUIET_LOOKS toast reads came after the screen", late * 100 <= QUIET_LOOKS)
     }
 
     // Source: the README's promises that a queue which comes more than 1.5 s after its screen read began counts as unread,

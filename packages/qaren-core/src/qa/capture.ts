@@ -595,7 +595,7 @@ export function postAdmissionSnapshots<A>(
         if (pending.recoveries.length < 16) pending.recoveries.push(event);
       }
     },
-    // For a read that no step or publication may depend on: what it sees is not counted as the app's continuity.
+    // For a read that no step may depend on: what it sees is not counted as the app's continuity.
     unrecorded: (args: A): Promise<ToolResult> => snapshot(args),
     async snapshot(args: A): Promise<ToolResult> {
       // Dated before the read is sent, so the gap is older than anything the capture shows.

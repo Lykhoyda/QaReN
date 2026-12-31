@@ -576,6 +576,8 @@ export interface WalkerDeps {
   continuityEventsDropped?(): number;
   // The plan line about to run, so continuity the snapshots observe carries it; undefined when none owns it.
   continuityLine?(line: number | undefined): void;
+  // Awaited once every step is over and before the ledger says what may be published, which is all it can change.
+  finishToastReads?(): Promise<void>;
   captureScreen(options?: {
     observation?: number;
     platformPresence?: boolean;
@@ -13131,6 +13133,7 @@ export async function runPlan(
       if (!deps.cancelled?.()) {
         cancellationSignal();
         for (const { index, write } of pending.splice(0)) results[index] = write();
+        await deps.finishToastReads?.();
       }
       const snapshotInterrupted = deps.publicationInterrupted?.() === true;
       const continuityEvents: ContinuityEvent[] = [];
