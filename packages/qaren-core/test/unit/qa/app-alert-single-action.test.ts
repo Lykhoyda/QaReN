@@ -4,7 +4,7 @@ import { parsePlan } from '../../../dist/qa/plan.js';
 import { appAlertInFront, join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
-import { untitledReading } from '../../helpers/untitled-alerts.ts';
+import { pageBehind, untitledReading } from '../../helpers/untitled-alerts.ts';
 import { inMock, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const phone = { x: 0, y: 0, width: 402, height: 874 };
@@ -403,7 +403,38 @@ for (const [name, on, line, sent, expected] of [
       outcome.failure?.subreason ?? (row?.unverifiedPress ? 'unverified' : row?.outcome),
       expected,
     );
+    assert.deepEqual(outcome.refusal, line.startsWith('Double tap') ? doubleTapRefusal : undefined);
     if (expected === 'pass') assert.deepEqual([f.actions, strict], [['press @e13'], [true]]);
+  });
+}
+
+// The README: a Scroll until does not count a target behind the alert as found, and an Expect field line that still finds
+// its control there at the deadline is unsure.
+for (const [name, line, sent, reason] of [
+  [
+    'a Scroll until does not take a text behind it as found',
+    'Scroll down until "Table 3"',
+    6,
+    '"Table 3" did not come into view after 6 scrolls; target visibility: present-but-unavailable',
+  ],
+  [
+    'an Expect field outside its box is unsure',
+    'Expect field "qa-al-show" on screen',
+    0,
+    'FIELD_PRESENCE_UNSURE: covered; reads=30; elapsed_ms=15000; budget_ms=15000',
+  ],
+] as const) {
+  test(`without a title: ${name}`, async () => {
+    const { f } = iosWalk(untitledReading('untitled-alerts-identical'), sheet());
+    const outcome = await walkBlock(plan(`1. ${line}`), f.deps);
+    assert.deepEqual(f.actions, Array(sent).fill('scroll down'));
+    assert.equal(outcome.block.outcome, 'fail');
+    assert.equal([outcome.rows.at(-1)?.reason ?? ''].flat().join(''), reason);
+
+    const { f: page } = iosWalk(pageBehind('untitled-alerts-identical'), sheet());
+    const open = await walkBlock(plan(`1. ${line}`), page.deps);
+    assert.equal(open.block.outcome, 'pass');
+    assert.deepEqual(page.actions, []);
   });
 }
 

@@ -81,9 +81,11 @@ final class ReadLog {
 enum Unavailable: Error { case read }
 
 final class XCUIElementSnapshot {
+  static var onLabelRead: () -> Void = {}
   let elementType: XCUIElement.ElementType
   let identifier: String
-  let label: String
+  private let words: String
+  var label: String { Self.onLabelRead(); return words }
   let value: Any?
   let frame: CGRect
   let isEnabled = true
@@ -93,7 +95,7 @@ final class XCUIElementSnapshot {
 
   init(_ type: XCUIElement.ElementType, _ frame: CGRect, id: String = "", label: String = "",
        value: String? = nil, children: [XCUIElementSnapshot] = []) {
-    elementType = type; self.frame = frame; identifier = id; self.label = label
+    elementType = type; self.frame = frame; identifier = id; words = label
     self.value = value; self.children = children
   }
 }
@@ -300,6 +302,7 @@ struct Sample: Encodable {
   var keyboardVisible: Bool? = nil
   var openAlerts: Int? = nil
   var truncated: Bool? = nil
+  var elapsedMs: Double? = nil
 }
 
 func emit(_ sample: Sample) throws {
@@ -512,6 +515,40 @@ for alertFirst in [true, false] {
     truncated: payload.truncated))
 }
 
+// Each alert holds its message before many views without words, too deep for the runner to name it by that message.
+func alerts(_ messages: [String], views: Int) -> XCUIElementSnapshot {
+  let frame = CGRect(x: 60, y: 300, width: 280, height: 160)
+  return tree("alerts", [window(full)] + messages.map { message in
+    var inner = XCUIElementSnapshot(.other, frame, children:
+      [XCUIElementSnapshot(.staticText, frame, label: message)]
+        + (0..<views).map { _ in XCUIElementSnapshot(.other, frame) })
+    for _ in 0..<5 { inner = XCUIElementSnapshot(.other, frame, children: [inner]) }
+    return XCUIElementSnapshot(.alert, frame, children: [inner])
+  })
+}
+
+do {
+  let f = Fixture()
+  let app = f.app([[f.live("W", full)]], [alerts(["Booking ended", "Card expired", "Card expired"], views: 700)])
+  let payload = f.runner(true).snapshotFast(app: app, options: options())
+  try emit(Sample(name: "oversized-alerts", calls: [], visitedTrees: [], nodes: payload.nodes,
+    openAlerts: payload.openAlerts, truncated: payload.truncated))
+}
+
+do {
+  let f = Fixture()
+  let root = alerts(["Booking ended"], views: 500)
+  let app = f.app([[f.live("W", full)]], [root, root])
+  let runner = f.runner(true)
+  runner.retainSnapshotTargets(runner.snapshotFast(app: app, options: options()).nodes!)
+  XCUIElementSnapshot.onLabelRead = { runner.now += 1 }
+  let started = runner.now
+  let result = runner.snapshotCandidateLabelProvenance(app: app, indices: [1], budgetMs: 100)
+  XCUIElementSnapshot.onLabelRead = {}
+  try emit(Sample(name: "alert-past-the-deadline", calls: [], visitedTrees: [],
+    provenanceDiagnostics: result.labelProvenanceDiagnostics, elapsedMs: runner.now - started))
+}
+
 struct SavedNode: Decodable {
   struct Rect: Decodable { let x, y, width, height: Double }
   let index: Int
@@ -577,6 +614,7 @@ type Sample = {
   keyboardVisible?: boolean;
   openAlerts?: number;
   truncated?: boolean;
+  elapsedMs?: number;
 };
 
 const windowSource = 'first-nonempty-window';
@@ -862,6 +900,20 @@ test('production Swift viewport selection and traversal', async (t) => {
     const [first, last] = [row('long-alert-first'), row('long-alert-last')];
     assert.deepEqual([first.truncated, first.openAlerts, alerts(first)], [true, 1, 1]);
     assert.deepEqual([last.truncated, last.openAlerts, alerts(last)], [true, 1, 0]);
+  });
+  // Telling untitled alerts of one size apart keeps to the limits of the reading: 600 views, and the time a label
+  // check has.
+  await t.test('untitled alerts too large to compare are each listed', () => {
+    const { nodes = [], openAlerts, truncated } = row('oversized-alerts');
+    const listed = nodes.filter((node) => node.type === 'Element(7)').length;
+    assert.deepEqual([listed, openAlerts, truncated], [3, 3, false]);
+    for (const words of ['Booking ended', 'Card expired'])
+      assert.ok(nodes.some((node) => node.type === 'StaticText' && node.label === words));
+  });
+  await t.test('a label check stops reading an untitled alert when its time is up', () => {
+    const { provenanceDiagnostics, elapsedMs } = row('alert-past-the-deadline');
+    assert.equal(provenanceDiagnostics?.outcome, 'deadline');
+    assert.ok(elapsedMs! >= 100 && elapsedMs! < 110, `${elapsedMs} ms of 100`);
   });
   assert.deepEqual([...byName.keys()], []);
 });

@@ -28,7 +28,7 @@ import { centreCovered, targetEvidence } from '../../../dist/qa/resolve.js';
 import { parsePlan, type Target } from '../../../dist/qa/plan.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { element, screen as fixtureScreen, scriptedJudge, walker } from './judgment-fixtures.ts';
-import { untitledReading } from '../../helpers/untitled-alerts.ts';
+import { untitledWhole } from '../../helpers/untitled-alerts.ts';
 import { modalOverHome } from './modal-fixtures.ts';
 
 test('protection lapse distinguishes static decline text from possible decline controls', () => {
@@ -943,10 +943,15 @@ const decide = (snapshot: Screen, targets: RecoveryTarget[]) => {
 // The README: recovery never taps a button of the app's own alert or sheet; it names no title.
 test('the Cancel of an iOS action sheet without a title is left to the plan', () => {
   const press: RecoveryTarget = { phrase: 'Home', quoted: 'Home', kind: 'press', line: 1 };
-  const { result, records } = decide(untitledReading('untitled-sheet'), [press]);
+  const screen = untitledWhole('untitled-sheet');
+  const cancel = screen.elements.findIndex((e) => e.kind === 'button' && e.label === 'Cancel');
+  const { hittable, semantic } = screen.elements[cancel]!;
+  assert.deepEqual([hittable, semantic?.visibility], [true, 'visible']);
+  const { result, records } = decide(screen, [press]);
   assert.equal(result, undefined);
   assert.equal(records[0]?.veto, 'no-candidate');
   assert.equal(records[0].appAlert, true);
+  assert.equal(records[0].elements.find((e) => e.index === cancel)?.failed, 'app-alert');
 });
 
 test('a later press or fill matching promo copy does not keep a sole-Close promo up', () => {
