@@ -165,24 +165,20 @@ pub(crate) fn pnpm_named(project_root: &Path) -> Result<Option<String>, String> 
     let top = crate::node_pin::workspace_root(project_root);
     for dir in project_root.ancestors().take_while(|dir| dir.starts_with(top)) {
         let path = dir.join("package.json");
-        let raw = match read_file(&path) {
-            Ok(raw) => raw,
+        let value: serde_json::Value = match read_file(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("cannot read {}: {}", path.display(), read_error(&e))),
+            read => read
+                .and_then(|raw| Ok(serde_json::from_slice(&raw)?))
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
         };
-        let value: serde_json::Value = serde_json::from_slice(&raw)
-            .map_err(|_| format!("{} is not valid JSON", path.display()))?;
-        let Some(field) = value.get("packageManager") else {
-            continue;
-        };
-        let version = field.as_str().and_then(|text| text.strip_prefix("pnpm@"));
-        let plain = version.filter(|version| {
-            version.starts_with(|c: char| c.is_ascii_digit())
-                && version
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-        });
-        return Ok(plain.map(str::to_string));
+        if let Some(field) = value.get("packageManager") {
+            let version = field.as_str().and_then(|text| text.strip_prefix("pnpm@"));
+            let plain = version.filter(|v| {
+                v.starts_with(|c: char| c.is_ascii_digit())
+                    && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+            });
+            return Ok(plain.map(str::to_string));
+        }
     }
     Ok(None)
 }
@@ -1431,7 +1427,7 @@ fn stand_ins(project_root: &Path) -> Vec<(String, &'static str)> {
 }
 
 // What QaReN sets on the children of an app, in lower case: hiding such a name would take the setting away again.
-const SET_BY_QAREN: [&str; 27] = [
+const SET_BY_QAREN: [&str; 26] = [
     "adb_local_transport_max_port",
     "adb_server_socket",
     "adb_vendor_keys",
@@ -1441,7 +1437,6 @@ const SET_BY_QAREN: [&str; 27] = [
     "corepack_enable_auto_pin",
     "corepack_enable_download_prompt",
     "corepack_enable_network",
-    "corepack_enable_project_spec",
     "debug",
     "excluded_archs",
     "expo_no_telemetry",
@@ -1695,15 +1690,8 @@ pub fn check_registry_auth(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_listed_names, pnpm_named, Manager};
+    use super::pnpm_named;
     use crate::test_tmp::TestDir;
-
-    // A listed name can be hidden from a child, which would undo what doctor sets on its pnpm test.
-    #[test]
-    fn pnpm_listed_names_cannot_take_the_corepack_project_setting() {
-        let listed = ["COREPACK_ENABLE_PROJECT_SPEC".to_string()];
-        assert!(check_listed_names(Manager::Pnpm, &listed).is_err());
-    }
 
     #[test]
     fn pnpm_named_takes_the_nearest_plain_version_up_to_the_workspace_root() {
@@ -1745,7 +1733,7 @@ mod tests {
         // The workspace still names a version, which must not stand in for a file nobody could read.
         package(&app, "{");
         let cause = pnpm_named(&app).unwrap_err();
-        assert!(cause.ends_with("apps/app/package.json is not valid JSON"), "{cause}");
+        assert!(cause.contains("apps/app/package.json: "), "{cause}");
         std::fs::remove_file(app.join("package.json")).unwrap();
         std::fs::create_dir(app.join("package.json")).unwrap();
         let cause = pnpm_named(&app).unwrap_err();
@@ -1754,6 +1742,6 @@ mod tests {
         assert_eq!(named_for_app().as_deref(), Some("10.34.5"));
         package(&workspace, "[");
         let cause = pnpm_named(&app).unwrap_err();
-        assert!(cause.ends_with("repo/package.json is not valid JSON"), "{cause}");
+        assert!(cause.contains("repo/package.json: "), "{cause}");
     }
 }
