@@ -1695,7 +1695,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
 #[test]
 fn a_mocked_drawing_under_the_keyboard_never_tells_a_saved_login_to_hide_it() {
     const COVERS: &str = "Nothing was sent: the keyboard covers too much of the drawing area.";
-    const CLOSE: &str = "Add a step that closes the keyboard before the line, such as a Tap on plain text, then re-run.";
+    const CLOSE: &str = "Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run.";
     const HIDE: &str = "Add a step that hides the keyboard before the line, then re-run.";
     let steps = "# 1. Sign \"Sign here\"\n# qaren: draw sign text \"Sign here\"\n# 2. Tap \"Log in\"\n- tapOn: { text: \"Log in\" }\n";
     let login = login_of(steps).replace("platform: ios", "platform: android");

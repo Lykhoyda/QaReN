@@ -40,7 +40,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("DRAW_NOT_REGISTERED", "", "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area."),
     ("DRAW_SURFACE_CHANGED", "iOS lists an empty Toolbar over the whole page", "DRAW_SURFACE_CHANGED: QaReN reported that it could no longer prove what lay over the drawing area on a page over which iOS lists an empty toolbar; nothing more was sent."),
     ("DRAW_SURFACE_CHANGED", "", "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent."),
-    ("DRAW_AREA_TOO_SMALL", "the keyboard is open, but QaReN cannot tell", "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that closes the keyboard before the drawing line, such as a Tap on plain text, then run QaReN again."),
+    ("DRAW_AREA_TOO_SMALL", "the keyboard is open, but QaReN cannot tell", "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Move the drawing line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in the app. Then run QaReN again."),
     ("DRAW_AREA_TOO_SMALL", "iOS lists an empty Toolbar over the whole page", "DRAW_AREA_TOO_SMALL: QaReN reported that it could not prove what lay over the drawing area on a page over which iOS lists an empty toolbar; nothing was sent."),
     ("DRAW_AREA_TOO_SMALL", "", "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent."),
     ("DRAW_PROOF_UNAVAILABLE", "iOS lists an empty Toolbar over the whole page", "DRAW_PROOF_UNAVAILABLE: QaReN could not read from React what lay over the drawing area. Run it again; if it repeats, ask the run owner to review the failure locally."),
@@ -2691,7 +2691,7 @@ mod tests {
             ),
             (
                 format!("DRAW_AREA_TOO_SMALL: the keyboard is open, but QaReN cannot tell which part of the screen it covers; nothing was sent {row}"),
-                "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that closes the keyboard before the drawing line, such as a Tap on plain text, then run QaReN again.",
+                "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Move the drawing line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in the app. Then run QaReN again.",
             ),
             (
                 format!("DRAW_AREA_TOO_SMALL: iOS lists an empty Toolbar over the whole page, and QaReN cannot prove that nothing else lies over the drawing area: {row}; nothing was sent"),
