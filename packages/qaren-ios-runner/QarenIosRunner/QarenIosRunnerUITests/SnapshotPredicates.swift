@@ -47,7 +47,7 @@ func shouldIncludeSnapshotNode(
 }
 
 // The app's own alerts and action sheets in a tree already read. Counted apart from the listed nodes, because
-// a listing holds identical alerts once and ends at its limit.
+// an ordinary listing can leave out an identical alert and can end at its node limit.
 func openAlertCount(in root: XCUIElementSnapshot) -> Int {
   var count = 0
   var pending = [root]
