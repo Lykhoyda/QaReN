@@ -331,7 +331,7 @@ impl CheckConfig {
                 ),
                 None => (
                     format!("{} does not parse as check configuration", path.display()),
-                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, privateOnScreen (texts: a list), depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
+                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, privateOnScreen (texts: a list), depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines); if a key comes from documentation newer than this QaReN, `qaren update --check` looks for a newer version".to_string(),
                 ),
             };
             ConfigRefusal {

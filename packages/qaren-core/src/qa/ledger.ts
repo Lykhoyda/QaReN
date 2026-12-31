@@ -215,14 +215,19 @@ export interface LedgerFailure {
     | UncertainReason;
   // Value-free facts of the app alert a step could not answer or close.
   appAlert?: AppAlertFacts;
-  // Why a scroll step failed; set only by the walker, never read from reason prose.
+  // Why a step failed; set only by the walker, never read from reason prose.
   cause?:
     | 'scroll_dispatch_failed'
     | 'scroll_context_changed'
     | 'scroll_target_absent'
     | 'scroll_container_unreachable'
     // An authored Hide the keyboard line ended uncertain or refused.
-    | 'keyboard_hide';
+    | 'keyboard_hide'
+    // QaReN closed the keyboard before a Tap that then ended uncertain.
+    | 'keyboard_closed_first'
+    // The Tap or drawing that stopped is the saved login block's own, not this step's; the second also says the above.
+    | 'saved_login'
+    | 'saved_login_keyboard_closed_first';
 }
 
 export interface BlockResult {

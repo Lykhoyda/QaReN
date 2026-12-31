@@ -24,7 +24,7 @@ import { concealsScreen } from './privacy.js';
 import { reactOnlyTarget, targetOnScreen } from './resolve.js';
 import type { Reason } from './untrusted.js';
 import type { UncertainReason } from '../domain/qa-dispatch.js';
-import type { RefusalCause } from './ledger.js';
+import type { LedgerFailure, RefusalCause } from './ledger.js';
 import type { ActResult } from './walker.js';
 import { IOS_OWNER_PROMPT_REFUSAL } from './physical-read-only.js';
 
@@ -71,8 +71,16 @@ export type LoginReplay =
   | 'pass'
   | 'fail'
   // suggestion: the nested login failure's own fixed plan edit, when it has one the outer failure can carry.
-  | { fail: Reason; subreason?: UncertainReason; suggestion?: string }
-  | { refuse: RefusalCause };
+  | {
+      fail: Reason;
+      subreason?: UncertainReason;
+      suggestion?: string;
+      cause?: LedgerFailure['cause'];
+    }
+  | RecoveryRefusal;
+
+// subreason, cause: the typed reason of a drawing the saved login block refused.
+type RecoveryRefusal = { refuse: RefusalCause } & Pick<LedgerFailure, 'subreason' | 'cause'>;
 
 export interface RecoverDeps {
   // A physical iPhone, or navigation-only mode on a simulator: recovery only reads, and a system prompt
@@ -92,8 +100,14 @@ export type Recovery =
       screenClass?: InterruptionScreenClass;
     }
   // repeatedOptIn: the decline label of an opt-in that returned after recovery declined it.
-  | { fail: Reason; repeatedOptIn?: string; subreason?: UncertainReason; suggestion?: string }
-  | { refuse: RefusalCause };
+  | {
+      fail: Reason;
+      repeatedOptIn?: string;
+      subreason?: UncertainReason;
+      suggestion?: string;
+      cause?: LedgerFailure['cause'];
+    }
+  | RecoveryRefusal;
 
 // Deterministic, in this order; undefined means nothing applies and the original failure stands.
 export async function recover(

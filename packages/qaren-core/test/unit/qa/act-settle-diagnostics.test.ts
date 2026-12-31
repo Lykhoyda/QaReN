@@ -983,6 +983,25 @@ test('act carries the cover of an occluded Tap, and drops one without a whole fr
     assert.equal(await refused(broken), undefined);
 });
 
+// The error starts with its code exactly once, whoever wrote it: other readers split the code off at the first colon, and
+// a longer code that only begins like this one is still text.
+test('act names the code of a refusal once, from both error branches', async () => {
+  const code = 'FOCUS_TARGET_OCCLUDED';
+  for (const [text, shown] of [
+    [`${code}: the tap point is covered`, `${code}: the tap point is covered`],
+    ['the tap point is covered', `${code}: the tap point is covered`],
+    [`${code}_BY_KEYS: covered`, `${code}: ${code}_BY_KEYS: covered`],
+  ] as const) {
+    const meta = { mutation: 'none' };
+    const refused = await fixture().act(async () => failResult(text, code, meta), false);
+    assert.equal(refused.error, shown);
+    const thrown = await fixture().act(async () => {
+      throw new HandlerError(code, text, meta);
+    }, false);
+    assert.equal(thrown.error, shown);
+  }
+});
+
 test('act carries no lost binding for a refusal that names none or an unknown one', async () => {
   for (const meta of [{ mutation: 'none' }, { mutation: 'none', bindingLost: 'PRIVATE-label' }]) {
     const refused = await fixture().act(

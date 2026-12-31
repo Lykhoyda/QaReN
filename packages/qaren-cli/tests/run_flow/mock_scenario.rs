@@ -1713,6 +1713,28 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     common::each(&cases, check);
 }
 
+// Intent: a stopped check names a step that works where it ran, mocked or not. A saved login block that holds Hide the
+// keyboard is not replayed. The core refuses both drawings for a pad with no room; only the keyboard as its reason is set.
+#[test]
+fn a_mocked_drawing_under_the_keyboard_never_tells_a_saved_login_to_hide_it() {
+    const COVERS: &str = "Nothing was sent: the keyboard covers too much of the drawing area.";
+    const CLOSE: &str = "If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.";
+    const HIDE: &str = "Add a step that hides the keyboard before the line, then re-run.";
+    let steps = "# 1. Sign \"Sign here\"\n# qaren: draw sign text \"Sign here\"\n# 2. Tap \"Log in\"\n- tapOn: { text: \"Log in\" }\n";
+    let login = login_of(steps).replace("platform: ios", "platform: android");
+    let pad = json!({ "type": "Other", "label": "Sign here", "rect": { "x": 20, "y": 335, "width": 30, "height": 10 } });
+    for (plan, front, next) in [
+        (HOME, "login-screen", format!("in the saved login block: {COVERS} {CLOSE}")),
+        ("1. Sign \"Sign here\"", "home", format!("{COVERS} {HIDE}")),
+    ] {
+        let script = json!({ "first": "match", "reloaded": "match", "login": login, "screens": [{ front: "Log in", "pad": pad }] });
+        let keyboard = json!({ "type": "result", "set": { "failure.subreason": "keyboard" } });
+        let seen = mocked(Platform::Android, plan, &Walk::Played(forged(script, keyboard)));
+        assert_eq!(seen.receipt["failure"]["next_action"], next, "{}", seen.receipt["failure"]);
+        assert_eq!(seen.receipt["next_action"], next);
+    }
+}
+
 #[test]
 fn a_mocked_run_names_why_its_android_runner_was_not_built() {
     use Platform::{Android, Ios};

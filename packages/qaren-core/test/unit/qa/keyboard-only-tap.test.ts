@@ -16,9 +16,9 @@ const FULL = { x: 0, y: 0, width: 400, height: 800 };
 const FLAGGED =
   'UNVERIFIED_PRESS: a scroll view may have taken this touch to close the keyboard, so the press was not verified';
 const KEYBOARD_ONLY =
-  'ACTION_OUTCOME_UNCERTAIN: Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text, such as a heading. The original action may have taken effect.';
+  'ACTION_OUTCOME_UNCERTAIN: Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text in the same scroll view, such as a heading. The original action may have taken effect.';
 const DELETE_THE_LINE =
-  'QaReN closed the keyboard before this Tap; if the line only closes the keyboard, delete it.';
+  'QaReN closed the keyboard before this Tap. If the line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed.';
 
 interface App {
   // The scroll view takes the first touch unless this says otherwise. `unreadable` takes it too, and React cannot say.
@@ -133,10 +133,12 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
     (node, index) => ({
       ...node,
       index,
-      depth: node.parentIndex === undefined ? 0 : 1,
+      depth: 0,
       presence: presence ? { ...base.nodes[1].presence, nodeIndex: index } : undefined,
     }),
   );
+  for (const node of nodes)
+    if (node.parentIndex !== undefined) node.depth = nodes[node.parentIndex].depth + 1;
   const native = {
     ...base,
     nodes,
@@ -278,6 +280,7 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
   return {
     verdict: ledger.verdict,
     subreason: ledger.failure?.subreason,
+    cause: ledger.failure?.cause,
     advice: ledger.failure?.suggestion,
     tap: tap.outcome,
     reason: tap.reason === undefined ? '' : String(tap.reason),
@@ -317,6 +320,8 @@ test('R2 R7 after QaReN closed the keyboard, a button that does nothing fails it
     assert.deepEqual(seen.sent, CLOSED_THEN_PRESSED);
     assert.ok(seen.reason.startsWith('ACTION_OUTCOME_UNCERTAIN: '), seen.reason);
     assert.ok(seen.reason.endsWith(` ${DELETE_THE_LINE}`), seen.reason);
+    // The CLI puts the step into the next action by this word, never by the text above.
+    assert.equal(seen.cause, 'keyboard_closed_first');
     assert.equal(seen.noted, true);
   }
 });
@@ -345,6 +350,26 @@ for (const [name, app, sent] of [
     assert.deepEqual(seen.sent, sent);
     assert.equal(seen.received, 0);
     assert.equal(seen.noted, false);
+  });
+
+// Intent: the Tap that stopped is the login block's, so the CLI must not point its plan edit at the interrupted line.
+for (const [name, app, subreason, cause] of [
+  [
+    'after QaReN closed the keyboard',
+    { effect: 'nothing' },
+    'press-retry-evidence-unavailable',
+    'saved_login_keyboard_closed_first',
+  ],
+  ['that only closed the keyboard', { guard: false }, 'press-retry-keyboard-closed', 'saved_login'],
+] as [string, App, string, string][])
+  test(`a Tap of the saved login block ${name} tells the interrupted step so`, async () => {
+    const seen = await run(app, '1. Tap "settings"\n', {
+      login: { marker: { id: 'title' }, block: { ...parsePlan(SEND).blocks![0], slug: 'login' } },
+      hideDevMenu: async () => ({ ok: true, proven: true }),
+    });
+    assert.equal(seen.verdict, 'FAIL');
+    assert.equal(seen.subreason, subreason);
+    assert.equal(seen.cause, cause);
   });
 
 for (const [name, app, plan, ref] of [

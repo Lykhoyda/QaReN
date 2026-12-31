@@ -817,7 +817,7 @@ function act(
           ok: false,
           proven: false,
           mutation: extractMutationDisposition(result),
-          error: `${code}: ${message}`,
+          error: codedError(code, message),
           ...(keyboard !== undefined ? { keyboardShown: keyboard } : {}),
           ...(fillEvidence(error) ? { evidence: fillEvidence(error) } : {}),
           ...(code === 'TARGET_AMBIGUOUS' ? { ambiguous: true } : {}),
@@ -851,7 +851,7 @@ function act(
             : error instanceof HandlerError && error.meta?.mutation === 'observed'
               ? 'observed'
               : 'possible',
-        error: `${code}: ${message}`,
+        error: codedError(code, message),
         ...(fillEvidence(error) ? { evidence: fillEvidence(error) } : {}),
         ...(code === 'TARGET_AMBIGUOUS' ? { ambiguous: true } : {}),
         ...(fillMethodOf(error instanceof HandlerError ? error.meta : undefined)
@@ -864,6 +864,10 @@ function act(
     },
   );
 }
+
+// The runners' own texts already start with their code; every other text gets it in front.
+const codedError = (code: string, message: string): string =>
+  message.startsWith(`${code}: `) ? message : `${code}: ${message}`;
 
 function tapCoverFrom(error: unknown): Pick<ActResult, 'cover'> {
   const cover = error instanceof HandlerError ? error.meta?.cover : undefined;

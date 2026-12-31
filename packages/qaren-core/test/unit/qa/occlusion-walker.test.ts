@@ -2476,8 +2476,7 @@ const ANDROID_OCCLUDED: ActResult = {
   ok: false,
   proven: false,
   mutation: 'none',
-  error:
-    'FOCUS_TARGET_OCCLUDED: FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed',
+  error: 'FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed',
 };
 
 function androidAt(y: number): Screen {
@@ -2952,7 +2951,7 @@ const liveHitRefused = (reason: string): ActResult => ({
   ok: false,
   proven: false,
   mutation: 'none',
-  error: `LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: ${reason}; the live hit read did not prove the target hittable and no tap was performed.`,
+  error: `LIVE_HIT_UNPROVEN: ${reason}; the live hit read did not prove the target hittable and no tap was performed.`,
 });
 
 test('a live-hit press keeps its refusal path when the keyboard guard could not dismiss', async () => {
@@ -2985,7 +2984,7 @@ for (const [name, result, shown] of [
       ok: false,
       proven: false,
       mutation: 'none',
-      error: 'RN_FAST_RUNNER_STALE: RN_FAST_RUNNER_STALE: the active iOS runner cannot require it',
+      error: 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require it',
     },
     'RN_FAST_RUNNER_STALE',
   ],
@@ -3073,7 +3072,7 @@ const BAND_TOO_SMALL: ActResult = {
   ok: false,
   proven: false,
   mutation: 'none',
-  error: 'SCROLL_BAND_TOO_SMALL: SCROLL_BAND_TOO_SMALL: the 6px band cannot host a 48px drag',
+  error: 'SCROLL_BAND_TOO_SMALL: the 6px band cannot host a 48px drag',
 };
 
 function sixPointBand(

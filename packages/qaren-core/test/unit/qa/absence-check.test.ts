@@ -13,6 +13,7 @@ import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
+import { navigationOnly } from '../../../dist/qa/interaction-policy.js';
 import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
 import { loadBlock, readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
 import {
@@ -360,15 +361,43 @@ test('a card that leaves after the tap passes once it has stayed gone; one that 
   assert.ok(seenOf(returned).includes('is still on screen'), seenOf(returned));
 });
 
-test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async () => {
-  const cases: [Screen, RegExp][] = [
+const PROVE_IT_GONE =
+  'If a text that is not private shows only when this one is gone, check for that text instead. Otherwise keep this line, find in the report what kept it unsure, then re-run.';
+const OTHER_SCREEN =
+  'Add a Wait before this line for the screen the check is meant for, then re-run.';
+const RUN_AGAIN = 'Re-run once; if it repeats, report the failure with the run id.';
+// No line of a plan leaves the launcher, so a Wait alone would be advice that cannot work.
+const BACK_TO_THE_APP =
+  'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run';
+const CLOSE_BY_HAND = 'close what is in front of the app before you re-run';
+const CLOSE_WITH_A_STEP =
+  'add a step before this line that answers or closes what is in front of the app';
+
+test('uncertain reads never pass and end CHECK_UNSURE naming the cause and the step to take', async () => {
+  const cases: [Screen, RegExp, string][] = [
     [
       view([welcome], {
         coverage: { native: 'incomplete', react: 'complete' },
       }),
       /last read of the screen was incomplete/,
+      PROVE_IT_GONE,
     ],
-    [view([welcome], { front: 'dialog' }), /a system dialog was in front of the app/],
+    [
+      view([welcome], { front: 'dialog' }),
+      /a system dialog was in front of the app/,
+      CLOSE_WITH_A_STEP,
+    ],
+    [
+      view([welcome], { front: 'dev-menu' }),
+      /the development menu was in front of the app/,
+      CLOSE_WITH_A_STEP,
+    ],
+    [
+      view([welcome], { front: 'dev-fab' }),
+      /the development floating button was in front of the app/,
+      CLOSE_BY_HAND,
+    ],
+    [view([welcome], { front: 'picker' }), /a picker was in front of the app/, BACK_TO_THE_APP],
     [
       view([
         welcome,
@@ -378,14 +407,20 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
         }),
       ]),
       /still mounted, so it is not proven gone/,
+      PROVE_IT_GONE,
     ],
     [
       view([text('@tasks', 'Tasks')]),
       /\\"home-welcome\\" from line 1, the screen it is checked on, was not on the last read/,
+      OTHER_SCREEN,
     ],
-    [view([text('@tasks', 'Tasks'), promo]), /from line 1, the screen it is checked on/],
+    [
+      view([text('@tasks', 'Tasks'), promo]),
+      /from line 1, the screen it is checked on/,
+      OTHER_SCREEN,
+    ],
   ];
-  for (const [screen, cause] of cases) {
+  for (const [screen, cause, next] of cases) {
     let reads = 0;
     // The anchor Wait passes on its own first read; every read of the absence check is the uncertain one.
     const device = app(() => (reads++ === 0 ? home : screen));
@@ -395,8 +430,68 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
     assert.notEqual(ledger.failure?.kind, 'step', 'uncertainty is never a definite failure');
     assert.ok(seenOf(ledger).includes('CHECK_UNSURE: the absence of'), seenOf(ledger));
     assert.match(seenOf(ledger), cause);
+    assert.equal(ledger.failure?.suggestion, next);
     assert.deepEqual(device.actions, [], 'no recovery runs for an absence check');
   }
+});
+
+// Intent: the printed advice must work when followed. A Wait it once named passed on the app behind the open menu, and
+// the same check stopped with the same advice.
+test('a Tap on the close button of the development menu lets the check after it pass', async () => {
+  const menuClose = element('@menu-close', 'Close');
+  const device = app((_, pressed) =>
+    pressed.has('@menu-close') ? home : view([menuClose, welcome], { front: 'dev-menu' }),
+  );
+  const followed = '1. Wait for "home-welcome"\n2. Tap "Close"\n✓ "Try premium" is not on screen\n';
+  const ledger = await ledgerOf(followed, device.deps);
+  assert.equal(ledger.verdict, 'PASS', seenOf(ledger));
+  assert.deepEqual(device.actions, ['press @menu-close']);
+});
+
+// Intent: the advice sends the reader to the line that stopped, which is the login block's, not the plan's.
+test('an unsure check in the saved login block carries its step to the interrupted line and names the block', async () => {
+  const expired = text('@expired', 'Session expired');
+  const hiddenPromo = text('@p', 'Try premium', {
+    offscreen: true,
+    visibilityEvidence: 'offscreen',
+  });
+  for (const [checked, next] of [
+    [view([welcome, expired, hiddenPromo]), PROVE_IT_GONE],
+    [view([expired]), OTHER_SCREEN],
+    [view([welcome, expired], { front: 'dev-menu' }), CLOSE_WITH_A_STEP],
+  ] as const) {
+    let reads = 0;
+    // The third read is the login's own Wait; its check reads after it.
+    const device = app(() => (reads++ < 3 ? view([welcome, expired]) : checked));
+    device.deps.login = {
+      marker: { text: 'Session expired' },
+      block: { ...blocks(PLAN)[0], slug: 'login' },
+    };
+    const ledger = await ledgerOf('1. Tap "Settings"\n', device.deps);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.step, 1);
+    assert.match(seenOf(ledger), /the login block did not pass: .*CHECK_UNSURE/);
+    assert.equal(ledger.failure?.suggestion, `in the saved login block: ${next}`);
+  }
+});
+
+test('a plan that may answer nothing is told to close what is in front before the next run', async () => {
+  for (const [front, next] of [
+    ['dialog', CLOSE_BY_HAND],
+    ['dev-menu', CLOSE_BY_HAND],
+    ['picker', BACK_TO_THE_APP],
+  ] as const)
+    for (const limit of [
+      { readOnly: true },
+      { interaction: navigationOnly([]) },
+    ] as Partial<WalkerDeps>[]) {
+      let reads = 0;
+      const device = app(() => (reads++ === 0 ? home : view([welcome], { front })));
+      const ledger = await ledgerOf(PLAN, { ...device.deps, ...limit });
+      assert.equal(ledger.verdict, 'FAIL');
+      assert.equal(ledger.failure?.suggestion, next, `${front} ${Object.keys(limit)[0]}`);
+      assert.deepEqual(device.actions, []);
+    }
 });
 
 test('a sighting with no time left for a pass fails definitely; a late absent or stalled read does not', async () => {
@@ -426,12 +521,14 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
       `${ms} ms reads: the card was seen too late for a pass`,
     );
     assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
+    assert.equal(late.failure?.suggestion, undefined, 'a definite failure is no unsure check');
   }
   // A card that leaves just before the allowance ends is seen gone on a late read: unsettled, not still visible.
   const leavesLate = app((t) => (t < WAIT_BUDGET_MS - 600 ? homeWithPromo : home), 300);
   const late = await ledgerOf(PLAN, leavesLate.deps);
   assert.notEqual(late.failure?.kind, 'step', 'a late read saw the card gone');
   assert.match(seenOf(late), /did not stay unchanged without it/);
+  assert.equal(late.failure?.suggestion, PROVE_IT_GONE);
   // Read 0 is the anchor Wait; read 1 is the absence check's first read, which sees the card.
   for (const first of [100, 5_000]) {
     const ledger = await run((n) => (n === 1 ? first : 100), 2);
@@ -443,6 +540,7 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
       `a ${first} ms sighting followed by a stalled read is not a verdict about the app`,
     );
     assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
+    assert.equal(ledger.failure?.suggestion, RUN_AGAIN);
   }
 });
 

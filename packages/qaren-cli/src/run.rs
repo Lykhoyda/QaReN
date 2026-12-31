@@ -2792,13 +2792,8 @@ fn run_inner(
             Verdict::Refused { code, message } => (
                 ReceiptResult::Refused,
                 Some(boundary(&|| {
-                    let hide_line = outcome.ledger.failure.as_ref().and_then(|seen| seen.cause)
-                        == Some(core::StepCause::KeyboardHide);
-                    let subreason = outcome
-                        .ledger
-                        .failure
-                        .as_ref()
-                        .and_then(|seen| seen.subreason.as_deref());
+                    let cause = outcome.ledger.failure.as_ref().and_then(|seen| seen.cause);
+                    let hide_line = cause == Some(core::StepCause::KeyboardHide);
                     let failure = Failure::new(
                         "prove",
                         refusal_code(code),
@@ -2822,7 +2817,13 @@ fn run_inner(
                                 None
                             };
                             manual
-                                .or_else(|| Failure::draw_refusal_next_action(code, subreason))
+                                .or_else(|| {
+                                    Failure::draw_refusal_next_action(
+                                        code,
+                                        outcome.ledger.failure.as_ref(),
+                                        req.platform == Platform::Android && !req.installed_app,
+                                    )
+                                })
                                 .or_else(|| {
                                     Failure::android_installed_open_next_action(
                                         code,
@@ -2834,6 +2835,13 @@ fn run_inner(
                                 })
                         },
                     );
+                    let failure = Failure {
+                        next_action: OutputText::from_output(&crate::failure::in_saved_login(
+                            cause.filter(|_| !pace_unconfirmed),
+                            failure.next_action.as_str(),
+                        )),
+                        ..failure
+                    };
                     Failure {
                         subreason: Failure::core_refusal_subreason(code),
                         suggestion: code
@@ -5944,7 +5952,13 @@ fn walk_failure(
         failure.step = Some(seen.step);
         failure.subreason = seen.subreason.clone();
         failure.app_alert = seen.app_alert.clone();
-        failure.step_cause = seen.cause.filter(|cause| *cause == core::StepCause::KeyboardHide);
+        failure.step_cause = seen.cause.filter(|cause| {
+            use core::StepCause::*;
+            matches!(
+                cause,
+                KeyboardHide | KeyboardClosedFirst | SavedLogin | SavedLoginKeyboardClosedFirst
+            )
+        });
         failure.screen = seen.screen.clone();
         // A step to add never brings back a scenario the app lost.
         let mocked = mock_scenario::refusal(&failure.code_str()).is_some();
@@ -6144,7 +6158,14 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
         return;
     };
     let run_id = receipt.run_id.as_str();
-    let review = crate::failure::UNCERTAIN_REVIEW;
+    let review = format!(
+        "{}{}",
+        crate::failure::uncertain_plan_edit(
+            failure.subreason.as_deref().unwrap_or_default(),
+            failure.step_cause
+        ),
+        crate::failure::UNCERTAIN_REVIEW
+    );
     let stop = crate::failure::UNCERTAIN_STOP;
     let held = receipt
         .held
@@ -8741,6 +8762,43 @@ mod uncertain_ladder_tests {
                 let _ = std::fs::remove_dir_all(&root);
             }
         }
+    }
+
+    #[test]
+    fn an_uncertain_tap_that_only_closes_the_keyboard_says_how_to_change_the_plan() {
+        let next = |reason: &str, cause: Option<&str>, kept: Kept| {
+            let seen: core::LedgerFailure = serde_json::from_value(json!({
+                "step": 9, "seen": "ACTION_OUTCOME_UNCERTAIN: PRIVATE", "subreason": reason, "cause": cause, "suggestion": LABEL,
+            })).unwrap();
+            // The path trips the private-key rule, as runs_root's does.
+            let root = crate::test_tmp::TestDir::new("qaren-private key-ai703-keyboard");
+            let record = final_record(&root, kept);
+            let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, None);
+            let (next, _) = parts(&settled(failure, &record, kept.clean));
+            banned(&next);
+            next
+        };
+        let clean = Kept { clean: true, ..Kept::default() };
+        let unclean = Kept { lease: true, metro: true, simulator: true, ..Kept::default() };
+        const STILL: &str = "No effect was observed within the window";
+        const DELETE: &str = "if this line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed. For this run, ";
+        // The keyboard may have closed under a decline QaReN tapped for a check, so the advice names the line, not a Tap.
+        const HEADING: &str = "before this line, add a Tap on plain text in the same scroll view, such as a heading. For this run, ";
+        let closed_first = Some("keyboard_closed_first");
+        assert_eq!(next("press-retry-no-effect", closed_first, clean), format!("{STILL}; {DELETE}{REVIEW}{STOP}"));
+        assert_eq!(next("press-retry-no-effect", closed_first, unclean), format!("{STILL}; {DELETE}{REVIEW} {CLEANUP}{RESULT}{STOP}"));
+        assert_eq!(next("press-retry-no-effect", None, clean), format!("{STILL}; {REVIEW}{STOP}"));
+        assert_eq!(next("press-retry-no-effect", Some("scroll_dispatch_failed"), clean), format!("{STILL}; {REVIEW}{STOP}"));
+        assert_eq!(
+            next("press-retry-keyboard-closed", None, clean),
+            format!("Only the keyboard closed, because the scroll view around the control takes the first touch while it is open; {HEADING}{REVIEW}{STOP}")
+        );
+        // The failed line is the login block's: "this line" alone would send the reader to the step it interrupted.
+        const LOGIN: &str = "in the saved login block: ";
+        let in_login = |cause: &str, reason: &str| next(reason, Some(cause), clean);
+        assert_eq!(in_login("saved_login_keyboard_closed_first", "press-retry-no-effect"), format!("{STILL}; {LOGIN}{DELETE}{REVIEW}{STOP}"));
+        assert!(in_login("saved_login", "press-retry-keyboard-closed").contains(&format!("; {LOGIN}{HEADING}{REVIEW}")));
+        assert_eq!(in_login("saved_login", "press-retry-no-effect"), format!("{STILL}; {REVIEW}{STOP}"));
     }
 
     #[test]

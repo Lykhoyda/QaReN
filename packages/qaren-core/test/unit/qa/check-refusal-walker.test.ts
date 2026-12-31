@@ -162,6 +162,12 @@ test('failed and uncertain checks never execute their positive batched target or
         probability === 0.5 ? /^CHECK_UNSURE:/ : /is not satisfied on screen/,
       );
       assert.equal(result.failure?.kind, probability === 0.5 ? undefined : 'step');
+      assert.equal(
+        result.failure?.suggestion,
+        probability === 0.5
+          ? 'If one exact text that is not private proves this, put that text in quotes on this line. Otherwise keep this line, find in the report what kept it unsure, then re-run.'
+          : undefined,
+      );
       assert.equal(f.captures(), probability === 0.5 ? 2 : 1);
       assert.equal(f.deps.now(), probability === 0.5 ? WAIT_POLL_MS : 0);
       assert.deepEqual(f.actions, []);

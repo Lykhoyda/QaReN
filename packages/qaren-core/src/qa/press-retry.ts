@@ -42,13 +42,14 @@ const DETAILS: Record<PressRetryReason, string> = {
     'The original target changed without proving the planned transition.',
   'press-retry-no-effect': 'No effect was observed within the window.',
   'press-retry-keyboard-closed':
-    'Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text, such as a heading.',
+    'Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text in the same scroll view, such as a heading.',
   'press-retry-evidence-unavailable': 'The observation window did not provide enough evidence.',
 };
 
-// QaReN closed the keyboard itself, so a line that only wanted that has nothing left to do.
+// QaReN closed the keyboard itself, so a line that only wanted that has nothing left to do. The closing belongs to that
+// line, though: without it a next step such as a Sign or a check would meet the open keyboard.
 export const KEYBOARD_CLOSED_FIRST =
-  'QaReN closed the keyboard before this Tap; if the line only closes the keyboard, delete it.';
+  'QaReN closed the keyboard before this Tap. If the line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed.';
 
 export function pressRetryDetail(
   reason: PressRetryReason,

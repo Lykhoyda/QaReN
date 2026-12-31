@@ -634,6 +634,11 @@ fn faults_that_are_not_named_keep_the_general_refusal_for_the_selected_file() {
             "{block}"
         );
         let next = failure.next_action.to_string();
+        // An unread key in a file that contains `!` lands here too, unnamed.
+        assert!(
+            next.ends_with("; if a key comes from documentation newer than this QaReN, `qaren update --check` looks for a newer version"),
+            "{next}"
+        );
         assert!(
             next.starts_with("fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: "),
             "{next}"
@@ -682,7 +687,15 @@ fn a_key_this_build_does_not_read_is_counted_and_never_quoted() {
             v = qaren::VERSION
         )
     );
-    assert_eq!(failure.next_action.to_string(), KEY_FAULT_NEXT);
+    // The key is the file's own text, so the next action points at it and at an update without quoting it.
+    assert_eq!(
+        failure.next_action.to_string(),
+        KEY_FAULT_NEXT.replacen(
+            "correct what the detail identifies;",
+            "correct what the detail identifies, or update QaReN if a newer version reads that key (`qaren update --check` looks for one);",
+            1
+        )
+    );
 }
 
 #[test]

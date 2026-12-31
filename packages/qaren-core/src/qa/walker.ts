@@ -1486,6 +1486,48 @@ const ABSENCE_MATCH: Record<AbsenceMatch, string> = {
   toast: 'in a toast',
 };
 
+const CLEAR_FRONT = {
+  answer: 'add a step before this line that answers or closes what is in front of the app',
+  picker:
+    'return to the app from the picker in front of it, put a Wait for the intended screen before this line, then re-run',
+  byHand: 'close what is in front of the app before you re-run',
+} as const;
+
+// answers: a line may answer or close what is in front. Never promise that a Wait clears the dev menu: the app behind it
+// can still be read, so the Wait finds its target there and the recovery that hides the menu never starts. Nothing in a
+// plan leaves the launcher or its tutorial, and no one step takes the menu's floating button away.
+function clearFrontStep(front: Screen['front'], answers: boolean): string {
+  if (front === 'picker') return CLEAR_FRONT.picker;
+  return answers && front !== 'dev-fab' ? CLEAR_FRONT.answer : CLEAR_FRONT.byHand;
+}
+
+// The next action of a check QaReN could not decide, in fixed words: the failure's own text keeps the cause. Another
+// text replaces the check only where it proves the same thing: one that merely shows would pass over a real fault.
+const KEEP_UNSURE_CHECK =
+  'Otherwise keep this line, find in the report what kept it unsure, then re-run.';
+const UNSURE_CHECK_NEXT = {
+  read: 'Re-run once; if it repeats, report the failure with the run id.',
+  absent: `If a text that is not private shows only when this one is gone, check for that text instead. ${KEEP_UNSURE_CHECK}`,
+  anchor: 'Add a Wait before this line for the screen the check is meant for, then re-run.',
+  literal: `If another text that is not private proves the same thing, check for that text instead. ${KEEP_UNSURE_CHECK}`,
+  phrase: `If one exact text that is not private proves this, put that text in quotes on this line. ${KEEP_UNSURE_CHECK}`,
+} as const;
+
+// The fixed advice a saved login block's failure may hand to the step it interrupted; no other words of it may.
+const SAVED_LOGIN_ADVICE: ReadonlySet<string | undefined> = new Set([
+  ...Object.values(UNSURE_CHECK_NEXT),
+  ...Object.values(CLEAR_FRONT),
+  KEYBOARD_CLOSED_FIRST,
+]);
+
+function absenceUnsureNext(evidence: AbsenceEvidence | undefined, clearFront: string): string {
+  // The reads did not finish, so another check would not be decided either.
+  if (!evidence || evidence.verdict === 'present') return UNSURE_CHECK_NEXT.read;
+  if (evidence.verdict === 'unsure' && evidence.cause === 'anchor') return UNSURE_CHECK_NEXT.anchor;
+  if (evidence.verdict === 'unsure' && evidence.cause === 'front') return clearFront;
+  return UNSURE_CHECK_NEXT.absent;
+}
+
 function absenceUnsure(
   text: string,
   evidence: AbsenceEvidence | undefined,
@@ -1936,6 +1978,8 @@ async function walkBlockScoped(
     !navigating &&
     screen?.front === 'app' &&
     loginWall(screen, deps.login.marker);
+  const clearFront = (front: Screen['front']): string =>
+    clearFrontStep(front, !deps.readOnly && !navigating);
   const loginNeverBegan = (item: Item, screen: Screen): string =>
     !loginsBegun.has(item) && (loginSeen.has(item) || loginShows(screen))
       ? `; ${LOGIN_NEVER_BEGAN}`
@@ -4861,7 +4905,10 @@ async function walkBlockScoped(
       failure: { step: item.line, seen: detail, ...(subreason ? { subreason } : {}) },
     };
   };
-  const withSubreason = (outcome: WalkOutcome, subreason?: UncertainReason): WalkOutcome =>
+  const withSubreason = (
+    outcome: WalkOutcome,
+    subreason?: LedgerFailure['subreason'],
+  ): WalkOutcome =>
     outcome.failure && subreason
       ? { ...outcome, failure: { ...outcome.failure, subreason } }
       : outcome;
@@ -4874,11 +4921,8 @@ async function walkBlockScoped(
     const subreason = asUncertainReason(nested.failure?.subreason);
     return subreason ? { subreason } : {};
   };
-  const withCause = (
-    outcome: WalkOutcome,
-    cause: NonNullable<LedgerFailure['cause']>,
-  ): WalkOutcome =>
-    outcome.failure ? { ...outcome, failure: { ...outcome.failure, cause } } : outcome;
+  const withCause = (outcome: WalkOutcome, cause?: LedgerFailure['cause']): WalkOutcome =>
+    outcome.failure && cause ? { ...outcome, failure: { ...outcome.failure, cause } } : outcome;
   // The judged screen and any post-recovery capture must both show the app.
   const judged = (outcome: WalkOutcome, screen: Screen): WalkOutcome =>
     outcome.failure && screen.front === 'app' && latest.front === 'app'
@@ -6348,7 +6392,10 @@ async function walkBlockScoped(
         screen,
       );
     const why = absenceUnsure(item.text, evidence, screen.front, anchor, privacy);
-    return failed(item, 1, why, screen, shot);
+    return withSuggestion(
+      failed(item, 1, why, screen, shot),
+      absenceUnsureNext(evidence, clearFront(screen.front)),
+    );
   };
   // Whether the shown keyboard alone explains a finished miss, by the last admitted read. It makes no
   // capture, judgment or runner call, and is asked only once the verdict stands.
@@ -6520,7 +6567,14 @@ async function walkBlockScoped(
           remedy: 'login-draw' as const,
         },
       };
-    if (nested.refusal) return { refuse: nested.refusal };
+    if (nested.refusal)
+      return {
+        refuse: nested.refusal,
+        // The CLI picks a drawing's next action by its subreason.
+        ...(nested.refusal.code.startsWith('DRAW_')
+          ? { subreason: nested.failure?.subreason, cause: 'saved_login' as const }
+          : {}),
+      };
     if (!nested.failure && loginDraw) {
       const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved the unverified draw on this line`;
       return { refuse: { code: 'DRAW_NOT_PROVEN', message, remedy: 'login-draw' as const } };
@@ -6532,9 +6586,14 @@ async function walkBlockScoped(
             ? `${LOGIN_BLOCK_FAILED}${nested.failure.seen}`
             : [LOGIN_BLOCK_FAILED, ...segments(nested.failure.seen)],
         ...nestedSubreason(nested),
+        cause:
+          nested.failure.cause === 'keyboard_closed_first'
+            ? ('saved_login_keyboard_closed_first' as const)
+            : ('saved_login' as const),
         // These fixed edits are about the login block's target, not the interrupted step's: the prefix says so, and
         // the interrupted step gets no keyboard-covered subreason.
         ...(isHiddenInPlaceSuggestion(nested.failure.suggestion) ||
+        SAVED_LOGIN_ADVICE.has(nested.failure.suggestion) ||
         nested.failure.subreason === 'keyboard-covered'
           ? { suggestion: `in the saved login block: ${nested.failure.suggestion}` }
           : {}),
@@ -7155,7 +7214,7 @@ async function walkBlockScoped(
     if ('fail' in result) {
       const pressReason = asPressRetryReason(result.subreason);
       if (pressReason && typeof result.fail === 'string')
-        return finishPress(item, attempt, result.fail, pressReason);
+        return withCause(finishPress(item, attempt, result.fail, pressReason), result.cause);
     }
     const shown = loginReplayed ? (await capture()).screen : (afterDecline ?? fresh.screen);
     const shot = await shoot(item);
@@ -7185,7 +7244,13 @@ async function walkBlockScoped(
       return result.repeatedOptIn ? askedAgain(outcome, result.repeatedOptIn) : outcome;
     }
     return {
-      ...failed(item, attempt, result.refuse.message, fresh.screen, shot),
+      ...withCause(
+        withSubreason(
+          failed(item, attempt, result.refuse.message, fresh.screen, shot),
+          result.subreason,
+        ),
+        result.cause,
+      ),
       refusal: refuseItem(item, result.refuse),
     };
   };
@@ -7662,7 +7727,13 @@ async function walkBlockScoped(
     }
     const reason = evidence.failure();
     report(reason);
-    return finishPress(item, attempt, pressRetryDetail(reason, disposition, closedFirst), reason);
+    const outcome = finishPress(
+      item,
+      attempt,
+      pressRetryDetail(reason, disposition, closedFirst),
+      reason,
+    );
+    return closedFirst ? withCause(outcome, 'keyboard_closed_first') : outcome;
   };
 
   // The step a phrase check is decided together with: the next one, when it too needs the model.
@@ -8081,18 +8152,15 @@ async function walkBlockScoped(
         const gap = verdict?.verdict === 'unsure' ? verdict.gap : 'capture';
         const kind = verdict?.verdict === 'unsure' ? verdict.kind : undefined;
         const front = gap === 'front' ? view?.front : undefined;
-        const suggestion =
-          front === 'dialog'
-            ? 'add a step before this line that answers or closes what is in front of the app'
-            : front
-              ? 'put a Wait or Tap line before this line; those lines clear what is in front of the app'
-              : gap === 'offscreen' || gap === 'under-keyboard' || gap === 'covered'
-                ? 'add a step before this line that brings the control into view'
-                : kind
-                  ? 'quote the testID of the control itself; QaReN found no proof that this testID names a control'
-                  : gap === 'ambiguous'
-                    ? 'give the control a testID no other element on the screen has'
-                    : undefined;
+        const suggestion = front
+          ? clearFront(front)
+          : gap === 'offscreen' || gap === 'under-keyboard' || gap === 'covered'
+            ? 'add a step before this line that brings the control into view'
+            : kind
+              ? 'quote the testID of the control itself; QaReN found no proof that this testID names a control'
+              : gap === 'ambiguous'
+                ? 'give the control a testID no other element on the screen has'
+                : undefined;
         return fieldFailed(
           `FIELD_PRESENCE_UNSURE: ${gap}${front ? `; front=${front}` : ''}${kind ? `; kind=${kind}` : ''}; ${timing}`,
           suggestion,
@@ -8198,6 +8266,9 @@ async function walkBlockScoped(
           let failScreen = before.screen;
           // The wait's last admitted read could not decide the check either.
           let undecided = false;
+          let unsureNext: string = item.literal
+            ? UNSURE_CHECK_NEXT.literal
+            : UNSURE_CHECK_NEXT.phrase;
           if (rereads && opts.recover !== false && deps.hideDevMenu) {
             const deadline = checkStartedAt + WAIT_BUDGET_MS;
             // When the wait's first completed read must end; later reads keep to the allowance.
@@ -8276,10 +8347,11 @@ async function walkBlockScoped(
             const unreadSince = admitted === 0 && freshUntil > deadline;
             undecided = (unsure && !ended) || unreadSince;
             const allowance = `${WAIT_BUDGET_MS / 1000} s allowance`;
-            if (unreadSince)
+            if (unreadSince) {
               reason =
                 "CHECK_UNSURE: the check's read of the screen after recovery did not finish in the time left for it";
-            else if (undecided)
+              unsureNext = UNSURE_CHECK_NEXT.read;
+            } else if (undecided)
               reason =
                 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask';
             else if (ended)
@@ -8315,7 +8387,7 @@ async function walkBlockScoped(
             false,
             { keyboardMiss: definite ? keyboardMissOf(item) : undefined },
           );
-          if (!definite) return checkFailure;
+          if (!definite) return withSuggestion(checkFailure, unsureNext);
           const outcome = judged(checkFailure, before.screen);
           return item.literal ? nameMaskedLabels(outcome, item) : outcome;
         }

@@ -6641,6 +6641,55 @@ fn keyboard_refusal_carries_submit_control_advice_even_with_private_prose_withhe
     }
 }
 
+// The refused row is a Tap on purpose: the advice comes from the typed code, subreason and cause, never from its text.
+fn refused_drawing_stdout(subreason: &str, cause: &serde_json::Value) -> String {
+    let refused = serde_json::json!({
+        "origin": "plan", "block": "review", "line": 1, "attempt": 1, "kind": "step", "resolvedBy": "exact", "t": 10,
+        "outcome": "fail", "text": "Tap \"Continue\"", "reason": "no room",
+    });
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED", "code": "DRAW_AREA_TOO_SMALL", "message": "no room",
+        "steps": [refused], "blocks": [{"key": "review", "outcome": "fail", "source": "discovered"}], "refusedPlanLine": 1,
+        "failure": {"step": 1, "seen": "no room", "subreason": subreason, "cause": cause},
+    });
+    format!(
+        "{}\n{}\n{}\n",
+        envelope(2, "row", &row(0, "step")),
+        envelope(3, "row", &refused.to_string()),
+        envelope(4, "result", &refusal.to_string())
+    )
+}
+
+// Intent: the next action of a drawing names the block to edit. The failed step is the plan's line, and the drawing's own
+// line is in the saved login block that ran for it.
+#[test]
+fn a_refused_drawing_of_the_saved_login_block_names_that_block() {
+    const CLOSE: &str = "Nothing was sent: the keyboard covers the drawing area. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run. If the area is still too small, remove what else the refusal names or name a larger area.";
+    for (cause, next) in [
+        (serde_json::Value::Null, CLOSE.to_string()),
+        ("saved_login".into(), format!("in the saved login block: {CLOSE}")),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let stdout = refused_drawing_stdout("keyboard-and-others", &cause);
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.subreason.as_deref(), Some("keyboard-and-others"));
+        assert_eq!(failure.next_action, next);
+        assert_eq!(receipt.next_action, next);
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
 const KEYBOARD_REFUSAL_MESSAGE: &str =
     "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
 
@@ -6898,7 +6947,7 @@ fn a_double_tap_preflight_reply_counts_only_on_android_with_its_fixed_copy() {
 const KEYBOARD_HIDE_IOS_MESSAGE: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 const KEYBOARD_HIDE_IOS_NEXT: &str =
-    "Hide the keyboard runs on Android only. On iOS, tap plain text on the screen, such as a heading, or a control that closes the keyboard.";
+    "Hide the keyboard runs on Android only. On iOS, tap a control QaReN can press with the keyboard open to close it, or tap plain text, such as a heading, if that closes it in your app.";
 
 #[test]
 fn an_ios_hide_plan_refuses_at_preflight_with_hide_advice_before_any_device_preparation() {

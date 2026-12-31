@@ -28,9 +28,9 @@ import {
   applicationFrame,
   elementFrame,
   elementViewport,
-  isKeyboardPart,
   isWindow,
   keyboardPlace,
+  keyboardViews,
   nativeTypeOf,
   reportedNotVisibleToUser,
 } from './screen.js';
@@ -55,6 +55,7 @@ export type DrawSubreason =
   | 'blocker-on-path'
   | 'keyboard'
   | 'keyboard-unplaced'
+  | 'keyboard-and-others'
   | 'contents-moved'
   | 'cover-unproven'
   | 'layout-unread';
@@ -240,6 +241,7 @@ export function drawBlockers(
   const drawable = innerFrame(frame, scale);
   const shown = shownPart(screen, surface, frame);
   const gestures = 'a screen edge kept for system gestures';
+  const ofKeyboard = keyboardViews(screen);
   for (const [i, e] of screen.elements.entries()) {
     if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
     const rect = elementFrame(e);
@@ -271,9 +273,10 @@ export function drawBlockers(
     // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
     if (!reason || (inside && within(drawable, rect))) continue;
     blockers.push({
-      kind: isKeyboardPart(e) ? 'keyboard' : 'control',
+      ...(ofKeyboard.has(e)
+        ? { kind: 'keyboard', what: 'the keyboard' }
+        : { kind: 'control', what: `${describeCandidate(e)} (${reason})` }),
       frame: pad(rect, BLOCKER_PADDING * scale),
-      what: `${describeCandidate(e)} (${reason})`,
       ...(emptyToolbar && 'why' in over ? { unproven: over } : {}),
     });
   }
@@ -352,11 +355,11 @@ export function drawBlockers(
   return blockers;
 }
 
-// Names what left no room in `shown`: each blocker that alone takes all of it, else every one that
-// takes a part, largest part first.
+// What left no room in `shown`: each blocker that alone takes all of it, else every one that takes a
+// part, largest part first.
 const BLOCKERS_NAMED = 3;
-function blockedBy(shown: Box, blockers: readonly DrawBlocker[], scale: number): string {
-  if (!inkBox(shown, [], scale).ok) return '';
+function blockedBy(shown: Box, blockers: readonly DrawBlocker[], scale: number): DrawBlocker[] {
+  if (!inkBox(shown, [], scale).ok) return [];
   const inner = innerFrame(shown, scale);
   const taken = (b: DrawBlocker): number => {
     const part = clip(b.frame, inner);
@@ -364,7 +367,7 @@ function blockedBy(shown: Box, blockers: readonly DrawBlocker[], scale: number):
   };
   const parts = blockers.filter((b) => intersects(inner, b.frame));
   const alone = parts.filter((b) => !inkBox(shown, [b], scale).ok);
-  return named((alone.length ? alone : parts).sort((a, b) => taken(b) - taken(a)));
+  return (alone.length ? alone : parts).sort((a, b) => taken(b) - taken(a));
 }
 
 function named(blockers: readonly DrawBlocker[]): string {
@@ -600,12 +603,15 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     return refuse(code, `${why}; ${told}`, sent, subreason);
   };
   if (!box.ok) {
-    if (box.subreason !== 'keyboard')
+    if (box.subreason !== 'keyboard') {
+      const by = blockedBy(shown, known, scale);
       return refuse(
         'DRAW_AREA_TOO_SMALL',
-        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, known, scale)}`,
+        `${DRAW_MESSAGES.tooSmall}${by.length ? named(by) : ''}`,
         0,
+        by.some((b) => b.kind === 'keyboard') ? 'keyboard-and-others' : undefined,
       );
+    }
     return keyboardPlace(observation.screen, port.platform) === 'unplaced'
       ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
       : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');

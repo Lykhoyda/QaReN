@@ -846,6 +846,31 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
     })
 }
 
+// The plan edit an uncertain Tap's typed facts prove right, in front of the review; the ledger's own words never are.
+pub(crate) fn uncertain_plan_edit(
+    subreason: &str,
+    cause: Option<crate::core::StepCause>,
+) -> String {
+    use crate::core::StepCause::{KeyboardClosedFirst, SavedLoginKeyboardClosedFirst};
+    let edit = match (subreason, cause) {
+        ("press-retry-keyboard-closed", _) =>
+            "before this line, add a Tap on plain text in the same scroll view, such as a heading. For this run, ",
+        (_, Some(KeyboardClosedFirst | SavedLoginKeyboardClosedFirst)) =>
+            "if this line only closes the keyboard, delete it, or replace it with a Tap on plain text in the same scroll view, such as a heading, when the next step needs the keyboard closed. For this run, ",
+        _ => return String::new(),
+    };
+    in_saved_login(cause, edit)
+}
+
+// Advice about a line of the saved login block says so: the failure's step is the plan line the login ran for.
+pub(crate) fn in_saved_login(cause: Option<crate::core::StepCause>, advice: &str) -> String {
+    use crate::core::StepCause::{SavedLogin, SavedLoginKeyboardClosedFirst};
+    match cause {
+        Some(SavedLogin | SavedLoginKeyboardClosedFirst) => format!("in the saved login block: {advice}"),
+        _ => advice.to_string(),
+    }
+}
+
 // The words for an uncertain step, in Hide the keyboard's own terms when the walker typed it so.
 pub(crate) fn uncertain_words_for(
     subreason: &str,
@@ -1392,9 +1417,17 @@ impl Failure {
         }
     }
 
-    // A Sign or Draw on refusal whose value-free subreason names a more exact next step.
-    pub fn draw_refusal_next_action(code: &str, subreason: Option<&str>) -> Option<&'static str> {
-        match (code, subreason?) {
+    // A Sign or Draw on refusal whose value-free subreason names a more exact next step. `hide_runs`: Hide the keyboard
+    // runs only on Android with the debugger connection, so nowhere else may a step be told to hide it. Nor may one of a
+    // saved login block, which QaReN no longer replays once it holds that line.
+    pub fn draw_refusal_next_action(
+        code: &str,
+        seen: Option<&crate::core::LedgerFailure>,
+        hide_runs: bool,
+    ) -> Option<&'static str> {
+        let seen = seen?;
+        let hide_runs = hide_runs && seen.cause != Some(crate::core::StepCause::SavedLogin);
+        match (code, seen.subreason.as_deref()?) {
             ("DRAW_SURFACE_CHANGED", "front-changed") => Some(
                 "Another view came in front of the drawing area while QaReN drew, so it sent no more strokes. Add a step that opens the drawing area and waits for it before the line, then re-run.",
             ),
@@ -1416,11 +1449,17 @@ impl Failure {
             ("DRAW_PROOF_UNAVAILABLE", "contents-moved") => Some(
                 "A prompt or other contents of the drawing area moved or came into view over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the area to settle before the line, then re-run.",
             ),
-            ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
+            ("DRAW_AREA_TOO_SMALL", "keyboard") if hide_runs => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
             ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
+                "Nothing was sent: the keyboard covers too much of the drawing area. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.",
+            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-and-others") => Some(
+                "Nothing was sent: the keyboard covers the drawing area. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run. If the area is still too small, remove what else the refusal names or name a larger area.",
+            ),
             ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced") => Some(
-                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Add a step that hides the keyboard before the line, then re-run.",
+                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.",
             ),
             _ => None,
         }
@@ -1431,7 +1470,7 @@ impl Failure {
     pub fn keyboard_hide_refusal_next_action(code: &str, message: &str) -> &'static str {
         match code {
             "KEYBOARD_PLATFORM_UNSUPPORTED" =>
-                "Hide the keyboard runs on Android only. On iOS, tap plain text on the screen, such as a heading, or a control that closes the keyboard.",
+                "Hide the keyboard runs on Android only. On iOS, tap a control QaReN can press with the keyboard open to close it, or tap plain text, such as a heading, if that closes it in your app.",
             "ACTION_CONTEXT_CHANGED" =>
                 "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
             _ => Self::core_refusal_next_action_for(code, message),
@@ -1573,12 +1612,7 @@ impl Failure {
         (play_protect_auto_decline == Some(false))
             .then(|| Self::play_protect_opt_out_next_action(code))
             .flatten()
-            .or_else(|| {
-                Self::draw_refusal_next_action(
-                    code,
-                    seen.and_then(|seen| seen.subreason.as_deref()),
-                )
-            })
+            .or_else(|| Self::draw_refusal_next_action(code, seen, android))
             .unwrap_or_else(|| Self::core_refusal_next_action(code))
     }
 
@@ -1832,6 +1866,11 @@ mod keyboard_hide_next_action_tests {
     #[test]
     fn draw_refusals_name_their_own_next_action() {
         let generic = Failure::core_refusal_next_action("UNLISTED_CODE");
+        let next_for = |code: &str, subreason: Option<&str>| {
+            let seen = serde_json::json!({ "step": 1, "seen": "no room", "subreason": subreason });
+            let seen: crate::core::LedgerFailure = serde_json::from_value(seen).unwrap();
+            Failure::draw_refusal_next_action(code, Some(&seen), false)
+        };
         for code in [
             "DRAW_NOT_REGISTERED",
             "DRAW_SURFACE_CHANGED",
@@ -1845,13 +1884,10 @@ mod keyboard_hide_next_action_tests {
                 Failure::core_refusal_next_action_for(code, "any detail"),
                 next
             );
-            assert_eq!(
-                Failure::draw_refusal_next_action(code, None),
-                None,
-                "{code}"
-            );
+            assert_eq!(next_for(code, None), None, "{code}");
             assert_eq!(Failure::core_refusal_subreason(code), None);
         }
+        const CLOSE: &str = "If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.";
         let mut seen = std::collections::BTreeSet::new();
         for (code, subreason, words) in [
             (
@@ -1865,12 +1901,9 @@ mod keyboard_hide_next_action_tests {
                 "blocker-on-path",
                 "without controls",
             ),
-            ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
-            (
-                "DRAW_AREA_TOO_SMALL",
-                "keyboard-unplaced",
-                "hides the keyboard",
-            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard", CLOSE),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced", CLOSE),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-and-others", CLOSE),
             (
                 "DRAW_PROOF_UNAVAILABLE",
                 "contents-moved",
@@ -1892,18 +1925,12 @@ mod keyboard_hide_next_action_tests {
                 "report the code with the run id",
             ),
         ] {
-            let next = Failure::draw_refusal_next_action(code, Some(subreason)).unwrap();
+            let next = next_for(code, Some(subreason)).unwrap();
             assert!(next.contains(words), "{code} {subreason}: {next}");
             assert!(seen.insert(next), "{code} {subreason}");
         }
-        assert_eq!(
-            Failure::draw_refusal_next_action("DRAW_NOT_REGISTERED", Some("keyboard")),
-            None
-        );
-        assert_eq!(
-            Failure::draw_refusal_next_action("PRESS_NOT_REGISTERED", Some("keyboard")),
-            None
-        );
+        assert_eq!(next_for("DRAW_NOT_REGISTERED", Some("keyboard")), None);
+        assert_eq!(next_for("PRESS_NOT_REGISTERED", Some("keyboard")), None);
         assert!(Failure::core_refusal_next_action("DRAW_PROOF_UNAVAILABLE")
             .contains("the app is not the cause"));
     }

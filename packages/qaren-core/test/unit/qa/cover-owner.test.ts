@@ -260,7 +260,7 @@ async function walkCoveredTap(
       ok: false,
       proven: false,
       mutation: 'none',
-      error: 'LIVE_HIT_UNPROVEN: LIVE_HIT_UNPROVEN: not-hittable; no tap was performed.',
+      error: 'LIVE_HIT_UNPROVEN: not-hittable; no tap was performed.',
     };
   };
   const phrase = identity === 'testID' ? 'qa-hi-row-1' : 'Row 1';

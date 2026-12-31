@@ -223,7 +223,7 @@ of `qaren doctor` state what is wrong, without quoting the file:
 | `attach_seconds: 300` or `attachSeconds: 300` at the top level | the top level has a key for `attach_seconds`, which is read only under `deadlines:` |
 | `attachSeconds: 300` under `deadlines:` | `deadlines:` has a key for `attach_seconds` in another spelling |
 | `attach_seconds: 7201` under `deadlines:` | `deadlines.attach_seconds` is outside 30 through 7200 seconds |
-| a key its block does not read | its position in its block and the `qaren` version that read the file |
+| a key its block does not read | its position in its block and the `qaren` version that read the file; the next step also says to update QaReN if a newer version reads that key, and that `qaren update --check` looks for one |
 | a tab used to indent, an unclosed bracket or quote | the line and column where the YAML reader stopped |
 
 ```yaml

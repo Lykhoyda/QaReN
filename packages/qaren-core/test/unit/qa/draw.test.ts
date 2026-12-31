@@ -27,7 +27,7 @@ import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { inMock } from './judgment-fixtures.ts';
 import { layout, reading, recorded } from './paint-cover-fixtures.ts';
-import type { HostFact, Recorded } from './paint-cover-fixtures.ts';
+import type { HostFact, Recorded, RowFact } from './paint-cover-fixtures.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
 type ProjectedNode = Omit<NativeNode, 'ref' | 'index'>;
@@ -906,7 +906,10 @@ const pageOf = async (name: string, change?: (page: Recorded) => void) => {
   const page = recorded(name);
   change?.(page);
   // iOS listed these rows in an ordinary reading, so each had a label; the recording leaves labels out.
-  const labels = Object.fromEntries(page.rows.map((_, row) => [row, `recorded ${row}`]));
+  // Counted from the end, so that a view keeps its label when a keyboard is listed before it.
+  const labels = Object.fromEntries(
+    page.rows.map((_, row) => [row, `recorded ${page.rows.length - row}`]),
+  );
   return { screen: await reading(page, false, labels), react: layout(page) };
 };
 type Page = Awaited<ReturnType<typeof pageOf>>;
@@ -1126,7 +1129,7 @@ test('a pad React cannot prove free gets no stroke, and the reason says so', asy
         page.hosts[hostOf(page, 'flat-pad')]![2] = null;
         page.rows[10]![2] = null;
       },
-      'Draw on "recorded 10"',
+      'Draw on "recorded 4"',
     ],
     [
       'another place in React than on iOS',
@@ -1206,6 +1209,104 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
   assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
   assert.equal(f.sent.length, 0);
+});
+
+// The keyboard keeps a reason of its own beside another blocker: closing it is a step the plan can take, whatever else
+// covers the pad.
+test('a pad blocked by the keyboard and something else says so in its subreason, and one without a keyboard does not', async () => {
+  const banner = node(full, { identifier: 'Toolbar' });
+  for (const [open, named, subreason] of [
+    [
+      { keyboardVisible: true, keyboardFrame: { x: 0, y: 400, width: 402, height: 474 } },
+      /; blocked by other id=Toolbar frame=0,0,402,874 native \(drawn after the area and over it\); the keyboard$/,
+      'keyboard-and-others',
+    ],
+    [{}, /; blocked by other id=Toolbar [^;]*$/, undefined],
+  ] as const) {
+    const f = fake([signatureScreen([banner], open)]);
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+    assert.match(result.kind === 'refuse' ? result.message : '', named);
+    assert.equal(result.kind === 'refuse' ? result.subreason : 'no refusal', subreason);
+    assert.equal(f.sent.length, 0);
+  }
+});
+
+// The recorded page with its pad at [area] on the phone of [keys], whose first row is that phone's application; the page
+// is laid out at its size. The rows after that one are a recorded keyboard, listed before the page as iOS does.
+const underKeys = (area: Recorded['app'], keys: ProjectedNode[], cleared = false) =>
+  pageOf('draw-plain', (page) => {
+    const { width, height } = keys[0]!.rect!;
+    const [, , wide, high] = page.app;
+    for (const { 3: frame } of [...page.rows, ...page.hosts]) {
+      if (!frame) continue;
+      if (frame[2] >= 370) frame[2] -= wide - width;
+      if (frame[3] >= 758) frame[3] -= high - height;
+    }
+    page.rows[page.rows.findIndex(([, , id]) => id === 'flat-pad')]![3] = area;
+    page.hosts[hostOf(page, 'flat-pad')]![3] = area;
+    if (cleared) {
+      page.rows.push([9, 'Button', 'clear', area]);
+      later(page, [contentOf(page), 'RCTView', 'clear', area, { order: 3 }]);
+    }
+    const [app, ...own] = page.rows;
+    const listed = keys.slice(1).map(({ parentIndex, type, identifier, rect }): RowFact => {
+      const { x, y, width, height } = rect!;
+      return [parentIndex!, type!, identifier ?? null, [x, y, width, height]];
+    });
+    const moved = own.map(([at, ...row]): RowFact => [at ? at + listed.length : 0, ...row]);
+    page.rows = [app!, ...listed, ...moved];
+  });
+const seRead = (read: string, rows: number) => recordedRead('iphone-se.json', read).slice(0, rows);
+// iOS's views alone, up to the app's first one. On an iPhone SE the Passwords bar stands beside the views around the
+// keyboard, and an app's bar in one view with the layer the keyboard is docked on.
+const IPHONE_17_KEYS = KEYBOARD_READ.slice(0, 45);
+const SE_PASSWORDS = seRead('password', 15);
+const SE_BAR = seRead('bar', 13);
+
+// Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, and else a refusal that
+// names what else is in the way. On a stack page the views iOS lists for its keyboard counted as views of their own: the
+// keyboard alone never got its reason, and they filled the three names, so a Clear button went unsaid.
+test('the views iOS lists for its keyboard count as the keyboard, on a page whose layout React proves', async () => {
+  for (const [phone, keys, area, crossed] of [
+    ['iPhone 17', IPHONE_17_KEYS, [16, 610, 370, 180], [16, 500, 370, 100]],
+    ['iPhone SE, Passwords bar', SE_PASSWORDS, [40, 407, 295, 44], [40, 370, 295, 60]],
+  ] as [string, ProjectedNode[], Recorded['app'], Recorded['app']][])
+    for (const text of ['Draw on "flat-pad"', 'Sign "flat-pad"']) {
+      const which = `${phone}, ${text}`;
+      const closed = await underKeys(area, keys.slice(0, 1));
+      assert.equal((await drawOn(closed, { text })).result, 'pass', which);
+      const alone = await drawOn(await underKeys(area, keys), { text });
+      assert.deepEqual(
+        alone.refused,
+        ['DRAW_AREA_TOO_SMALL', 'keyboard', 0],
+        `${which}: ${alone.message}`,
+      );
+      const both = await drawOn(await underKeys(area, keys, true), { text });
+      assert.deepEqual(both.refused, ['DRAW_AREA_TOO_SMALL', 'keyboard-and-others', 0], which);
+      assert.equal(
+        both.message.split('; blocked by ')[1],
+        `the keyboard; button id=clear frame=${area} native (a control overlapping the area); ` +
+          `view id=clear frame=${area} (drawn over the area)`,
+        which,
+      );
+      // The binding read and the read before stroke 1, then the keyboard over the lower part.
+      const before = await underKeys(crossed, keys.slice(0, 1));
+      const opened = await drawOn([before, before, await underKeys(crossed, keys)], { text });
+      assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1], which);
+      assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard', which);
+    }
+});
+
+// Intent: the README promises that a refusal names what else is in the way with its kind, so an app's own bar too.
+test("an app's bar docked on the keyboard keeps its own name, and the view iOS docks both in does not", async () => {
+  // The bar runs from y 390 to 434, and the keyboard from there.
+  const { refused, message } = await drawOn(await underKeys([16, 386, 343, 50], SE_BAR));
+  assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', 'keyboard-and-others', 0]);
+  assert.equal(
+    message.split('; blocked by ')[1],
+    'the keyboard; other no-id frame=0,390,375,44 native (over the area, where React has no such view)',
+  );
 });
 
 // Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, also where the Toolbar's
@@ -1933,6 +2034,25 @@ test('walker: a saved login block that ends on a draw does not count the plan st
     /^in the saved login block, line 2: .*the next step is not a Tap, Fill, Wait or check/,
   );
   assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
+});
+
+// Intent: the next action is chosen by the drawing's own reason, and its line is the login block's, not the plan's.
+test('walker: a drawing the saved login block has no room for keeps its reason and names the block', async () => {
+  const w = walker({
+    login: { block: '1. Sign "Sign here"\n2. Tap "Continue"\n', wall: () => true },
+  });
+  const banner = node(full, { identifier: 'Toolbar' });
+  w.deps.captureScreen = async () =>
+    capture([pad(), prompt(), sessionExpired, banner], {
+      keyboardVisible: true,
+      keyboardFrame: { x: 0, y: 400, width: 402, height: 474 },
+    });
+  const outcome = await runPlan(parsePlan('1. Tap "Settings"\n').blocks!, w.deps);
+  assert.equal(outcome.verdict, 'REFUSED', JSON.stringify(outcome.failure));
+  assert.equal('code' in outcome && outcome.code, 'DRAW_AREA_TOO_SMALL');
+  assert.equal(outcome.failure?.subreason, 'keyboard-and-others');
+  assert.equal(outcome.failure?.cause, 'saved_login');
+  assert.deepEqual(w.actions, []);
 });
 
 test('walker: a draw a saved login block proves itself passes, and the plan step retries after it', async () => {
