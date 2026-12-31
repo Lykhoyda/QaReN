@@ -9,6 +9,7 @@ import {
 import { CDPClient } from '../../../dist/cdp-client.js';
 import { clearRefMap, updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
 import { createDeviceFillHandler } from '../../../dist/handlers/device-interact.js';
+import { HandlerError, describeError } from '../../../dist/qa/adapt.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
@@ -419,4 +420,30 @@ for (const [cause, sentence] of [
     });
     failsOnceWith(result, sentence);
     assert.equal(result.kept.includes(VALUE), false);
+  });
+
+for (const [given, secret, listed, cause, shown] of [
+  ['a SECRET input and a private list', true, true, 'unchanged', UNCHANGED],
+  ['a SECRET input and a private list', true, true, 'no-answer', NO_ANSWER],
+  ['a SECRET input and a private list', true, true, 'same-dots', SAME_DOTS],
+  ['a SECRET input and a private list', true, true, 'connection-lost', CONNECTION_LOST],
+  ['a SECRET input and a private list', true, true, 'another word', '[private output withheld]'],
+  ['a SECRET input and a private list', true, true, undefined, '[private output withheld]'],
+  ['only a private list', false, true, 'unchanged', 'the handler quotes •••'],
+  ['only a private list', false, true, undefined, 'the handler quotes •••'],
+  ['neither of them', false, false, undefined, 'the handler quotes Robin'],
+] as const)
+  test(`with ${given}, a failure with ${cause ?? 'no'} cause reads "${shown}"`, () => {
+    const privacy = new ObservedPrivacy();
+    if (listed) privacy.listTexts(['Robin']);
+    const inputs = secret
+      ? new RunInputs({ CODE: VALUE }, ['CODE'], privacy)
+      : new RunInputs({}, [], privacy);
+    const error = new HandlerError('TEXT_ENTRY_UNVERIFIED', 'the handler quotes Robin', {
+      fillCause: cause,
+    });
+    assert.deepEqual(
+      withInputs(inputs, () => describeError(error)),
+      { code: 'TEXT_ENTRY_UNVERIFIED', message: shown },
+    );
   });
