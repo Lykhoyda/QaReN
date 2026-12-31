@@ -442,7 +442,7 @@ test('a Tap on the close button of the development menu lets the check after it 
   const device = app((_, pressed) =>
     pressed.has('@menu-close') ? home : view([menuClose, welcome], { front: 'dev-menu' }),
   );
-  const followed = PLAN.replace('\n', '\n2. Tap "Close"\n');
+  const followed = '1. Wait for "home-welcome"\n2. Tap "Close"\n✓ "Try premium" is not on screen\n';
   const ledger = await ledgerOf(followed, device.deps);
   assert.equal(ledger.verdict, 'PASS', seenOf(ledger));
   assert.deepEqual(device.actions, ['press @menu-close']);
