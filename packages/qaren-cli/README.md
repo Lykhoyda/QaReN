@@ -4434,6 +4434,9 @@ button. **Known limits:**
 - On a bar built natively, and in a release build, React reports no view of the bar. Only the
   runner's hit check then tells whether something covers the button, and iOS calls a button
   hittable while any part of it shows.
+- A Double tap on a button in the margin still closes the keyboard first, or scrolls the page behind
+  the bar, and fails. Its first touch could take the bar away, and the second would then land on that
+  page.
 - QaReN compares no pictures of a button in the margin. A press whose only effect is a color
   change, such as a Bold button without a selected state, fails with an uncertain outcome.
 

@@ -3654,8 +3654,13 @@ async function walkBlockScoped(
   const coverTargets = new Map<number, Element>();
   // The raised view for which a line's tap was not sent; it names the cover when a presence read cannot.
   const raisedCovers = new Map<number, RaisedCover>();
+  // Not a Double tap: its first touch can take the bar away, and the second, which the runner does not check again,
+  // would land on the page behind it.
   const tapsDockedBar = (item: Item, element: Element, screen: Screen): boolean =>
-    item.kind === 'press' && deps.platform === 'ios' && tapOnDockedBar(element, screen);
+    item.kind === 'press' &&
+    !item.double &&
+    deps.platform === 'ios' &&
+    tapOnDockedBar(element, screen);
   // React counts the frames on a docked bar from the bar's corner, so at a point of the screen its hit test finds only
   // the page behind the bar. That page takes no touch there: name no cover, and take no presence read to look for one.
   const coverOf = (item: Item, element: Element, screen: Screen): ReturnType<typeof coverOwner> =>

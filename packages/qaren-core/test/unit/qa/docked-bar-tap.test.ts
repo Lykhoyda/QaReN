@@ -151,12 +151,14 @@ async function run(line: string, bar: BarScreen, app: App = {}) {
     context.authorize();
     const strict = options?.requireLiveHit ? ', live hit required' : '';
     const keeps = options?.keepKeyboard ? ', never closing the keyboard' : '';
-    log.push(`press ${testIDOf(ref)}${strict}${keeps}${up ? ', keyboard up' : ''}`);
+    const gesture = options?.doubleTap ? 'double tap' : 'press';
+    log.push(`${gesture} ${testIDOf(ref)}${strict}${keeps}${up ? ', keyboard up' : ''}`);
     if (app.refusal)
       return { ok: false, proven: false, executed: false, mutation: 'none', error: app.refusal };
     if (app.touchTaken && up) up = false;
     else pressed = true;
-    return { ok: true, proven: false };
+    // The runner's read-back of both touches.
+    return { ok: true, proven: false, ...(options?.doubleTap ? { taps: 2 } : {}) };
   };
   deps.fill = async (ref, text) => {
     log.push(`fill ${testIDOf(ref)} ${text}`);
@@ -394,6 +396,15 @@ test('a Tap on the one button of a narrow bar that only closed the keyboard pass
   assert.equal(got.outcome, 'pass');
   assert.equal(got.unverified, true);
 });
+
+// The first touch of a Double tap can take the bar away, and the second would then land on the page behind it.
+for (const phone of PHONES)
+  test(`a Double tap on a button of a docked bar presses nothing: ${phone}`, async () => {
+    const bar = withButton(recordedTools(phone), 'bar-finish');
+    const got = await run('1. Double tap "bar-finish"', bar);
+    assert.deepEqual(got.sent, ['close the keyboard'], got.reason);
+    assert.equal(got.outcome, 'fail');
+  });
 
 // The rule for a Tap reaches no other step.
 test('a Fill into a field of a docked bar still answers as it did before Taps pressed there', async () => {
