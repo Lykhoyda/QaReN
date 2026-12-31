@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import {
+  buildRuntimeFragment,
+  RUNTIME_MARKER,
+} from '../../../../scripts/build-injected-helpers.ts';
 import { HELPERS_VERSION, INJECTED_HELPERS } from '../../dist/injected-helpers.js';
+import { DECLARED_EDITS, SCAN_ALIASES, SCAN_DECLARATIONS } from '../fixtures/helpers/edits.ts';
+import { applyEdits } from './helpers/program-edits.ts';
 import { devFreeze } from './qa/rn-dev-freeze.ts';
 
 // D and L: the base revision's program and the current one run side by side
@@ -554,8 +560,8 @@ test('L: replacing the base helpers in one context retires their capture slot', 
   assert.deepEqual(side.corpus.calls, []);
 });
 
-// Approved plan for the root scan move (slice 2, rows G1 and G2): the scan record is shared state that a scan started
-// inside another one replaces, and every read of the hook, the registry and the clock stays in its order.
+// The root scan's move to a typed module changes nothing a caller can see: a scan started inside another replaces the
+// shared scan record, and every read of the hook, the registry and the clock stays in its order.
 type Hook = { renderers?: Map<number, object>; getFiberRoots: (id: number) => unknown };
 type Nested = {
   side: Side;
@@ -605,7 +611,12 @@ async function nestedScan(
       return empty ? new Set() : (roots[id - 1] ?? new Set());
     },
   };
-  const world: Nested = { side, hook, armed: () => depth === 0 && outerScans === at, inner: () => depth > 0 };
+  const world: Nested = {
+    side,
+    hook,
+    armed: () => depth === 0 && outerScans === at,
+    inner: () => depth > 0,
+  };
   side.sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = hook;
   const reply = await call(side, 'getTree', [{ interactiveOnly: true }]);
   assert.equal(nestedRuns, 1, 'the nested scan ran');
@@ -658,45 +669,64 @@ const NESTED_CASES: Record<string, (program: string) => Promise<string[]>> = {
       {},
     ),
   ],
-  'a hook getter that scans once while it is read': async (program) => {
-    const { side, roots } = scanSide(program);
-    const log: number[] = [];
-    let depth = 0;
-    let nestedRuns = 0;
-    const hook: Hook = {
-      renderers: new Map([
-        [1, {}],
-        [2, {}],
-      ]),
-      getFiberRoots(id) {
-        log.push(id);
-        if (depth > 0 && id === 2) throw new Error('renderer 2 failed');
-        return roots[id - 1] ?? new Set();
-      },
-    };
-    Object.defineProperty(side.sandbox, '__REACT_DEVTOOLS_GLOBAL_HOOK__', {
-      configurable: true,
-      get() {
-        if (nestedRuns === 0) {
-          nestedRuns++;
-          depth++;
-          side.api.__findAllRootFibers!();
-          depth--;
-        }
-        return hook;
-      },
-    });
-    const reply = await call(side, 'getTree', [{ interactiveOnly: true }]);
-    assert.equal(nestedRuns, 1, 'the nested scan ran');
-    return [JSON.stringify([reply, log]).replace(/\\"__v\\":\d+/gu, '')];
-  },
+  'a hook getter that scans once while it is read': (program) =>
+    Promise.all([0, 1, 2, 3].map((at) => scanFromHookGetter(program, at))),
 };
+
+async function scanFromHookGetter(program: string, at: number): Promise<string> {
+  const { side, roots } = scanSide(program);
+  const log: number[] = [];
+  let hookReads = 0;
+  let depth = 0;
+  let nestedRuns = 0;
+  const hook: Hook = {
+    renderers: new Map([
+      [1, {}],
+      [2, {}],
+    ]),
+    getFiberRoots(id) {
+      log.push(id);
+      if (depth > 0 && id === 2) throw new Error('renderer 2 failed');
+      return roots[id - 1] ?? new Set();
+    },
+  };
+  Object.defineProperty(side.sandbox, '__REACT_DEVTOOLS_GLOBAL_HOOK__', {
+    configurable: true,
+    get() {
+      if (depth === 0 && hookReads++ === at) {
+        nestedRuns++;
+        depth++;
+        side.api.__findAllRootFibers!();
+        depth--;
+      }
+      return hook;
+    },
+  });
+  const reply = await call(side, 'getTree', [{ interactiveOnly: true }]);
+  assert.equal(nestedRuns, 1, 'the nested scan ran');
+  return JSON.stringify([reply, log]).replace(/\\"__v\\":\d+/gu, '');
+}
 
 for (const [label, run] of Object.entries(NESTED_CASES)) {
   test(`D: a scan inside a scan reads as before when ${label}`, async () => {
     assert.deepEqual(await run(INJECTED_HELPERS), await run(baseline.program));
   });
 }
+
+// The program as it read before the root scan left the text: the base fixture with every declared edit but that move's.
+// Later versions read the clock for a capture's fade facts, so the fixture itself counts fewer reads.
+const beforeScanMove = (): string =>
+  applyEdits(baseline.program, {
+    removals: DECLARED_EDITS.removals.filter(({ name }) => !SCAN_DECLARATIONS.includes(name)),
+    replacements: DECLARED_EDITS.replacements.filter(({ from }) => from !== 'lastRootScan.'),
+    insertion: {
+      after: DECLARED_EDITS.insertion.after,
+      text: SCAN_ALIASES.reduce(
+        (text, name) => text.replace(`  var ${name} = __rt.${name};\n`, ''),
+        DECLARED_EDITS.insertion.text,
+      ),
+    },
+  }).replace(RUNTIME_MARKER, buildRuntimeFragment);
 
 // Every Date.now() read moves the clock by `step`, so one read more or fewer changes where a deadline falls.
 async function underStepClock(program: string, step: number, name: string, args: unknown[]) {
@@ -727,6 +757,7 @@ async function underStepClock(program: string, step: number, name: string, args:
 }
 
 test('D: capture deadlines, clock reads and visit order hold under a clock that moves on every read', async () => {
+  const before = beforeScanMove();
   for (const [name, args] of [
     ['beginQaCapture', [false]],
     ['beginQaCapture', [true]],
@@ -735,7 +766,7 @@ test('D: capture deadlines, clock reads and visit order hold under a clock that 
     for (const step of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 1000]) {
       assert.equal(
         await underStepClock(INJECTED_HELPERS, step, name, [...args]),
-        await underStepClock(baseline.program, step, name, [...args]),
+        await underStepClock(before, step, name, [...args]),
         `${name} ${JSON.stringify(args)} step ${step}`,
       );
     }

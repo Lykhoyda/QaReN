@@ -11,7 +11,7 @@ export const INJECTED_HELPERS = `
 
   // Typed modules from src/runtime, compiled here by scripts/build-injected-helpers.ts.
   var __rt;
-  (()=>{var INPUT_HOST_TYPES=["TextInput","RCTTextInput","RCTSinglelineTextInputView","RCTMultilineTextInputView","AndroidTextInput"];var HOST_KIND_NAMES={text:["Text","RCTText"],textinput:INPUT_HOST_TYPES,image:["Image","RCTImageView","RCTImage"],switch:["Switch","RCTSwitch"],scrollview:["ScrollView","RCTScrollView"],modal:["Modal","RCTModalHostView"]};var HOST_KIND_LOOKUP=(function(){const map={};const kinds=Object.keys(HOST_KIND_NAMES);for(let ki=0;ki<kinds.length;ki++){const names=HOST_KIND_NAMES[kinds[ki]];for(let ni=0;ni<names.length;ni++)map[names[ni]]=kinds[ki]}return map})();function isHostFiber(fiber){return!!fiber&&(fiber.tag===5||typeof fiber.type==="string")}function hostKind(fiber){if(!fiber||!fiber.type)return null;if(fiber.tag===6)return null;const name=typeof fiber.type==="string"?fiber.type:fiber.type.displayName||fiber.type.name||null;if(!name)return null;const kind=HOST_KIND_LOOKUP[name];return kind||null}function descriptorValue(object,descriptor){if(Object.prototype.hasOwnProperty.call(descriptor,"value"))return descriptor.value;const get=descriptor.get;const set=descriptor.set;const getName=typeof get==="function"&&Object.getOwnPropertyDescriptor(get,"name");const setName=typeof set==="function"&&Object.getOwnPropertyDescriptor(set,"name");if(!Object.isFrozen(object)||!getName||getName.value!=="bound identity"||!setName||setName.value!=="bound throwOnImmutableMutation")throw new Error("Capture refused");return Reflect.apply(get,object,[])}function qaData(object,key,devFrozen){if(object==null)return void 0;if(typeof object!=="object"&&typeof object!=="function")throw new Error("Capture refused");const descriptor=Object.getOwnPropertyDescriptor(object,key);if(!descriptor&&!(key in object))return void 0;if(!descriptor||devFrozen!==true&&!Object.prototype.hasOwnProperty.call(descriptor,"value"))throw new Error("Capture refused");return descriptorValue(object,descriptor)}var QA_POINTER_EVENTS=["auto","none","box-none","box-only"];function qaStyleFact(style,key,depth){if(style==null||style===false)return void 0;if(depth>32)throw new Error("Capture refused");if(Array.isArray(style)){const length=qaData(style,"length",true);for(let i=length-1;i>=0;i--){const value=qaStyleFact(qaData(style,String(i),true),key,depth+1);if(value!==void 0)return value}return void 0}if(typeof style!=="object")throw new Error("Capture refused");return qaData(style,key,true)}function qaHostType(fiber){const state=qaData(fiber,"stateNode");const canonical=qaData(state,"canonical");const config=qaData(canonical||state,"viewConfig");const name=qaData(config,"uiViewClassName");if(name!=null&&(typeof name!=="string"||name.length>200))throw new Error("Capture refused");const type=qaData(fiber,"type");return name||(typeof type==="string"?type:null)}function imageSourcePlaceholderFacts(fiber,props){if(qaHostType(fiber)!=="ViewManagerAdapter_ExpoImage")return null;const state=qaData(fiber,"stateNode");const canonical=qaData(state,"canonical");const config=qaData(canonical||state,"viewConfig");if(qaData(config,"uiViewClassName")!=="ViewManagerAdapter_ExpoImage")return null;const attributes=qaData(config,"validAttributes");const source=qaData(attributes,"source");const placeholder=qaData(attributes,"placeholder");const sourceProcess=source===true?true:qaData(source,"process");const placeholderProcess=placeholder===true?true:qaData(placeholder,"process");if(sourceProcess!==true&&typeof sourceProcess!=="function")return null;if(placeholderProcess!==true&&typeof placeholderProcess!=="function")return null;const roles=["role","accessibilityRole"];for(let ri=0;ri<roles.length;ri++){const role=qaData(props,roles[ri]);if(role!=null&&(typeof role!=="string"||["textinput","textbox","search","searchbox"].indexOf(role.toLowerCase())!==-1))return null}const inputProps=["onChangeText","onChange","onEndEditing","onKeyPress","onSubmitEditing","editable","readOnly","aria-readonly"];for(let pi=0;pi<inputProps.length;pi++)if(qaData(props,inputProps[pi])!=null)return null;return[config,attributes,source,placeholder,sourceProcess,placeholderProcess]}var VIEW_EVENT=/^on(?:(?:Click|(?:Move|Start)ShouldSetResponder|Pointer(?:Down|Enter|Leave|Move|Out|Over|Up))(?:Capture)?|Responder(?:End|Grant|Move|Reject|Release|Start|Terminate|TerminationRequest)|ShouldBlockNativeResponder|Touch(?:Cancel|End|Move|Start))$/;var CLEAR_COLOR=/^(?:transparent|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)|(?:rgb|hsl)a?\\((?:[^,]+,){3}\\s*0(?:\\.0+)?%?\\s*\\)|.*\\/\\s*0(?:\\.0+)?%?\\s*\\))$/i;var hasFunctionOrEntry=value=>typeof value==="string"?value.indexOf("(")!==-1:Array.isArray(value)&&qaData(value,"length",true)>0;function beforeFabric(fiber){const state=qaData(fiber,"stateNode");return state!=null&&!qaData(state,"canonical")&&qaData(state,"viewConfig")!=null}function listedProps(fiber){const canonical=qaData(qaData(fiber,"stateNode"),"canonical");const attributes=qaData(qaData(canonical,"viewConfig"),"validAttributes");return key=>qaData(attributes,key)!=null}function parentKeepsChildren(fiber){let parent=qaData(fiber,"return");while(parent!=null&&qaData(parent,"tag")!==5)parent=qaData(parent,"return");return parent!=null&&qaData(qaData(parent,"memoizedProps",true),"collapsableChildren",true)===false}function qaDrawFacts(fiber){const props=qaData(fiber,"memoizedProps",true);const styles=qaData(props,"style",true);const listed=listedProps(fiber);const prop=key=>listed(key)?qaData(props,key,true):void 0;const style=key=>qaStyleFact(styles,key,0);const zIndex=style("zIndex");if(zIndex!=null&&!Number.isFinite(zIndex))return null;const raised=zIndex==null?null:zIndex;const overflow=style("overflow");const clips=overflow==="hidden"||overflow==="scroll";if(beforeFabric(fiber))return{zIndex:raised,positionStatic:false,ownLayer:true,clips};const positionStatic=style("position")==="static";if(style("display")==="contents")return{zIndex:null,positionStatic,ownLayer:false,clips:false};const numberStyle=(key,usual)=>{const value=style(key);return typeof value==="number"?value:usual};const opacity=numberStyle("opacity",1);const shadow=style("shadowColor");const other=(value,usual)=>value!=null&&value!==usual;const nativeID=prop("nativeID");const ownLayer=prop("collapsable")===false||prop("accessible")===true||typeof nativeID==="string"&&nativeID!==""||opacity<1||opacity>1||hasFunctionOrEntry(style("transform"))||style("display")==="none"||clips||shadow!=null&&!(typeof shadow==="string"&&CLEAR_COLOR.test(shadow.trim()))||prop("accessibilityElementsHidden")===true||prop("accessibilityViewIsModal")===true||other(prop("importantForAccessibility"),"auto")||prop("removeClippedSubviews")===true||other(style("cursor"),"auto")||hasFunctionOrEntry(style("filter"))||other(style("mixBlendMode"),"normal")||style("isolation")==="isolate"||hasFunctionOrEntry(prop("experimental_accessibilityOrder"))||!!numberStyle("elevation",0)&&listed("elevation")||Object.keys(props!=null?props:{}).some(key=>VIEW_EVENT.test(key)&&prop(key)!=null&&prop(key)!==false)||parentKeepsChildren(fiber);return{zIndex:raised&&Math.trunc(raised),positionStatic,ownLayer,clips}}var MAX_STYLE_PARTS=128;function spend(budget){if(--budget.visits<0||Date.now()>=budget.until)throw new Error("Capture refused")}function setPastReact(style,budget){const seen=new WeakSet;const pending=[style];for(let parts=0;pending.length;){const value=pending.pop();if(value==null||typeof value!=="object"||seen.has(value))continue;spend(budget);seen.add(value);if("viewDescriptors"in value||"_isReanimatedSharedValue"in value||"animationName"in value)return true;if("__getValue"in value)continue;const keys=Object.keys(value);if(++parts>MAX_STYLE_PARTS||keys.length>MAX_STYLE_PARTS)return true;for(const key of keys)pending.push(qaData(value,key,true))}return false}function qaFade(fiber,budget){try{let owner=qaData(fiber,"return");while(owner&&!isHostFiber(owner)){spend(budget);const props=qaData(owner,"memoizedProps",true);if(props!=null&&typeof props==="object"){for(const key of["style","animatedProps"])if(setPastReact(qaData(props,key,true),budget))return"unknown"}owner=qaData(owner,"return")}const style=qaData(qaData(fiber,"memoizedProps",true),"style",true);const opacity=qaStyleFact(style,"opacity",0);return typeof opacity==="number"&&opacity<.01&&!beforeFabric(fiber)?"out":null}catch(e){return"unknown"}}__rt={qaData,descriptorValue,QA_POINTER_EVENTS,qaStyleFact,qaDrawFacts,qaFade,qaHostType,imageSourcePlaceholderFacts,HOST_KIND_LOOKUP,isHostFiber,hostKind};})();
+  (()=>{var INPUT_HOST_TYPES=["TextInput","RCTTextInput","RCTSinglelineTextInputView","RCTMultilineTextInputView","AndroidTextInput"];var HOST_KIND_NAMES={text:["Text","RCTText"],textinput:INPUT_HOST_TYPES,image:["Image","RCTImageView","RCTImage"],switch:["Switch","RCTSwitch"],scrollview:["ScrollView","RCTScrollView"],modal:["Modal","RCTModalHostView"]};var HOST_KIND_LOOKUP=(function(){const map={};const kinds=Object.keys(HOST_KIND_NAMES);for(let ki=0;ki<kinds.length;ki++){const names=HOST_KIND_NAMES[kinds[ki]];for(let ni=0;ni<names.length;ni++)map[names[ni]]=kinds[ki]}return map})();function isHostFiber(fiber){return!!fiber&&(fiber.tag===5||typeof fiber.type==="string")}function hostKind(fiber){if(!fiber||!fiber.type)return null;if(fiber.tag===6)return null;const name=typeof fiber.type==="string"?fiber.type:fiber.type.displayName||fiber.type.name||null;if(!name)return null;const kind=HOST_KIND_LOOKUP[name];return kind||null}function descriptorValue(object,descriptor){if(Object.prototype.hasOwnProperty.call(descriptor,"value"))return descriptor.value;const get=descriptor.get;const set=descriptor.set;const getName=typeof get==="function"&&Object.getOwnPropertyDescriptor(get,"name");const setName=typeof set==="function"&&Object.getOwnPropertyDescriptor(set,"name");if(!Object.isFrozen(object)||!getName||getName.value!=="bound identity"||!setName||setName.value!=="bound throwOnImmutableMutation")throw new Error("Capture refused");return Reflect.apply(get,object,[])}function qaData(object,key,devFrozen){if(object==null)return void 0;if(typeof object!=="object"&&typeof object!=="function")throw new Error("Capture refused");const descriptor=Object.getOwnPropertyDescriptor(object,key);if(!descriptor&&!(key in object))return void 0;if(!descriptor||devFrozen!==true&&!Object.prototype.hasOwnProperty.call(descriptor,"value"))throw new Error("Capture refused");return descriptorValue(object,descriptor)}var QA_POINTER_EVENTS=["auto","none","box-none","box-only"];function qaStyleFact(style,key,depth){if(style==null||style===false)return void 0;if(depth>32)throw new Error("Capture refused");if(Array.isArray(style)){const length=qaData(style,"length",true);for(let i=length-1;i>=0;i--){const value=qaStyleFact(qaData(style,String(i),true),key,depth+1);if(value!==void 0)return value}return void 0}if(typeof style!=="object")throw new Error("Capture refused");return qaData(style,key,true)}function qaHostType(fiber){const state=qaData(fiber,"stateNode");const canonical=qaData(state,"canonical");const config=qaData(canonical||state,"viewConfig");const name=qaData(config,"uiViewClassName");if(name!=null&&(typeof name!=="string"||name.length>200))throw new Error("Capture refused");const type=qaData(fiber,"type");return name||(typeof type==="string"?type:null)}function imageSourcePlaceholderFacts(fiber,props){if(qaHostType(fiber)!=="ViewManagerAdapter_ExpoImage")return null;const state=qaData(fiber,"stateNode");const canonical=qaData(state,"canonical");const config=qaData(canonical||state,"viewConfig");if(qaData(config,"uiViewClassName")!=="ViewManagerAdapter_ExpoImage")return null;const attributes=qaData(config,"validAttributes");const source=qaData(attributes,"source");const placeholder=qaData(attributes,"placeholder");const sourceProcess=source===true?true:qaData(source,"process");const placeholderProcess=placeholder===true?true:qaData(placeholder,"process");if(sourceProcess!==true&&typeof sourceProcess!=="function")return null;if(placeholderProcess!==true&&typeof placeholderProcess!=="function")return null;const roles=["role","accessibilityRole"];for(let ri=0;ri<roles.length;ri++){const role=qaData(props,roles[ri]);if(role!=null&&(typeof role!=="string"||["textinput","textbox","search","searchbox"].indexOf(role.toLowerCase())!==-1))return null}const inputProps=["onChangeText","onChange","onEndEditing","onKeyPress","onSubmitEditing","editable","readOnly","aria-readonly"];for(let pi=0;pi<inputProps.length;pi++)if(qaData(props,inputProps[pi])!=null)return null;return[config,attributes,source,placeholder,sourceProcess,placeholderProcess]}var VIEW_EVENT=/^on(?:(?:Click|(?:Move|Start)ShouldSetResponder|Pointer(?:Down|Enter|Leave|Move|Out|Over|Up))(?:Capture)?|Responder(?:End|Grant|Move|Reject|Release|Start|Terminate|TerminationRequest)|ShouldBlockNativeResponder|Touch(?:Cancel|End|Move|Start))$/;var CLEAR_COLOR=/^(?:transparent|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)|(?:rgb|hsl)a?\\((?:[^,]+,){3}\\s*0(?:\\.0+)?%?\\s*\\)|.*\\/\\s*0(?:\\.0+)?%?\\s*\\))$/i;var hasFunctionOrEntry=value=>typeof value==="string"?value.indexOf("(")!==-1:Array.isArray(value)&&qaData(value,"length",true)>0;function beforeFabric(fiber){const state=qaData(fiber,"stateNode");return state!=null&&!qaData(state,"canonical")&&qaData(state,"viewConfig")!=null}function listedProps(fiber){const canonical=qaData(qaData(fiber,"stateNode"),"canonical");const attributes=qaData(qaData(canonical,"viewConfig"),"validAttributes");return key=>qaData(attributes,key)!=null}function parentKeepsChildren(fiber){let parent=qaData(fiber,"return");while(parent!=null&&qaData(parent,"tag")!==5)parent=qaData(parent,"return");return parent!=null&&qaData(qaData(parent,"memoizedProps",true),"collapsableChildren",true)===false}function qaDrawFacts(fiber){const props=qaData(fiber,"memoizedProps",true);const styles=qaData(props,"style",true);const listed=listedProps(fiber);const prop=key=>listed(key)?qaData(props,key,true):void 0;const style=key=>qaStyleFact(styles,key,0);const zIndex=style("zIndex");if(zIndex!=null&&!Number.isFinite(zIndex))return null;const raised=zIndex==null?null:zIndex;const overflow=style("overflow");const clips=overflow==="hidden"||overflow==="scroll";if(beforeFabric(fiber))return{zIndex:raised,positionStatic:false,ownLayer:true,clips};const positionStatic=style("position")==="static";if(style("display")==="contents")return{zIndex:null,positionStatic,ownLayer:false,clips:false};const numberStyle=(key,usual)=>{const value=style(key);return typeof value==="number"?value:usual};const opacity=numberStyle("opacity",1);const shadow=style("shadowColor");const other=(value,usual)=>value!=null&&value!==usual;const nativeID=prop("nativeID");const ownLayer=prop("collapsable")===false||prop("accessible")===true||typeof nativeID==="string"&&nativeID!==""||opacity<1||opacity>1||hasFunctionOrEntry(style("transform"))||style("display")==="none"||clips||shadow!=null&&!(typeof shadow==="string"&&CLEAR_COLOR.test(shadow.trim()))||prop("accessibilityElementsHidden")===true||prop("accessibilityViewIsModal")===true||other(prop("importantForAccessibility"),"auto")||prop("removeClippedSubviews")===true||other(style("cursor"),"auto")||hasFunctionOrEntry(style("filter"))||other(style("mixBlendMode"),"normal")||style("isolation")==="isolate"||hasFunctionOrEntry(prop("experimental_accessibilityOrder"))||!!numberStyle("elevation",0)&&listed("elevation")||Object.keys(props!=null?props:{}).some(key=>VIEW_EVENT.test(key)&&prop(key)!=null&&prop(key)!==false)||parentKeepsChildren(fiber);return{zIndex:raised&&Math.trunc(raised),positionStatic,ownLayer,clips}}var MAX_STYLE_PARTS=128;function spend(budget){if(--budget.visits<0||Date.now()>=budget.until)throw new Error("Capture refused")}function setPastReact(style,budget){const seen=new WeakSet;const pending=[style];for(let parts=0;pending.length;){const value=pending.pop();if(value==null||typeof value!=="object"||seen.has(value))continue;spend(budget);seen.add(value);if("viewDescriptors"in value||"_isReanimatedSharedValue"in value||"animationName"in value)return true;if("__getValue"in value)continue;const keys=Object.keys(value);if(++parts>MAX_STYLE_PARTS||keys.length>MAX_STYLE_PARTS)return true;for(const key of keys)pending.push(qaData(value,key,true))}return false}function qaFade(fiber,budget){try{let owner=qaData(fiber,"return");while(owner&&!isHostFiber(owner)){spend(budget);const props=qaData(owner,"memoizedProps",true);if(props!=null&&typeof props==="object"){for(const key of["style","animatedProps"])if(setPastReact(qaData(props,key,true),budget))return"unknown"}owner=qaData(owner,"return")}const style=qaData(qaData(fiber,"memoizedProps",true),"style",true);const opacity=qaStyleFact(style,"opacity",0);return typeof opacity==="number"&&opacity<.01&&!beforeFabric(fiber)?"out":null}catch(e){return"unknown"}}var evidenceJson=evidence=>{try{const json=JSON.stringify(evidence);return json.length>999999?JSON.stringify({["__agent_truncated"]:true,originalLength:json.length}):json}catch(e){return JSON.stringify({["__agent_error"]:"Serialization failed"})}};var MAX_RENDERER_IDS=20;var MAX_REGISTERED_RENDERER_IDS=100;var EARLY_EXIT_EMPTY_STREAK=3;var newScan=()=>({rendererErrors:0,erroredRendererIds:[],extraRootsError:false,visited:{},finished:false,errors:[]});var noteScanError=(cell,rendererId,phase,error,bounds)=>{let message;if(bounds&&bounds.private)message="Capture refused";else try{const thrown=error;message=String(thrown&&thrown.message!=null?thrown.message:thrown).slice(0,200)}catch(e){message="unreadable error"}if(cell.scan.errors.length<5)cell.scan.errors.push({rendererId,phase,message})};var scanCoverage=(cell,env2,bounds)=>{const reasons=[];let registryIds=[];const hook=env2.hook();const renderers=hook&&hook.renderers;if(bounds&&bounds.private&&!renderers)registryIds=null;if(renderers){if(typeof renderers.keys!=="function"||typeof renderers.forEach!=="function"){registryIds=null}else{try{const iterator=bounds&&bounds.private?Map.prototype.keys.call(renderers):renderers.keys();if(!iterator||typeof iterator.next!=="function"){registryIds=null}else{let iterations=0;while(registryIds!==null){if(bounds&&env2.now()>=bounds.deadline){registryIds=null;break}const step=iterator.next();if(!step||typeof step!=="object"||typeof step.done!=="boolean"){registryIds=null;break}if(step.done)break;if(++iterations>MAX_REGISTERED_RENDERER_IDS||typeof step.value!=="number"){registryIds=null;break}if(registryIds.indexOf(step.value)===-1)registryIds.push(step.value);if(registryIds.length>MAX_REGISTERED_RENDERER_IDS)registryIds=null}}}catch(e){registryIds=null}if(registryIds!==null&&!(bounds&&bounds.private)){try{let forEachIterations=0;renderers.forEach((_value,id)=>{if(registryIds===null)return;if(++forEachIterations>MAX_REGISTERED_RENDERER_IDS||typeof id!=="number"){registryIds=null;return}if(registryIds.indexOf(id)===-1)registryIds.push(id);if(registryIds.length>MAX_REGISTERED_RENDERER_IDS)registryIds=null})}catch(e){registryIds=null}}}}const addReason=reason=>{if(reasons.indexOf(reason)===-1)reasons.push(reason)};if(cell.scan.rendererErrors>0||registryIds===null)addReason("renderer-error");if(!cell.scan.finished)addReason("root-enumeration-incomplete");const unscannedRendererIds=[];if(registryIds!==null){for(let i=0;i<registryIds.length;i++){const id=registryIds[i];if(!cell.scan.visited[id])unscannedRendererIds.push(id)}if(unscannedRendererIds.length>0)addReason("renderers-unscanned")}return{reasons,registeredRendererIds:registryIds,unscannedRendererIds,erroredRendererIds:cell.scan.erroredRendererIds.slice(0,MAX_REGISTERED_RENDERER_IDS),rendererErrors:cell.scan.rendererErrors,extraRootsError:cell.scan.extraRootsError===true,scanFinished:cell.scan.finished===true,scanErrors:cell.scan.errors.slice()}};var registeredRendererIds=hook=>{try{if(!hook||!hook.renderers||typeof hook.renderers.keys!=="function")return[];const iterator=hook.renderers.keys();if(!iterator||typeof iterator.next!=="function")return[];const ids=[];let step;let iterations=0;while(!(step=iterator.next()).done){if(++iterations>MAX_REGISTERED_RENDERER_IDS)return[];const id=step.value;if(typeof id==="number"&&ids.indexOf(id)===-1)ids.push(id)}return ids}catch(e){return[]}};var rendererIdsToScan=hook=>{const ids=registeredRendererIds(hook);const usingRegisteredIds=ids.length>0;for(let id=1;id<=MAX_RENDERER_IDS;id++)if(ids.indexOf(id)===-1)ids.push(id);return{ids,usingRegisteredIds}};var activeRenderer=(cell,env2,bounds)=>{cell.scan=newScan();const hook=env2.hook();if(!hook||typeof hook.getFiberRoots!=="function")return null;const{ids,usingRegisteredIds}=rendererIdsToScan(hook);let emptyStreak=0;for(let index=0;index<ids.length;index++){if(bounds&&env2.now()>=bounds.deadline)return null;const rendererId=ids[index];cell.scan.visited[rendererId]=true;try{const roots=hook.getFiberRoots(rendererId);if(roots&&roots.size>0)return{rendererId,roots};if(!usingRegisteredIds){emptyStreak++;if(emptyStreak>=EARLY_EXIT_EMPTY_STREAK&&rendererId>=5)return null}}catch(error){if(!usingRegisteredIds)emptyStreak++;cell.scan.rendererErrors++;cell.scan.erroredRendererIds.push(rendererId);noteScanError(cell,rendererId,"roots",error,bounds)}}cell.scan.finished=true;return null};var fiberOfInstance=instance=>{if(!instance||typeof instance!=="object")return null;const held=instance;if(held._reactInternals)return held._reactInternals;if(held._reactInternalFiber)return held._reactInternalFiber;if("return"in instance&&"child"in instance)return instance;return null};var scanRoots=(cell,env2,visit,bounds)=>{cell.scan=newScan();const hook=env2.hook();let rootVisits=0;if(hook&&typeof hook.getFiberRoots==="function"){const{ids,usingRegisteredIds}=rendererIdsToScan(hook);let emptyStreak=0;let abortedEarly=false;for(let index=0;index<ids.length;index++){if(bounds&&env2.now()>=bounds.deadline)return null;const rendererId=ids[index];cell.scan.visited[rendererId]=true;let roots;try{roots=hook.getFiberRoots(rendererId)}catch(error){if(!usingRegisteredIds)emptyStreak++;cell.scan.rendererErrors++;cell.scan.erroredRendererIds.push(rendererId);noteScanError(cell,rendererId,"roots",error,bounds);continue}try{if(roots&&roots.size){emptyStreak=0;const iterator=roots.values();let step;while(!(step=iterator.next()).done){if(bounds&&(++rootVisits>100||env2.now()>=bounds.deadline))return null;const root=step.value;const current=bounds&&bounds.private?qaData(root,"current"):root&&root.current;if(bounds&&bounds.private&&(!current||typeof current!=="object"))throw new Error("Capture refused");if(current){const result=visit(current,rendererId,root);if(result)return result}}}else if(!usingRegisteredIds){emptyStreak++;if(emptyStreak>=EARLY_EXIT_EMPTY_STREAK&&rendererId>=5){abortedEarly=true;break}}}catch(error){if(!usingRegisteredIds)emptyStreak++;cell.scan.rendererErrors++;cell.scan.erroredRendererIds.push(rendererId);noteScanError(cell,rendererId,"walk",error,bounds)}}if(!abortedEarly)cell.scan.finished=true}try{const resolve=env2.extraRoots();if(typeof resolve==="function"){if(bounds&&bounds.private)throw new Error("Capture refused");const instances=resolve();if(Array.isArray(instances)){for(let index=0;index<instances.length;index++){if(bounds&&(++rootVisits>100||env2.now()>=bounds.deadline)){cell.scan.finished=false;return null}const fiber=fiberOfInstance(instances[index]);if(fiber){const result=visit(fiber,-1);if(result)return result}}}}}catch(error){cell.scan.rendererErrors++;cell.scan.extraRootsError=true;noteScanError(cell,-1,"extra-roots",error,bounds)}return null};var scanState={scan:newScan()};var app=globalThis;var env={hook:()=>app["__REACT_DEVTOOLS_GLOBAL_HOOK__"],extraRoots:()=>app["__QAREN_EXTRA_ROOTS__"],now:()=>Date.now()};function rootScanCoverage(bounds){return scanCoverage(scanState,env,bounds)}function findActiveRenderer(bounds){return activeRenderer(scanState,env,bounds)}function forEachRootFiber(visit){return scanRoots(scanState,env,visit)}function findAllRootFibers(bounds){const found=[];scanRoots(scanState,env,(fiber,rendererId,root)=>{found.push({rendererId,fiber,root});return null},bounds);return found}function extractFiberFromInstance(instance){return fiberOfInstance(instance)}__rt={qaData,descriptorValue,QA_POINTER_EVENTS,qaStyleFact,qaDrawFacts,qaFade,qaHostType,imageSourcePlaceholderFacts,HOST_KIND_LOOKUP,isHostFiber,MAX_RENDERER_IDS,EARLY_EXIT_EMPTY_STREAK,scanState,rootScanCoverage,findActiveRenderer,forEachRootFiber,findAllRootFibers,extractFiberFromInstance,evidenceJson,hostKind};})();
   var qaData = __rt.qaData;
   var descriptorValue = __rt.descriptorValue;
   var QA_POINTER_EVENTS = __rt.QA_POINTER_EVENTS;
@@ -22,6 +22,15 @@ export const INJECTED_HELPERS = `
   var imageSourcePlaceholderFacts = __rt.imageSourcePlaceholderFacts;
   var HOST_KIND_LOOKUP = __rt.HOST_KIND_LOOKUP;
   var isHostFiber = __rt.isHostFiber;
+  var MAX_RENDERER_IDS = __rt.MAX_RENDERER_IDS;
+  var EARLY_EXIT_EMPTY_STREAK = __rt.EARLY_EXIT_EMPTY_STREAK;
+  var scanState = __rt.scanState;
+  var rootScanCoverage = __rt.rootScanCoverage;
+  var findActiveRenderer = __rt.findActiveRenderer;
+  var forEachRootFiber = __rt.forEachRootFiber;
+  var findAllRootFibers = __rt.findAllRootFibers;
+  var extractFiberFromInstance = __rt.extractFiberFromInstance;
+  var evidenceJson = __rt.evidenceJson;
   var hostKind = __rt.hostKind;
 
   // v<=104 buffers: emptied and inert; old wrappers and flags stay, a later patch may sit on top.
@@ -33,316 +42,6 @@ export const INJECTED_HELPERS = `
     }
     delete globalThis[name];
   });
-
-  // Issue #126 — legacy renderer iteration cap. Root-union scans combine this
-  // numeric range with the hook's registered IDs so sparse/higher IDs are not
-  // missed and partially implemented hook registries retain legacy coverage
-  // (GH #597). The early-exit heuristic applies only when no registry is usable.
-  var MAX_RENDERER_IDS = 20;
-  var MAX_REGISTERED_RENDERER_IDS = 100;
-  var EARLY_EXIT_EMPTY_STREAK = 3;
-
-  // Synchronous scan result; finished stays false after the GH #789 empty-streak exit.
-  var lastRootScan = { rendererErrors: 0, erroredRendererIds: [], extraRootsError: false, visited: {}, finished: false, errors: [] };
-
-  function scanError(rendererId, phase, e, bounds) {
-    var message;
-    if (bounds && bounds.private) message = 'Capture refused';
-    else try { message = String(e && e.message != null ? e.message : e).slice(0, 200); } catch (_) { message = 'unreadable error'; }
-    if (lastRootScan.errors.length < 5) lastRootScan.errors.push({ rendererId: rendererId, phase: phase, message: message });
-  }
-
-  function rootScanCoverage(bounds) {
-    var reasons = [];
-    var registryIds = [];
-    var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-    var renderers = hook && hook.renderers;
-    if (bounds && bounds.private && !renderers) registryIds = null;
-    if (renderers) {
-      if (typeof renderers.keys !== 'function' || typeof renderers.forEach !== 'function') {
-        registryIds = null;
-      } else {
-        try {
-          var iterator = bounds && bounds.private ? Map.prototype.keys.call(renderers) : renderers.keys();
-          if (!iterator || typeof iterator.next !== 'function') {
-            registryIds = null;
-          } else {
-            var step;
-            var iterations = 0;
-            while (registryIds !== null) {
-              if (bounds && Date.now() >= bounds.deadline) { registryIds = null; break; }
-              step = iterator.next();
-              if (!step || typeof step !== 'object' || typeof step.done !== 'boolean') {
-                registryIds = null;
-                break;
-              }
-              if (step.done) break;
-              if (++iterations > MAX_REGISTERED_RENDERER_IDS || typeof step.value !== 'number') {
-                registryIds = null;
-                break;
-              }
-              if (registryIds.indexOf(step.value) === -1) registryIds.push(step.value);
-              if (registryIds.length > MAX_REGISTERED_RENDERER_IDS) registryIds = null;
-            }
-          }
-        } catch (_) {
-          registryIds = null;
-        }
-        if (registryIds !== null && !(bounds && bounds.private)) {
-          try {
-            var forEachIterations = 0;
-            renderers.forEach(function(_v, id) {
-              if (registryIds === null) return;
-              if (++forEachIterations > MAX_REGISTERED_RENDERER_IDS || typeof id !== 'number') {
-                registryIds = null;
-                return;
-              }
-              if (registryIds.indexOf(id) === -1) registryIds.push(id);
-              if (registryIds.length > MAX_REGISTERED_RENDERER_IDS) registryIds = null;
-            });
-          } catch (_) {
-            registryIds = null;
-          }
-        }
-      }
-    }
-    var addReason = function(reason) {
-      if (reasons.indexOf(reason) === -1) reasons.push(reason);
-    };
-    if (lastRootScan.rendererErrors > 0 || registryIds === null) addReason('renderer-error');
-    if (!lastRootScan.finished) addReason('root-enumeration-incomplete');
-    var unscannedRendererIds = [];
-    if (registryIds !== null) {
-      for (var i = 0; i < registryIds.length; i++) {
-        var id = registryIds[i];
-        if (!lastRootScan.visited[id]) unscannedRendererIds.push(id);
-      }
-      if (unscannedRendererIds.length > 0) addReason('renderers-unscanned');
-    }
-    return {
-      reasons: reasons,
-      registeredRendererIds: registryIds,
-      unscannedRendererIds: unscannedRendererIds,
-      erroredRendererIds: lastRootScan.erroredRendererIds.slice(0, MAX_REGISTERED_RENDERER_IDS),
-      rendererErrors: lastRootScan.rendererErrors,
-      extraRootsError: lastRootScan.extraRootsError === true,
-      scanFinished: lastRootScan.finished === true,
-      scanErrors: lastRootScan.errors.slice()
-    };
-  }
-
-  // Read the renderer IDs React DevTools actually registered. A malformed or
-  // overflowing iterator returns an empty list and is isolated from discovery.
-  // Callers union successful results with the legacy numeric range so partial
-  // hook-shim registries cannot hide otherwise discoverable roots.
-  function getRegisteredRendererIds(hook) {
-    try {
-      if (!hook || !hook.renderers || typeof hook.renderers.keys !== 'function') return [];
-      var iterator = hook.renderers.keys();
-      if (!iterator || typeof iterator.next !== 'function') return [];
-      var ids = [];
-      var step;
-      var iterations = 0;
-      while (!(step = iterator.next()).done) {
-        if (++iterations > MAX_REGISTERED_RENDERER_IDS) return [];
-        var id = step.value;
-        if (typeof id === 'number' && ids.indexOf(id) === -1) ids.push(id);
-      }
-      return ids;
-    } catch (_) {
-      return [];
-    }
-  }
-
-  function findActiveRenderer(bounds) {
-    lastRootScan = { rendererErrors: 0, erroredRendererIds: [], extraRootsError: false, visited: {}, finished: false, errors: [] };
-    var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-    if (!hook || typeof hook.getFiberRoots !== 'function') return null;
-    var rendererIds = getRegisteredRendererIds(hook);
-    var usingRegisteredIds = rendererIds.length > 0;
-    for (var fallbackId = 1; fallbackId <= MAX_RENDERER_IDS; fallbackId++) {
-      if (rendererIds.indexOf(fallbackId) === -1) rendererIds.push(fallbackId);
-    }
-    var emptyStreak = 0;
-    for (var rii = 0; rii < rendererIds.length; rii++) {
-      if (bounds && Date.now() >= bounds.deadline) return null;
-      var ri = rendererIds[rii];
-      lastRootScan.visited[ri] = true;
-      try {
-        var roots = hook.getFiberRoots(ri);
-        if (roots && roots.size > 0) {
-          return { rendererId: ri, roots: roots };
-        }
-        if (!usingRegisteredIds) {
-          emptyStreak++;
-          if (emptyStreak >= EARLY_EXIT_EMPTY_STREAK && ri >= 5) return null;
-        }
-      } catch (e) {
-        if (!usingRegisteredIds) emptyStreak++;
-        lastRootScan.rendererErrors++;
-        lastRootScan.erroredRendererIds.push(ri);
-        scanError(ri, 'roots', e, bounds);
-      }
-    }
-    lastRootScan.finished = true;
-    return null;
-  }
-
-  // GH #126 Gap B — private primitive consolidating renderer-roots
-  // iteration. Both forEachRootFiber and findAllRootFibers delegate
-  // here. A truthy return from cb short-circuits iteration (matches
-  // existing forEachRootFiber semantics — 0/false/'' continue).
-  // Returns whatever cb returned, or null if cb never short-circuited.
-  //
-  // Per-renderer try/catch protects against one renderer's getFiberRoots
-  // throwing during teardown/HMR/worklet init (Gemini A3, 2026-04-23,
-  // conf 80) — a single bad renderer must not poison the union. The
-  // extra-roots step (globalThis.__QAREN_EXTRA_ROOTS__) runs AFTER the
-  // native renderer loop so user-registered portals stay lower priority
-  // than React's own registry.
-  function iterateAllRoots(cb, bounds) {
-    lastRootScan = { rendererErrors: 0, erroredRendererIds: [], extraRootsError: false, visited: {}, finished: false, errors: [] };
-    var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-    var rootVisits = 0;
-    if (hook && typeof hook.getFiberRoots === 'function') {
-      var rendererIds = getRegisteredRendererIds(hook);
-      var usingRegisteredIds = rendererIds.length > 0;
-      for (var fallbackId = 1; fallbackId <= MAX_RENDERER_IDS; fallbackId++) {
-        if (rendererIds.indexOf(fallbackId) === -1) rendererIds.push(fallbackId);
-      }
-      var emptyStreak = 0;
-      var abortedEarly = false;
-      for (var rii = 0; rii < rendererIds.length; rii++) {
-        if (bounds && Date.now() >= bounds.deadline) return null;
-        var ri = rendererIds[rii];
-        lastRootScan.visited[ri] = true;
-        var roots;
-        try {
-          roots = hook.getFiberRoots(ri);
-        } catch (e) {
-          if (!usingRegisteredIds) emptyStreak++;
-          lastRootScan.rendererErrors++;
-          lastRootScan.erroredRendererIds.push(ri);
-          scanError(ri, 'roots', e, bounds);
-          continue;
-        }
-        try {
-          if (roots && roots.size) {
-            emptyStreak = 0;
-            var it = roots.values();
-            var v;
-            while (!(v = it.next()).done) {
-              if (bounds && (++rootVisits > 100 || Date.now() >= bounds.deadline)) return null;
-              var current = bounds && bounds.private ? qaData(v.value, 'current') : v.value && v.value.current;
-              if (bounds && bounds.private && (!current || typeof current !== 'object')) throw new Error('Capture refused');
-              if (current) {
-                var result = cb(current, ri, v.value);
-                if (result) return result;
-              }
-            }
-          } else if (!usingRegisteredIds) {
-            emptyStreak++;
-            if (emptyStreak >= EARLY_EXIT_EMPTY_STREAK && ri >= 5) {
-              abortedEarly = true;
-              break;
-            }
-          }
-        } catch (e) {
-          if (!usingRegisteredIds) emptyStreak++;
-          lastRootScan.rendererErrors++;
-          lastRootScan.erroredRendererIds.push(ri);
-          scanError(ri, 'walk', e, bounds);
-        }
-      }
-      if (!abortedEarly) lastRootScan.finished = true;
-    }
-    // GH #126 Gap B — extra-roots step. Runs AFTER the native renderer
-    // loop (above) so user-registered portals are lower priority than
-    // React's own registry. Independent try/catch from the per-renderer
-    // try/catch above — one bad resolver should not poison results we
-    // already collected from React's renderers. Negative rendererId
-    // (-1) marks extra-roots so consumers can distinguish them by
-    // metadata if needed; the cb still gets the same (rootFiber,
-    // rendererId) signature.
-    try {
-      var extraResolver = globalThis.__QAREN_EXTRA_ROOTS__;
-      if (typeof extraResolver === 'function') {
-        if (bounds && bounds.private) throw new Error('Capture refused');
-        var instances = extraResolver();
-        if (Array.isArray(instances)) {
-          for (var i = 0; i < instances.length; i++) {
-            if (bounds && (++rootVisits > 100 || Date.now() >= bounds.deadline)) {
-              lastRootScan.finished = false;
-              return null;
-            }
-            var extraFiber = extractFiberFromInstance(instances[i]);
-            if (extraFiber) {
-              var extraResult = cb(extraFiber, -1);
-              if (extraResult) return extraResult;
-            }
-          }
-        }
-      }
-    } catch (e) {
-      // swallow — resolver bug must not break iteration
-      lastRootScan.rendererErrors++;
-      lastRootScan.extraRootsError = true;
-      scanError(-1, 'extra-roots', e, bounds);
-    }
-    return null;
-  }
-
-  // Public generator-style iterator. Calls cb for each renderer-root
-  // and extra-root; returns first truthy result, else null. See
-  // iterateAllRoots() for the consolidated iteration logic.
-  function forEachRootFiber(cb) {
-    return iterateAllRoots(cb);
-  }
-
-  // B143: public collector returning Array<{rendererId, fiber}> across
-  // EVERY registered React renderer. findActiveRenderer returns only the
-  // first non-empty renderer — typically LogBox (a tiny shell). The main
-  // app tree often lives on a later rendererID (common with Bridgeless +
-  // Reanimated, which register their own secondary renderer). Query tools
-  // that must reach all user components use this helper, not
-  // findActiveRenderer. Delegates the iteration to iterateAllRoots; the
-  // collector cb explicitly returns null to never short-circuit.
-  function findAllRootFibers(bounds) {
-    var out = [];
-    iterateAllRoots(function(rootFiber, rendererId, root) {
-      out.push({ rendererId: rendererId, fiber: rootFiber, root: root });
-      return null; // explicit — keep collecting, never short-circuit
-    }, bounds);
-    return out;
-  }
-
-  // GH #126 Gap B — convert a user-provided React component instance into
-  // a fiber for iterateAllRoots() to walk. Three accepted shapes, tried
-  // in order: (1) instance._reactInternals (modern React 16.8+ class
-  // components and useImperativeHandle-exposed values), (2) instance.
-  // _reactInternalFiber (legacy React), (3) already-a-fiber escape hatch
-  // for advanced users — duck-typed by REQUIRING both 'return' and 'child'
-  // as own/inherited keys (the dual requirement rejects generator-like
-  // objects that only have .return). Returns null on any other input —
-  // the caller treats null as "skip this entry," which is the silent
-  // partial-failure isolation per spec §6.
-  function extractFiberFromInstance(inst) {
-    if (!inst || typeof inst !== 'object') return null;
-    if (inst._reactInternals) return inst._reactInternals;
-    if (inst._reactInternalFiber) return inst._reactInternalFiber;
-    if ('return' in inst && 'child' in inst) return inst;
-    return null;
-  }
-
-  // Interactive evidence is helper-built plain data with producer-owned bounds; never truncate it.
-  function evidenceJson(out) {
-    try {
-      var json = JSON.stringify(out);
-      return json.length > 999999 ? JSON.stringify({ __agent_truncated: true, originalLength: json.length }) : json;
-    } catch (_) {
-      return JSON.stringify({ __agent_error: 'Serialization failed' });
-    }
-  }
 
   function typographyHostType(fiber) {
     if (fiber.tag !== 5) return null;
@@ -913,7 +612,7 @@ export const INJECTED_HELPERS = `
       if (released || (privateInputs && Date.now() >= deadline)) return false;
       if (globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ !== hook) return false;
       var currentRoots = findAllRootFibers(privateInputs ? capture : { deadline: Infinity });
-      if (!lastRootScan.finished || lastRootScan.rendererErrors || currentRoots.length !== roots.length) return false;
+      if (!scanState.scan.finished || scanState.scan.rendererErrors || currentRoots.length !== roots.length) return false;
       if (privateInputs) {
         var coverage = rootScanCoverage(capture);
         if (coverage.reasons.length || JSON.stringify(coverage.registeredRendererIds) !== rendererCoverage) return false;
@@ -1103,7 +802,7 @@ export const INJECTED_HELPERS = `
         droppedSubtrees: walkQuality.droppedSubtrees,
         collapsedChildLists: walkQuality.collapsedChildLists,
         complete: state === 'ok' && reasons.length === 0 && walkQuality.droppedSubtrees === 0 && walkQuality.collapsedChildLists === 0,
-        rendererErrors: lastRootScan.rendererErrors,
+        rendererErrors: scanState.scan.rendererErrors,
         unscannedRendererIds: coverage.unscannedRendererIds
       };
     }

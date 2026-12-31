@@ -2,6 +2,18 @@ import type { EditList } from '../../unit/helpers/program-edits.ts';
 
 // Check C: the edits that turn the base fixture's program (baseline.txt) into
 // the current one, with the runtime fragment standing at its marker.
+export const SCAN_ALIASES = [
+  'MAX_RENDERER_IDS',
+  'EARLY_EXIT_EMPTY_STREAK',
+  'scanState',
+  'rootScanCoverage',
+  'findActiveRenderer',
+  'forEachRootFiber',
+  'findAllRootFibers',
+  'extractFiberFromInstance',
+  'evidenceJson',
+];
+
 export const RUNTIME_ALIASES = [
   'qaData',
   'descriptorValue',
@@ -13,6 +25,7 @@ export const RUNTIME_ALIASES = [
   'imageSourcePlaceholderFacts',
   'HOST_KIND_LOOKUP',
   'isHostFiber',
+  ...SCAN_ALIASES,
   'hostKind',
 ];
 
@@ -212,6 +225,23 @@ const GET_TREE_FILTER_AND_FULL_BRANCHES = `
     return output;
 `;
 
+// Version 126: the root scan and the capture's JSON run from the typed modules.
+export const SCAN_DECLARATIONS = [
+  'MAX_RENDERER_IDS',
+  'MAX_REGISTERED_RENDERER_IDS',
+  'EARLY_EXIT_EMPTY_STREAK',
+  'lastRootScan',
+  'scanError',
+  'rootScanCoverage',
+  'getRegisteredRendererIds',
+  'findActiveRenderer',
+  'iterateAllRoots',
+  'forEachRootFiber',
+  'findAllRootFibers',
+  'extractFiberFromInstance',
+  'evidenceJson',
+];
+
 export const DECLARED_EDITS: EditList = {
   removals: [
     { name: 'descriptorValue' },
@@ -225,9 +255,10 @@ export const DECLARED_EDITS: EditList = {
     { name: 'isHostFiber' },
     { name: 'hostKind' },
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
+    ...SCAN_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 125;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 126;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -620,6 +651,8 @@ export const DECLARED_EDITS: EditList = {
       to: '    __role: __role\n',
       count: 1,
     },
+    // After every other replacement, so it also reaches reads that an earlier one added.
+    { from: 'lastRootScan.', to: 'scanState.scan.', count: 3 },
   ],
   insertion: {
     after: '  if (globalThis.__QAREN) delete globalThis.__QAREN;\n',
