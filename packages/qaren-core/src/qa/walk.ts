@@ -1816,7 +1816,7 @@ export async function openSession(
       if (!privacy.toastReadOut) return;
       await stop
         .track(() =>
-          boundedCapture(Math.min(2_000, remainingMs()), () =>
+          boundedCapture(2_000, () =>
             withSingleNativeRead(() => rawSnapshot(false, undefined, undefined, false, true, true)),
           ),
         )
@@ -2492,15 +2492,16 @@ async function walkRequest(
   if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);
   let opened: Session;
   let inFlight: number | undefined;
-  const failureFront = async (itemRemainingMs = Infinity) => {
-    if (request.platform !== 'android' || stop.stopping) return undefined;
+  // Until the CLI ends the run: by the walk's limit, or by the step's, which counts from the last row.
+  const limitsLeaveMs = () => {
     const stepDeadline =
       lastProgressAt === undefined ? Infinity : lastProgressAt + (request.stepBudgetMs ?? 0);
+    return Math.min(walkDeadline, stepDeadline) - performance.now();
+  };
+  const failureFront = async (itemRemainingMs = Infinity) => {
+    if (request.platform !== 'android' || stop.stopping) return undefined;
     // Keep the walk's existing one-second reserve for the terminal result.
-    const budget = Math.min(
-      itemRemainingMs,
-      Math.min(walkDeadline, stepDeadline) - performance.now() - 1_000,
-    );
+    const budget = Math.min(itemRemainingMs, limitsLeaveMs() - 1_000);
     if (!(budget > 0)) return undefined;
     return stop
       .track(() => readFailureFront(request.target.deviceId, request.appId, budget))
@@ -2511,12 +2512,7 @@ async function walkRequest(
   };
   const recoverFront: NonNullable<WalkerDeps['recoverFront']> = async (recovery) => {
     if (stop.stopping) return { kind: 'not-applicable' };
-    const stepDeadline =
-      lastProgressAt === undefined ? Infinity : lastProgressAt + (request.stepBudgetMs ?? 0);
-    const budgetMs = Math.max(
-      0,
-      Math.min(recovery.budgetMs, Math.min(walkDeadline, stepDeadline) - performance.now() - 1_000),
-    );
+    const budgetMs = Math.max(0, Math.min(recovery.budgetMs, limitsLeaveMs() - 1_000));
     return stop.track(() =>
       recoverAndroidFront(request.target.deviceId, request.appId, { ...recovery, budgetMs }),
     );
@@ -2605,6 +2601,12 @@ async function walkRequest(
   if (request.platform === 'android') {
     opened.deps.failureFront = failureFront;
     opened.deps.recoverFront = recoverFront;
+    const { finishToastReads } = opened.deps;
+    // The look gets its whole 2 s or is left out, so that it never costs the run its verdict. Before the result the run
+    // may still need 25 s of adb calls to close the reader, and 5 s to read its request faults or mocked scenario.
+    opened.deps.finishToastReads = async () => {
+      if (limitsLeaveMs() >= 32_000) await finishToastReads?.();
+    };
   }
   opened.deps.pressReadback = (evidence) => {
     pressReadback = evidence;

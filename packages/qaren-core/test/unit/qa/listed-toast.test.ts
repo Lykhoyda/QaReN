@@ -48,6 +48,8 @@ interface Case {
   last?: { brings?: Toast; own: Toast | 'lost' | 'refused' | 'slow' };
   // The run is stopped once the row of this line is out.
   stopAfter?: number;
+  // The run goes through the core's own entry point, with the limits the CLI gives it.
+  limits?: { walkBudgetMs: number; stepBudgetMs: number };
   plan?: string;
 }
 interface Look {
@@ -135,7 +137,7 @@ function walk(cases: Case[]): Outcome[] {
     CDPClient.prototype.disconnect = async () => {};
     const android = await import(${JSON.stringify(moduleUrl('runners/qaren-android-runner-client'))});
     const protocol = await import(${JSON.stringify(moduleUrl('runners/protocol'))});
-    const {openSession, stop} = await import(${JSON.stringify(moduleUrl('qa/walk'))});
+    const {mainRequest, openSession, stop} = await import(${JSON.stringify(moduleUrl('qa/walk'))});
     const {parsePlan, preparePlan} = await import(${JSON.stringify(moduleUrl('qa/plan'))});
     const {runPlan} = await import(${JSON.stringify(moduleUrl('qa/walker'))});
     const {ObservedPrivacy} = await import(${JSON.stringify(moduleUrl('qa/privacy'))});
@@ -151,20 +153,18 @@ function walk(cases: Case[]): Outcome[] {
       view(2, 2, 'android.widget.TextView', 'Board ready', 'note-screen', 165, 82),
       view(3, 2, 'android.widget.Button', 'Back', 'back-out', 275, 121),
     ];
+    // The entry point writes its result last on stdout, and then ends the process.
+    const {exit, stdout} = process, print = stdout.write.bind(stdout);
+    let wire, ended;
+    stdout.write = (line, written) => { wire = line || wire; written?.(); return true; };
+    process.exit = () => ended();
     const outcomes = [];
     for (const one of ${JSON.stringify(cases)}) {
       toast = {state: 'absent'};
       clearing = one.clearing;
       clipAfterMs = one.clipAfterMs ?? 0;
-      let generation = 0;
-      let retried = false;
-      let planning = false;
-      let ending = false;
-      let waitedMs = 0;
-      const owed = [];
-      const requests = [];
-      const extra = [];
-      const rows = [];
+      let generation = 0, waitedMs = 0, retried = false, planning = false, ending = false;
+      const owed = [], requests = [], extra = [], rows = [], pictures = [];
       android._setFetchForTest(async (url, init) => {
         if (String(url).endsWith('/health'))
           return Response.json({ok: true, protocolVersion: protocol.RUNNER_PROTOCOL_VERSION,
@@ -223,61 +223,71 @@ function walk(cases: Case[]): Outcome[] {
       const plan = one.plan ?? ${JSON.stringify(PLAN)};
       const {blocks} = parsePlan(plan);
       let now = Date.now();
-      const session = await openSession(
-        {runId: 'synthetic-toast', t0: now, walkBudgetMs: 60_000, attachBudgetMs: 8_000, plan,
-          prepared: preparePlan(plan, blocks), platform: 'android', appId, videoPolicy: 'strict',
-          appRoot: ${JSON.stringify(scratch)}, runDir: ${JSON.stringify(scratch)},
-          lease: 'synthetic-toast:0123456789abcdef0123456789abcdef',
-          target: {deviceId, deviceName: 'Synthetic Android', metroPort: 8081,
-            metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(root)}, warmLane: true}},
-        (row) => {
+      const request = {runId: 'synthetic-toast', t0: now, walkBudgetMs: 60_000, attachBudgetMs: 8_000, plan,
+        prepared: preparePlan(plan, blocks), platform: 'android', appId, videoPolicy: 'strict', ...one.limits,
+        appRoot: ${JSON.stringify(scratch)}, runDir: ${JSON.stringify(scratch)},
+        lease: 'synthetic-toast:0123456789abcdef0123456789abcdef',
+        target: {deviceId, deviceName: 'Synthetic Android', metroPort: 8081,
+          metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(root)}}};
+      const open = async (...given) => {
+        const session = await openSession(...given,
+          async () => 'loaded',
+          () => async ({action, ...args}) => action === 'snapshot'
+            ? android.runAndroid({command: 'snapshot', bundleId: appId, deviceId, ...args})
+            : okResult({}),
+          undefined, async () => 41, async () => undefined, async () => ({status: 'deferred', ms: 0}));
+        await look(one.opened, () => session.deps.hideDevMenu());
+        toast = {state: 'absent'};
+        requests.length = 0;
+        const {captureScreen: capture, continuityLine} = session.deps;
+        let hidden = one.menu === undefined;
+        return {...session, deps: {...session.deps,
+          continuityLine: (line) => {
+            if (line >= (one.from ?? 1)) {
+              toast = one.toast;
+              if (!planning && one.late !== undefined)
+                late = {looks: one.late === 'never' ? Infinity : 1, toast: one.late};
+              planning = true;
+            }
+            continuityLine(line);
+          },
+          finishToastReads: async () => {
+            const from = Date.now();
+            ending = true;
+            await session.deps.finishToastReads();
+            ending = false;
+            waitedMs = Date.now() - from;
+          },
+          now: () => now,
+          sleep: async (ms) => { now += ms; },
+          screenshot: async (name) => { pictures.push(name); return name; },
+          captureScreen: async (options) => {
+            now += 100;
+            if (!hidden) {
+              hidden = true;
+              await session.deps.hideDevMenu();
+            }
+            return capture(options);
+          }}};
+      };
+      let ledger;
+      if (one.limits) {
+        ledger = await new Promise((resolve, reject) => {
+          ended = () => resolve(JSON.parse(wire).payload);
+          mainRequest(request, privacy, process.ppid, undefined, open).catch(reject);
+        });
+      } else {
+        const session = await open(request, (row) => {
           rows.push(row);
           if (row.line === one.stopAfter) stop.begin();
-        }, () => {}, () => {}, privacy, undefined, () => {}, undefined,
-        async () => 'loaded',
-        () => async ({action, ...args}) => action === 'snapshot'
-          ? android.runAndroid({command: 'snapshot', bundleId: appId, deviceId, ...args})
-          : okResult({}),
-        undefined, async () => 41, async () => undefined, async () => ({status: 'deferred', ms: 0}));
-      await look(one.opened, () => session.deps.hideDevMenu());
-      toast = {state: 'absent'};
-      requests.length = 0;
-      const pictures = [];
-      const {captureScreen: capture, continuityLine} = session.deps;
-      let hidden = one.menu === undefined;
-      const ledger = await stop.track(() => runPlan(blocks, {...session.deps,
-        continuityLine: (line) => {
-          if (line >= (one.from ?? 1)) {
-            toast = one.toast;
-            if (!planning && one.late !== undefined)
-              late = {looks: one.late === 'never' ? Infinity : 1, toast: one.late};
-            planning = true;
-          }
-          continuityLine(line);
-        },
-        finishToastReads: async () => {
-          const from = Date.now();
-          ending = true;
-          await session.deps.finishToastReads();
-          ending = false;
-          waitedMs = Date.now() - from;
-        },
-        now: () => now,
-        sleep: async (ms) => { now += ms; },
-        screenshot: async (name) => { pictures.push(name); return name; },
-        captureScreen: async (options) => {
-          now += 100;
-          if (!hidden) {
-            hidden = true;
-            await session.deps.hideDevMenu();
-          }
-          return capture(options);
-        }})).catch((error) => {
+        }, () => {}, () => {}, privacy, undefined, () => {}, undefined);
+        ledger = await stop.track(() => runPlan(blocks, session.deps)).catch((error) => {
           if (!stop.stopping) throw error;
           return {verdict: error.code, steps: rows};
         });
-      if (stop.stopping) await stop.drained(1_000);
-      await session.close();
+        if (stop.stopping) await stop.drained(1_000);
+        await session.close();
+      }
       outcomes.push({
         run: {verdict: ledger.verdict, steps: ledger.steps.map((s) => [s.line, s.outcome].join(' ')), pictures,
           requests: requests.map(({asked, ...request}) => request), interrupted: ledger.publicationInterrupted},
@@ -285,8 +295,8 @@ function walk(cases: Case[]): Outcome[] {
         cause: ledger.mediaWithheld?.video ?? null, listed: ledger.listed,
         asked: requests.map(({asked}) => asked), extra, waitedMs});
     }
-    console.log('OUT ' + JSON.stringify(outcomes));
-    process.exit(0);
+    print('OUT ' + JSON.stringify(outcomes) + '\\n');
+    exit(0);
   `;
   try {
     const child = spawnSync(
@@ -485,7 +495,6 @@ test('one more look after the last step frees clip and picture only when the lat
     [{ own: GONE }, unread],
     [{ brings: GONE, own: 'lost' }, unread],
     [{ brings: GONE, own: 'refused' }, unread],
-    [{ brings: GONE, own: 'slow' }, unread],
   ];
   const [plain, ...listed] = walk([
     failing,
@@ -503,8 +512,6 @@ test('one more look after the last step frees clip and picture only when the lat
     // The CLI keeps the failing step's picture back whenever the ledger names a sighting or an unread line.
     assert.deepEqual(one.listed, { texts: 1, ...held }, about);
     assert.equal(one.video, Object.keys(held).length ? 'withheld-privacy' : 'eligible', about);
-    // Without a limit of its own, this look would wait 35 s for its answer.
-    assert.ok(one.waitedMs < 10_000, `${about}: ${one.waitedMs} ms`);
   });
 });
 
@@ -533,6 +540,32 @@ test('a passed run gets that look only for a toast read that is out, and a stopp
     assert.deepEqual(plain.run.steps, steps);
     assert.deepEqual(listed.run, plain.run);
     assert.deepEqual(listed.extra, []);
+  }
+});
+
+// Source: the README's promises that the list changes no verdict, and that the look after the last step is left out when
+// either limit leaves the run less than 32 s.
+test('a look after the last step that hangs changes no result, and without 32 s left there is none', () => {
+  const limits = { walkBudgetMs: 60_000, stepBudgetMs: 32_000 };
+  for (const plan of [PLAN, FAILS]) {
+    const run = { toast: GONE, plan, limits };
+    const hangs = { ...run, listed: LIST, last: { brings: GONE, own: 'slow' } } as const;
+    const [plain, ...listed] = walk([
+      run,
+      hangs,
+      { ...hangs, limits: { ...limits, stepBudgetMs: 31_999 } },
+      { ...hangs, limits: { ...limits, stepBudgetMs: 1_000 } },
+      { ...hangs, limits: { ...limits, walkBudgetMs: 31_999 } },
+    ]);
+    assert.equal(plain.run.verdict, plan === PLAN ? 'PASS' : 'FAIL', plain.failure);
+    listed.forEach((one, i) => {
+      assert.deepEqual([one.run, one.failure], [plain.run, plain.failure]);
+      assert.deepEqual(one.extra, i === 0 ? [true] : []);
+      // Without a limit of its own, this look would wait 35 s for its answer.
+      assert.ok(one.waitedMs < 2_500, `${one.waitedMs} ms`);
+      assert.deepEqual(one.listed, { texts: 1, unread: { line: 3 } });
+      assert.equal(one.video, 'withheld-privacy');
+    });
   }
 });
 

@@ -93,7 +93,7 @@ class AndroidToastInstrumentedTest {
     }
 
     // Source: the README's promises that only a list asks for the toast on every screen read, that it makes no step wait
-    // for one, that a later screen read brings one that was late, and that a clip without a listed text goes in.
+    // for one, that a later screen read can bring one that was late, and that a clip without a listed text goes in.
     @Test
     fun aSnapshotAnswersWhileTheToastReadBesideItHangsAndOnAQuietScreenNoReadFails() {
         val opened = AtomicInteger()
@@ -170,11 +170,23 @@ class AndroidToastInstrumentedTest {
             brought,
         )
 
-        val reads = List(QUIET_LOOKS) { look("toastBeside").getJSONObject("toast") }
-            .groupingBy { it.optString("reason", it.optString("state")) }.eachCount()
-        val late = reads["late"] ?: 0
-        instrumentation.sendStatus(0, Bundle().apply { putString("late toast reads", "$late of $QUIET_LOOKS") })
-        assertEquals("$reads", QUIET_LOOKS, late + (reads["absent"] ?: 0))
+        val absent = """{"state":"absent"}"""
+        val late = """{"state":"unreadable","reason":"late"}"""
+        // What was found but an empty queue. A late result may come with a look up to 5 s later, and is null without one.
+        fun notAbsent(answers: Map<String, String>): Map<String, String?> {
+            val until = SystemClock.uptimeMillis() + 5_000L
+            return answers.mapValues { (id, toast) ->
+                while (toast == late && id !in brought && SystemClock.uptimeMillis() < until) look("toastBeside", "includeToast")
+                if (toast == late) brought[id] else toast
+            }.filterValues { it != absent }
+        }
+        val quiet = List(QUIET_LOOKS) { newLook() }.associateWith { look("toastBeside", id = it).getString("toast") }
+        val lateReads = "${quiet.values.count { it == late }} of $QUIET_LOOKS"
+        instrumentation.sendStatus(0, Bundle().apply { putString("late toast reads", lateReads) })
+        assertEquals(emptyMap<String, String?>(), notAbsent(quiet))
+        // An unreadable late result and one that never comes do show.
+        val control = listOf("opened-soon", "opened-after-a-toast", "never-brought").associateWith { late }
+        assertEquals(setOf("opened-after-a-toast", "never-brought"), notAbsent(control).keys)
     }
 
     // Source: the README's promises that a queue which comes more than 1.5 s after its screen read began counts as unread,
