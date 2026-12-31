@@ -566,6 +566,15 @@ test('a button over the larger of two lists leaves the larger one chosen, for th
   assert.deepEqual(bandOf(twoLists), { band: LIST, list: 'Row 1', unproven: true });
 });
 
+const footerScroll = async (layer: Layer, cutOff = false) => {
+  const footer = { ...TAGGED, ...layer, rect: { x: 0, y: 774, width: 402, height: 100 } };
+  const { drags, slower, row } = await scroll([footer, TOOLBAR], { drag: layerTakesIt, cutOff });
+  const { status, band } = row.scrollBand!;
+  return { drags, slower, status, bottom: band!.y + band!.height };
+};
+// Four points of clearance above the footer's top edge.
+const FOOTER_CUT = { drags: 1, status: 'overlay-cut', bottom: 770 };
+
 for (const [name, layer] of [
   ['', {}],
   [' that React calls a header', { role: 'header' }],
@@ -579,12 +588,13 @@ for (const [name, layer] of [
   });
 
   test(`a footer with a testID${name} that takes touches is cut from the drag under iOS's Toolbar`, async () => {
-    const footer = { ...TAGGED, ...layer, rect: { x: 0, y: 774, width: 402, height: 100 } };
-    const { row } = await scroll([footer, TOOLBAR], { drag: layerTakesIt });
-    const { y, height } = row.scrollBand!.band!;
-    assert.equal(y + height, 770);
+    assert.deepEqual(await footerScroll(layer), { ...FOOTER_CUT, slower: 2 });
   });
 }
+
+test("a footer with a testID that takes touches is cut from the drag under iOS's Toolbar after a second read cut short", async () => {
+  assert.deepEqual(await footerScroll({}, true), { ...FOOTER_CUT, slower: 1 });
+});
 
 for (const topWindow of ['listed', 'left out'] as const)
   test(`a layer with a testID that takes touches in a window over the app's, ${topWindow} in the first read, is refused before any drag under iOS's Toolbar`, async () => {

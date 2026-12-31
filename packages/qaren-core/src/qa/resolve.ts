@@ -2742,7 +2742,7 @@ function selectPlainScrollBand(
   };
   // Every clear band by area first; a drag across an unproven cover only once none of them fits.
   let verdict: PlainScrollBand | undefined;
-  const through: PlainScrollBand[] = [];
+  const through: typeof unproven = [];
   for (const candidate of candidates.sort(byArea)) {
     const { clipped, ...selection } = candidate;
     if (fits(candidate.band)) return { ...selection, distance };
@@ -2756,20 +2756,21 @@ function selectPlainScrollBand(
         ? clearOfFrontOverlays(candidate.container, clipped, screen, true, takesTouches)
         : undefined;
     if (across && fits(across))
-      through.push({ ...selection, band: across, distance, unproven: true });
+      through.push({ ...candidate, band: across, distance, unproven: true });
     // The largest band's verdict stands when no band can host the drag.
     verdict ??= corridor
       ? { status: 'too-small', band: candidate.band }
       : { status: 'unreachable', band: clipped, container: candidate.container };
   }
-  for (const { clipped: _clipped, ...selection } of unproven.sort(byArea))
+  for (const selection of unproven.sort(byArea))
     if (fits(selection.band)) through.push({ ...selection, distance, unproven: true });
-  const [chosen] = through;
-  if (platform === 'ios' && chosen && onlyEmptyToolbars(chosen, screen, layout)) {
-    const { unproven: _unproven, ...selection } = chosen;
-    return { ...selection, status: 'clear' };
-  }
-  return chosen ?? verdict ?? unreachable ?? { status: 'too-small', band: unproven[0].band };
+  if (!through.length)
+    return verdict ?? unreachable ?? { status: 'too-small', band: unproven[0].band };
+  const { clipped, ...chosen } = through[0];
+  // A band shorter than the clip was cut by a proven cover, and the receipt has to say so.
+  const uncut = sameRect(chosen.band, clipped);
+  if (platform !== 'ios' || !uncut || !onlyEmptyToolbars(chosen, screen, layout)) return chosen;
+  return { ...chosen, unproven: undefined, status: 'clear' };
 }
 
 // iOS 27.2 lists an empty Toolbar of its own over every page of a stack. No read can prove it a cover, so it alone is no
