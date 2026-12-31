@@ -8931,7 +8931,7 @@ walk: other words in the stored element fail the line, and the same words under
 another testID pass it. In a saved login block that includes `starts on:`. Quote
 the testID when the words may change, such as translated text or the label of a
 field that gets a value. An iOS presence Wait that quotes a field's testID still replays by
-that field's `-pressable` wrapper. For every other line, an ambiguous stored
+that field's `-pressable` wrapper, so a button whose testID is the quote plus `-pressable` passes it on other words too; `Wait until "…" is visible` checks the words. For every other line, an ambiguous stored
 identity refuses `TARGET_AMBIGUOUS` without re-walking, and one that no
 longer resolves before that step authorizes any mutation re-walks
 the block from that line; earlier completed steps are kept. The exception is the
