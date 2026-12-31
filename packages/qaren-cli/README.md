@@ -6526,7 +6526,8 @@ them. A word is text that an element of the list paints itself, also in a button
 link. An accessibility label is not one, because no screen shows it. This works the same
 with and without Expo's layer, so also in an
 [installed release build](#test-an-installed-release-build). A screen without such a view
-costs no picture.
+costs no picture. Android can list a page background as a separate view beside the list.
+When it spans two or more list words, QaReN may request a picture even without a cover.
 
 - Scroll until starts no drag on such a cover or within 4 dp of it, apart from the
   exception below and the cover's own header named in the limits. Android gives a whole
@@ -6732,8 +6733,10 @@ also when the view turns see-through later. The same holds once QaReN no longer 
 view as it was: it left or moved, or a second view just like it came. So a message that
 really was in view behind an empty view is missed when that view changes in this way, when
 QaReN [takes no picture](#views-over-an-android-list) in that run or when the picture
-gives no answer. Words that come by themselves between QaReN's last reading before the
-Tap and the Tap count as the Tap's; that gap can reach 10 s.
+gives no answer. A page background that Android lists as a separate view beside the list
+is such a view too. If the message disappears before the Wait looks, it can be missed when
+no picture shows the list through that view. Words that come by themselves between QaReN's
+last reading before the Tap and the Tap count as the Tap's; that gap can reach 10 s.
 
 Waits poll unresolved text as not yet present and end with `VISIBILITY_UNSURE`
 when the final evidence remains unsure. Initial captures, polling captures and
