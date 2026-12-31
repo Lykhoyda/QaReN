@@ -571,7 +571,8 @@ fn sigint_during_the_release_check_answers_cancelled() {
     assert_eq!(value["error"]["kind"], "cancelled", "{value}");
 }
 
-/// The same `git` for every call, recorded; the call numbered in `hold`, if any, never returns.
+/// The same `git` for every call, recorded. The call numbered in `hold`, if any, is held for up to
+/// 60 s and then fails without reaching Git.
 fn recording_git(c: &Checkout) -> PathBuf {
     stand_in(
         &c.user.join("bin"),
@@ -580,7 +581,7 @@ fn recording_git(c: &Checkout) -> PathBuf {
             "printf '%s\\n' \"$*\" >> \"$here/calls\"\n\
              n=$(wc -l < \"$here/calls\")\n\
              if [ -f \"$here/hold\" ] && [ \"$n\" -eq \"$(cat \"$here/hold\")\" ]; then\n\
-             echo held > \"$here/asked\"; sleep 60 & wait\nfi\nexec '{}' \"$@\"",
+             echo held > \"$here/asked\"; sleep 60 & wait\nexit 1\nfi\nexec '{}' \"$@\"",
             real_git().display()
         ),
     )
@@ -597,9 +598,9 @@ fn calls(bin: &Path) -> usize {
     std::fs::read_to_string(bin.join("calls")).map_or(0, |text| text.lines().count())
 }
 
-/// A marked clone with one commit to pull, which `ahead` also names, and an installer whose own
-/// Git call stays out of the record.
-fn behind(local_upstream: bool) -> Checkout {
+/// A marked clone one commit behind its remote upstream or, with `local_upstream`, one commit ahead
+/// of a local one, with an installer whose own Git call stays out of the record.
+fn one_commit_apart(local_upstream: bool) -> Checkout {
     let c = checkout_with(|seed| {
         let installer = seed.join("scripts/install-qaren-from-source.sh");
         let text = std::fs::read_to_string(&installer).unwrap();
@@ -607,11 +608,12 @@ fn behind(local_upstream: bool) -> Checkout {
         std::fs::write(&installer, text.replace("$(git rev-parse", &real)).unwrap();
     });
     git(&c.work, &["commit", "-qm", "next", "--allow-empty"]);
-    git(&c.work, &["branch", "ahead"]);
     git(&c.work, &["push", "-q", "origin", "HEAD"]);
-    git(&c.work, &["reset", "-q", "--hard", "HEAD~1"]);
     if local_upstream {
-        git(&c.work, &["branch", "-q", "--set-upstream-to=ahead"]);
+        git(&c.work, &["branch", "base", "HEAD~1"]);
+        git(&c.work, &["branch", "-q", "--set-upstream-to=base"]);
+    } else {
+        git(&c.work, &["reset", "-q", "--hard", "HEAD~1"]);
     }
     c
 }
@@ -636,7 +638,17 @@ fn a_stop_during_any_git_step_names_it_and_starts_no_later_one() {
     let count = ["counting the upstream commits"; 2];
     let remote = [&source[..], &branch, &["git ls-remote"], &compare, &count].concat();
     let local = ["reading the upstream branch"];
-    let local = [&source[..], &branch, &local, &compare, &count].concat();
+    // A branch ahead of its upstream takes a second ancestry question and its own count.
+    let own = ["counting the branch's commits"; 2];
+    let local = [
+        &source[..],
+        &branch,
+        &local,
+        &compare,
+        &["git merge-base"],
+        &own,
+    ]
+    .concat();
     for (args, local_upstream, home, steps) in [
         (&["--json"][..], false, None, pull),
         (&["--json", "--check"], false, None, remote),
@@ -651,7 +663,7 @@ fn a_stop_during_any_git_step_names_it_and_starts_no_later_one() {
             }
             command
         };
-        let c = behind(local_upstream);
+        let c = one_commit_apart(local_upstream);
         let bin = recording_git(&c);
         let mut whole = command(&c, &bin);
         whole
@@ -663,7 +675,7 @@ fn a_stop_during_any_git_step_names_it_and_starts_no_later_one() {
         // A new Git step fails here until its name joins the list.
         assert_eq!(calls(&bin), steps.len(), "{args:?}");
         for (i, step) in steps.iter().enumerate() {
-            let c = behind(local_upstream);
+            let c = one_commit_apart(local_upstream);
             let bin = recording_git(&c);
             std::fs::write(bin.join("hold"), (i + 1).to_string()).unwrap();
             let (done, stopped) = interrupt(command(&c, &bin), &[&bin.join("asked")]);

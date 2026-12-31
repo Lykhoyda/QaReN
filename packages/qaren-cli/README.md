@@ -519,8 +519,9 @@ release page's redirect) over HTTPS within 5 s in total. It prints up to five no
 the commands that update the plugin in Claude Code, Codex and Cursor, install the latest
 release's CLI for a Claude Plugin Directory install, and update a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
 with outcome `unknown` when the latest release could not be read. `QAREN_OFFLINE=1` skips the
-network read. With `--json`, a QaReN home that cannot be used is answered with one document
-whose error kind is `home-unavailable`. It leaves `mode` out, because the clone was not examined.
+network read. With `--json`, a QaReN home path refused before the clone is examined, such as a
+relative `QAREN_HOME`, is answered with one document whose error kind is `home-unavailable` and
+which leaves `mode` out.
 
 Exit codes: 0 for a finished update or check, 1 when the build or install failed after work
 began (`build-failed`, `no-build-record`, `install-incomplete`) or the update was stopped (`cancelled`), 2 for a refusal or usage error.
