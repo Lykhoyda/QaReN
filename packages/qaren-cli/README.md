@@ -6003,6 +6003,7 @@ title then fails, even if the title still shows above the keyboard. Check the
 title before the step that opens the keyboard, or close the keyboard first with a
 control in the app.
 
+On iOS, a check can pass for words hidden behind the status bar clock.
 Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
