@@ -20,6 +20,7 @@ import type { Element, Screen } from '../../../dist/qa/screen.js';
 import { join as joinScreen } from '../../../dist/qa/screen.js';
 import {
   loginBlock,
+  replayBlock,
   runPlan,
   walkBlock,
   WAIT_BUDGET_MS,
@@ -877,8 +878,6 @@ for (const verb of ['Wait for "Ready"', 'Scroll down until "Ready"']) {
   });
 }
 
-// The bug: the replay of a line that quotes words looked only for the stored testID and passed on other words.
-// The first run saves the testID "ready-id" for a line that quotes "Ready"; the second shows other screens.
 async function replayWords(line: string, shown: (scrolls: number) => Element[]) {
   const dir = root();
   const plan = blocks(`### Ready\n1. ${line}`);
@@ -936,26 +935,30 @@ for (const verb of ['Wait for "Ready" to appear', 'Scroll down until "Ready"'])
     assert.deepEqual(actions, []);
   });
 
-for (const [raw, step] of [
-  ['1. Wait for "Ready" to appear', { kind: 'wait', selector: { id: 'ready-id' } }],
-  ['starts on: "Ready"', { kind: 'wait', selector: { id: 'ready-id' } }],
-  [
-    '1. Scroll down until "Ready"',
-    { kind: 'scroll', direction: 'down', until: { id: 'ready-id' } },
-  ],
+// To every line but an iOS Wait for presence, `<quote>-pressable` is a button's own testID, not a field's wrapper.
+for (const [platform, id, raw] of [
+  ['ios', 'ready-id', '1. Wait for "Ready" to appear'],
+  ['ios', 'ready-id', 'starts on: "Ready"'],
+  ['android', 'Ready-pressable', '1. Wait for "Ready" to appear'],
+  ['ios', 'Ready-pressable', '1. Wait until "Ready" is visible'],
+  ['ios', 'Ready-pressable', 'starts on: "Ready"'],
+  ['ios', 'Ready-pressable', '1. Scroll down until "Ready"'],
+  ['ios', 'Ready-pressable', '1. Scroll up until "Ready"'],
 ] as const)
-  test(`a saved login block fails on other words in the element it stores: ${raw}`, async () => {
-    const saved = { header: { plan: 'login' }, steps: [{ raw, ...step }] } as never;
-    const outcomes = [];
-    for (const shown of [element('@ready', 'Ready', { testID: 'ready-id' }), closed]) {
-      const { deps } = walker(
-        [screen([shown])],
-        scriptedJudge(() => assert.fail('a quoted line must not ask Jev')),
-      );
-      const { block } = await walkBlock(loginBlock('login', saved), deps);
-      outcomes.push(block.outcome);
-    }
-    assert.deepEqual(outcomes, ['pass', 'fail']);
+  test(`a saved line fails on other words in its element: ${raw} (${platform}, ${id})`, async () => {
+    const kind = raw.includes('Scroll') ? 'scroll' : 'wait';
+    const step = { raw, kind, direction: raw.split(' ')[2], selector: { id }, until: { id } };
+    const saved = { header: { plan: 'login', platform }, steps: [step] } as never;
+    const replays = [loginBlock('login', saved)];
+    if (raw.startsWith('1.')) replays.push(replayBlock(blocks(`### Login\n${raw}`)[0], saved));
+    for (const replay of replays)
+      for (const words of ['Ready', 'Closed']) {
+        const judge = scriptedJudge(() => assert.fail('a quoted line must not ask Jev'));
+        const { deps } = walker([screen([element('@ready', words, { testID: id })])], judge);
+        deps.platform = platform;
+        const { block } = await walkBlock(replay, deps);
+        assert.equal(block.outcome, words === 'Ready' ? 'pass' : 'fail');
+      }
   });
 
 for (const drift of [false, true]) {

@@ -6865,7 +6865,9 @@ async function walkBlockScoped(
     const laterTargets = [
       ...remainingItems.flatMap((remaining) => {
         const target = recoveryTarget(remaining);
-        return target ? [target] : [];
+        if (!target) return [];
+        // A line in words may still need the control it was saved with, so that one keeps a prompt up too.
+        return remaining.stored ? [target, { ...target, ...exact(remaining.stored) }] : [target];
       }),
       ...(opts.laterTargets ?? []),
     ];
@@ -8802,8 +8804,8 @@ async function walkBlockScoped(
                 : counted
                   ? stored(seen!.selector)
                   : targetSelector(item.target, observation)),
-            // Last: a patched save writes this row back, and a line judged by its words keeps what it was saved with.
-            ...stored(item.stored),
+            // Last: a patched save writes this row back, so a line in words keeps its saved selector, or none if private.
+            ...(item.stored ? { selector: stored(item.stored).selector } : {}),
             outcome: 'pass',
           });
           continue items;
@@ -9127,8 +9129,7 @@ async function walkBlockScoped(
             emit({
               ...base(item, Math.max(attempts, 1)),
               ...(shot ? { screenshot: shot } : {}),
-              ...targetSelector(item.until, observation),
-              ...stored(item.stored),
+              ...(item.stored ? stored(item.stored) : targetSelector(item.until, observation)),
               outcome: 'pass',
             });
             continue items;
@@ -12770,10 +12771,11 @@ const exact = (selector: Selector): Target =>
 function replayTarget(
   selector: Selector,
   authored: Target | undefined,
+  mayWrap = false,
 ): { target: Target; declared?: Target; stored?: Selector } {
   const quoted = authored?.quoted;
   // The line quotes a field's testID, and its native wrapper is what the saved block replays against.
-  const wrapper = quoted !== undefined && selector.id === quoted + PRESSABLE_SUFFIX;
+  const wrapper = mayWrap && quoted !== undefined && selector.id === quoted + PRESSABLE_SUFFIX;
   if (authored && quoted !== undefined && quoted !== (selector.id ?? selector.text) && !wrapper)
     return { target: authored, stored: selector };
   return { target: exact(selector), ...(authored ? { declared: authored } : {}) };
@@ -12784,6 +12786,10 @@ function replayUntil(selector: Selector, authored: Target | undefined) {
   return { until, ...saved };
 }
 
+// Only a presence Wait on iOS saves a wrapper (wrapperPresence). Elsewhere such a testID is a button's own.
+const savesWrapper = (stored: StoredBlock, raw: string): boolean =>
+  stored.header.platform === 'ios' && presenceQuote(raw) !== undefined;
+
 export function replayBlock(block: Block, stored: StoredBlock): Block {
   return {
     ...block,
@@ -12792,7 +12798,10 @@ export function replayBlock(block: Block, stored: StoredBlock): Block {
       // A person waits for the words they were shown: the cue and the target stay the plan's own, and a stored
       // selector that missed would ask them again with a second full limit.
       if (item.kind === 'wait' && (item.precondition || item.person !== undefined)) return item;
-      if (item.kind === 'wait') return { ...item, ...replayTarget(step.selector!, item.target) };
+      if (item.kind === 'wait') {
+        const wraps = savesWrapper(stored, item.raw);
+        return { ...item, ...replayTarget(step.selector!, item.target, wraps) };
+      }
       if (item.kind === 'press' || item.kind === 'fill' || item.kind === 'draw')
         return {
           ...item,
@@ -12873,7 +12882,11 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
       case 'wait':
         return {
           kind: 'wait',
-          ...replayTarget(step.selector!, authoredTarget(planLineBody(step.raw))),
+          ...replayTarget(
+            step.selector!,
+            authoredTarget(planLineBody(step.raw)),
+            savesWrapper(stored, step.raw),
+          ),
           ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
           ...at,
         };

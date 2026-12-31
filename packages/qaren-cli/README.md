@@ -8930,7 +8930,7 @@ whose quote is not the stored identity itself is judged by the quote, as in a
 walk: other words in the stored element fail the line, and the same words under
 another testID pass it. In a saved login block that includes `starts on:`. Quote
 the testID when the words may change, such as translated text or the label of a
-field that gets a value. A line that quotes an iOS field's testID still replays by
+field that gets a value. An iOS presence Wait that quotes a field's testID still replays by
 that field's `-pressable` wrapper. For every other line, an ambiguous stored
 identity refuses `TARGET_AMBIGUOUS` without re-walking, and one that no
 longer resolves before that step authorizes any mutation re-walks
@@ -8939,7 +8939,7 @@ run's first Tap on Android when its stored identity is absent from a launch scre
 that shows neither it nor the authored text: that step waits for its stored
 identity, as [Step recovery](#step-recovery) describes, and re-walks only to start the
 [saved login](#late-login-screens). A stored wait or
-scroll-until first polls its full budget; the re-walk follows only if the identity
+scroll-until that looks for its identity first polls its full budget; the re-walk follows only if the identity
 never appears and the step has not authorized a mutation. Once that step authorizes
 a mutation, its selector failure is terminal; recovered selector misses follow
 [Step recovery](#step-recovery). On PASS only the commands under that
@@ -9618,7 +9618,7 @@ menu or floating button in front is cleared through the shared
 declined as described below; and when `loginMarker`
 (`{ id: <testID> }` or `{ text: <label> }`) is on screen, the
 saved block `loginBlock` (`.qaren/actions/<loginBlock>.yaml`, saved for this app and
-platform) replays by its stored identities. The two keys are set together, with
+platform) replays as [saved blocks](#saved-blocks) do. The two keys are set together, with
 exactly one nonempty marker `id` or `text`. A missing, unreadable or incompatible
 login block fails when login recovery is needed: the step fails with "the login block did not
 pass: the login screen was on the screen, and the saved login never began for this step: its
@@ -9794,7 +9794,7 @@ A control inside the app's own iOS alert or action sheet is never eligible:
 only a plan step answers that alert.
 Zero candidates leave the original failure in place; several refuse
 `INTERRUPTION_AMBIGUOUS` without tapping.
-Within a replayed block, recovery uses the stored selector that will run the item;
+Within a replayed block, recovery uses the stored selector or [quoted words](#saved-blocks) that will run the item, and both for a later one;
 later blocks use their declared targets until prepared for replay.
 The failure names the blocking app screen, its controls and the matching later
 item's line, with the same privacy masks as other interruption failures.

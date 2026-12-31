@@ -381,10 +381,11 @@ async function savedAccount(
   const saved = await runPlan(plan, first.deps, [], store);
   assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
   assert.deepEqual(saved.blocksWritten, ['account']);
-  return async (done?: string, saved?: string, inherited = true) => {
+  return async (done?: string, saved?: string, inherited = true, inputs: string[] = []) => {
     const continued = walker([shown(done, saved)], withheldJudge);
     const privacy = new ObservedPrivacy();
     if (inherited) privacy.inheritHistory();
+    privacy.classifyInputs(inputs);
     continued.deps.privacy = privacy;
     const ledger = await runPlan(plan, continued.deps, [], store);
     assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
@@ -434,6 +435,16 @@ for (const [name, saved, inherited] of [
     const after = filesUnder(appRoot).join('\n');
     assert.match(after, /visible: \{ id: "z9" \}/u);
     assert.match(after, /tapOn: \{ text: "Done" \}/u);
+  });
+
+for (const line of ['Wait for "Saved"', 'Scroll down until "Saved"'])
+  test(`a patched save is withheld when the saved testID of a line in words is protected now: ${line}`, async () => {
+    const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
+    const again = await savedAccount(appRoot, `1. ${line}\n2. Tap "Done"`);
+    const before = filesUnder(appRoot);
+    const { ledger } = await again(undefined, 'saved_v2', false, ['z9']);
+    assert.equal(ledger.blocks?.[0]?.source, 'patched', JSON.stringify(ledger.blocks));
+    assert.deepEqual([ledger.blocksWritten, filesUnder(appRoot)], [[], before]);
   });
 
 test('a continued replay withholds a short saved identity from its failure reasons', async () => {

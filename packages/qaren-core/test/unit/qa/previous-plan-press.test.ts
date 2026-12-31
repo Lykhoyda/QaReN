@@ -1625,6 +1625,19 @@ test('a replayed step whose declared target names an opt-in control withholds th
   assert.equal(plain.declinedOptIns?.[0]?.afterPlannedPress, true);
 });
 
+for (const line of ['Wait for "Notify me" to appear', 'Scroll down until "Notify me"'])
+  test(`a prompt stays up when a later saved line stores its renamed button: ${line}`, async () => {
+    const plan = parsePlan(`1. Tap "Open"\n✓ "Ready"\n2. ${line}`).blocks![0];
+    const saved = { id: 'notify-id' };
+    const steps = [{ selector: { text: 'Open' } }, {}, { selector: saved, until: saved }];
+    const replayed = replayBlock(plan, { header: { platform: 'ios' }, steps } as never);
+    const prompt = permission();
+    prompt.elements[2].testID = saved.id;
+    const f = app(opener(), { '@open': () => prompt, '@decline': ready });
+    assert.equal((await runPlan([replayed], f.deps)).verdict, 'FAIL');
+    assert.deepEqual(f.actions, ['press @open']);
+  });
+
 test('a system permission alert after a planned tap is still declined by the dialog branch', async () => {
   const f = app(opener(), {
     '@open': () => ({

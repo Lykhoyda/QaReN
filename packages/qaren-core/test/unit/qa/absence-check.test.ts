@@ -911,7 +911,7 @@ test('a card taller than its visible area is on screen once it fills half of tha
   });
 });
 
-// A saved block replays its Wait by the stored testID, but the absence check is scoped by the line the plan wrote.
+// A replayed Wait that quotes words looks for them, and the absence check is scoped by that line, not by its testID.
 // Real iOS Test App reads: the banner, where Wait for "Quick add" saves testID quick-add-fab, and the notification
 // reminder, read when the check runs after the Wait. Whether that Wait overlaps the absent target is decided by the
 // plan's words, so a stored ID cannot drop it (leaving an older line or none) or make an overlapping Wait eligible.

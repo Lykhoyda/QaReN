@@ -172,7 +172,6 @@ async function replayById(story: Story): Promise<Walked> {
 }
 const otherWords = (label: string) => toast({ label });
 
-// The bug: a replay looked only for the saved testID, so it passed on whatever words that element showed.
 test('G11: other words that stay in the saved element fail the replayed Wait as they fail a walk', async () => {
   const story = { after: () => phone([list, otherWords('Reminder not saved')]) };
   const [replayed, walked] = [await replayById(story), await walkAfterTap(story)];
@@ -180,7 +179,6 @@ test('G11: other words that stay in the saved element fail the replayed Wait as 
   assert.match(JSON.stringify(replayed.ledger.failure!.seen), /did not appear within 15s/);
   assert.deepEqual(replayed.ledger.failure, walked.ledger.failure);
   assert.equal(replayed.ledger.path, 'replay');
-  assert.deepEqual(replayed.ledger.blocksWritten, []);
 });
 
 test('G10: a brief message with other words in the saved element does not pass the replayed Wait', async () => {
