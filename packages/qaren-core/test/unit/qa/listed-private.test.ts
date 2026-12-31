@@ -850,6 +850,31 @@ test('a stored identity over two lines takes no third line of its write from the
   }
 });
 
+// Intent: two limits of output masking hold in one text. A mask over a listed text also covers the line's end inside it
+// and reports that end; a word QaReN wrote itself stays readable, unless it is part of the listed text.
+for (const [name, listed, text, shown] of [
+  [
+    'a listed text over two lines is hidden whole while an own word beside it stays readable',
+    'Robin Hood',
+    'Robin\nHood deadline liveLINE9\nleft\n',
+    '••• deadline •••\nleft\n',
+  ],
+  [
+    'an own word inside a listed text over two lines is hidden with it',
+    'Robin deadline',
+    'Robin\ndeadline left\n',
+    '••• left\n',
+  ],
+] as const)
+  test(name, () => {
+    const privacy = new ObservedPrivacy();
+    privacy.listTexts([listed]);
+    privacy.classifyInputs(['liveLINE9'], []);
+    const ends = new Set<number>();
+    assert.equal(privacy.redact(text, true, 'durable', { ends, ownWords: ['deadline'] }), shown);
+    assert.deepEqual([...ends], ['Robin'.length]);
+  });
+
 test('blank lines add nothing to the first words that wait for the rest of a listed text', () => {
   assert.deepEqual(lineEdges('Robin ', ' \u200b\n', ['Robin Hood']), ['', 'Robin ']);
 });

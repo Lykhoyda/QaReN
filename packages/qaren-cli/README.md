@@ -72,7 +72,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `xcode`, `ios-runtime` | `xcodebuild -version`; an available iOS simulator runtime, and the configured `ios.runtime` by name or identifier |
 | `ios-toolchain-match` | Expo interface compiler comparison described above |
 | `node` and the app's package manager | `QAREN_NODE` or `node` on `PATH` is 24 or newer; with `nodePath` set, the row says it is not used. One row for the [package manager](#package-managers) the app selects: `pnpm` or `npm` runs `--version`; `package-manager` fails with the selection's refusal. The `npm` row also warns as `PRIVATE_TERMINAL_UNAVAILABLE` on a computer that cannot open a private terminal |
-| `pnpm-source` | Only for a pnpm app. The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
+| `pnpm-source` | Only for a pnpm app. The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in a folder of its own, with the pnpm version the app or its workspace names, or this computer's default, which the row then says (the row warns without a test when a `package.json` it reads for that version cannot be read or the folder cannot be made, and warns when the folder cannot be removed), must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
 | `kvm`, `java`, `lsof` | Linux only: `/dev/kvm` opens for reading and writing, as the Android emulator needs; `java -version` and `lsof -v` run (warnings) |
@@ -94,7 +94,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `qaren-path` | The first `qaren` on `PATH` is this binary and the installed build; later copies warn, and so does a separate install that `PATH` runs instead (another `QAREN_HOME` or the other release or source-build line) |
 | `installed-build` | The runtime under `$QAREN_HOME/runtime/<version>/` and the runtime `check` would use (`QAREN_RUNTIME` when set) are complete; a binary outside it that `PATH` runs instead of an install fails |
 | `runtime-dirs` | Interrupted installs and other versions under `$QAREN_HOME/runtime/` |
-| `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
+| `source-checkout` | From a QaReN checkout [marked as a source install](#update): its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
 | `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block; warns when a login block is configured and this checkout's saved blocks are not used |
 | `saved-blocks` | Skips an app folder that is not in a checkout; reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy; warns when Git tracks that link, because QaReN then does not use it |
@@ -436,8 +436,8 @@ Interactive controls, lanes and timed replay remain later slices.
 ## Build
 
 For the supported source installation, follow [Install from source](../../README.md#install-from-source);
-`qaren update`, run from the checkout root, repeats it after a `git pull --ff-only`
-and refuses a checkout with local changes or a pull that cannot fast-forward
+`qaren update`, run from the root of the clone you installed from, repeats it after a
+`git pull --ff-only` and refuses a checkout with local changes or a pull that cannot fast-forward
 (see [Update](#update)).
 
 For development builds:
@@ -463,8 +463,23 @@ See [Check a plan](#check-a-plan) for when
 qaren update [--check] [--force] [--link] [--verbose] [--json]
 ```
 
-In a QaReN source checkout (a directory holding `scripts/install-qaren-from-source.sh`),
-`qaren update` runs these phases and prints one line per phase on stderr, with its time:
+`qaren update` builds only from a QaReN source install: a folder that holds
+`scripts/install-qaren-from-source.sh` and whose own clone has `qaren.sourceInstall` set to
+`true` in its Git settings. `bash scripts/install-qaren-from-source.sh` sets it after a
+successful install. Git does not copy these settings on clone, and linked worktrees share them.
+`qaren update`, the doctor's `source-checkout` row and the source installer ignore `GIT_DIR`,
+`GIT_WORK_TREE` and `GIT_COMMON_DIR`, so every step uses the clone you run it in.
+
+- A clone you have not installed from since this rule, or a checkout you keep beside a release
+  install: run `git pull`, then `bash scripts/install-qaren-from-source.sh`, once.
+- A fork whose installer script does not set the mark: run
+  `git config --local qaren.sourceInstall true` in your clone.
+
+In any other folder that holds the script, `qaren update` runs nothing from it, says why, and
+behaves as it does outside a checkout.
+
+In a source install, `qaren update` runs these phases and prints one line per phase on stderr,
+with its time:
 
 | Phase | What it does |
 | --- | --- |
@@ -491,21 +506,22 @@ document on stdout with `mode`, `outcome`, `before`, `after`, `upstream`, `chang
 `artifact`, `link`, `release`, `stages`, `error` (`kind`, `detail`, `tail`, `log`, `next`)
 and `elapsed_ms`.
 
-`--check` changes nothing. In a checkout it compares HEAD with the upstream branch through
+`--check` changes nothing. In a marked source install it compares HEAD with the upstream branch through
 `git ls-remote`, without fetching, and says whether the commit's runtime is installed (`installed` in `--json`). A tip
 already fetched is compared both ways: `up-to-date`, `update-available` with the commits it
 would pull, `ahead` when the branch has commits its upstream lacks, or a `diverged` refusal. A
 tip not fetched here is reported as `update-available`; `qaren update` fetches it and pulls
 only if it fast-forwards.
 
-Outside a checkout, `qaren update` compares its own version with the latest published
+Outside a source install, `qaren update` compares its own version with the latest published
 release, read from GitHub's releases API (or, when that API's rate limit is used up, from the
 release page's redirect) over HTTPS within 5 s in total. It prints up to five notes of the latest release, also when this binary is already current, and
 the commands that update the plugin in Claude Code, Codex and Cursor, install the latest
 release's CLI for a Claude Plugin Directory install, and update a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
 with outcome `unknown` when the latest release could not be read. `QAREN_OFFLINE=1` skips the
-network read. With `--json`, a QaReN home that cannot be used is answered with one document
-whose error kind is `home-unavailable`.
+network read. With `--json`, a QaReN home path refused before the clone is examined, such as a
+relative `QAREN_HOME`, is answered with one document whose error kind is `home-unavailable` and
+which leaves `mode` out.
 
 Exit codes: 0 for a finished update or check, 1 when the build or install failed after work
 began (`build-failed`, `no-build-record`, `install-incomplete`) or the update was stopped (`cancelled`), 2 for a refusal or usage error.
@@ -1400,9 +1416,8 @@ Once the runner has found the front one of identical stacked alerts, it allows
 one second to find the button there again. If it cannot, it sends no tap, and its
 reply refuses `LIVE_HIT_UNPROVEN` with the reason, such as `deadline` when the time
 ran out, or `unavailable` for a Tap on an alert's only button. Outside
-[navigation-only mode](#navigation-only-mode), `qaren check` does not show that
-reason: the Tap fails with `ACTION_OUTCOME_UNCERTAIN` and says `The original action
-was never sent.`
+[navigation-only mode](#navigation-only-mode), the Tap then fails with
+`ACTION_OUTCOME_UNCERTAIN`, and its text [names that refusal](#refused-ios-tap).
 
 `Dismiss the alert` and `Accept the alert` answer an app alert only when it
 has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
@@ -3634,6 +3649,19 @@ took effect. The `press-retry` diagnostic contains closed outcomes, counts,
 and evidence flags; `confirmingRead` records whether the capture after the
 window started. Network idle is recorded as unknown.
 
+<a id="refused-ios-tap"></a>
+When the iOS runner refused the Tap before sending it, the failure in the output,
+the receipt and the report also names the runner's code, for example `The iOS
+runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never
+sent.` Only `LIVE_HIT_UNPROVEN` carries a second word, which says why. QaReN shows
+only codes and words from its own fixed list, also in a run with secret inputs. It
+never shows the rest of the runner's message, because that can hold positions or
+text from the app. For any other code the text stays without this sentence.
+In this sentence a [runtime input](#runtime-inputs) that only shares letters with such
+a code or word does not hide it: a secret `liveLINE9` leaves `LIVE_HIT_UNPROVEN: deadline`
+readable. A whole private value is still hidden there, and so is a code or word that the
+value contains whole, such as `deadline` in `Deadline-77`; the second word may then be missing.
+
 An ordinary Tap is judged by comparing the screen before and after it. Android's own
 text cursor handle goes by itself a few seconds after a touch, and a selection handle
 goes with its selection, so a handle that went away is no sign that the Tap worked, in
@@ -3708,6 +3736,9 @@ keyboard hidden, the step's line in `report.md` and the live progress line say
 ledger row carries `firstTouchTaken`, and the receipt's `ledger.first_touch_taken` lists
 each such passing line. A person has to tap twice there. The note also appears on a row
 choice cleared by the rule above when a scroll view would take its first touch.
+
+Neither rule closes the keyboard when QaReN's reading before the Tap recognizes a system
+prompt in front of the app.
 
 A line that taps a control in such a scroll view only to close the keyboard now fails,
 because the keyboard is already closed and the press changes nothing. The failure says to
@@ -3856,9 +3887,11 @@ applies only when the focus point lies inside its frame; a wrapper-centre focus
 point outside it leaves that check unavailable. An ordinary negative check refuses with
 `FOCUS_TARGET_OCCLUDED` and mutation `none`. Core requires
 `HIT_TESTED_DISPATCH_V1`, `TARGET_FRAME_GUARD_V1`, `SNAPSHOT_FIDELITY_V1`
-(toolbars named `Toolbar`, nested same-origin containers kept apart) and
+(toolbars named `Toolbar`, nested same-origin containers kept apart),
 `OPEN_ALERTS_V1` (each full reading counts the app's open alerts and action sheets,
-also those it does not list); a missing capability takes the runner rebuild path.
+also those it does not list) and `UNNAMED_ALERTS_V1` (an ordinary reading lists an
+open alert or action sheet also when it has no title, label or identifier); a
+missing capability takes the runner rebuild path.
 
 The Android runner's `DISPATCH_OCCLUSION_GUARD_V1` is narrower than the iOS
 accessibility hit test. Before an exact tap, or the focus tap of an exact fill,
@@ -6000,6 +6033,7 @@ title then fails, even if the title still shows above the keyboard. Check the
 title before the step that opens the keyboard, or close the keyboard first with a
 control in the app.
 
+On iOS, a check can pass for words hidden behind the status bar clock.
 Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
@@ -7240,7 +7274,8 @@ typed `hunter-canary`, and `SCHMIDT` for the runtime input `anna.schmidt@example
 blocks, the decision to withhold a picture or video and the decision to read a
 [drawn text](#drawn-text-on-ios) compare fragments as typed. The failure codes QaReN reads back,
 such as `UNVERIFIED_FILL`, and its identity tokens stay readable when only a fragment matches
-them, unless the value contains the whole code or token. Fragment masks do not establish
+them, unless the value contains the whole code or token. The same holds for the codes and words
+that name a [refused iOS Tap](#refused-ios-tap), in that sentence only. Fragment masks do not establish
 complete-value identity in model comparisons.
 Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
 or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` and

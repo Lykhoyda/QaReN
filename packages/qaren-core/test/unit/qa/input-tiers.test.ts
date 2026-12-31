@@ -19,7 +19,7 @@ import type { FillPrivacyDiagnostic } from '../../../dist/qa/diagnostics.js';
 import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
 import { createJev, JEV_MODEL } from '../../../dist/qa/jev.js';
 import { decideScreen } from '../../../dist/qa/resolve.js';
-import { describeError } from '../../../dist/qa/adapt.js';
+import { describeError, HandlerError } from '../../../dist/qa/adapt.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -656,6 +656,21 @@ test('a TEST-PII run redacts handler errors instead of withholding them', () => 
   const secret = privacyFor({ EMAIL, PASSWORD }, ['EMAIL']).inputs;
   assert.equal(withInputs(secret, () => describeError(error)).message, '[private output withheld]');
 });
+
+// A failed Tap names why the iOS runner refused it, so a SECRET run keeps QaReN's own reason word and nothing else.
+for (const [reason, kept] of [
+  ['deadline; native target activation unavailable near Billing address', 'deadline; '],
+  ['billing; no tap was performed.', ''],
+] as const) {
+  test(`a SECRET run keeps "${kept}" of the refusal "${reason}"`, () => {
+    const secret = privacyFor({ PASSWORD }, []).inputs;
+    const error = new HandlerError('LIVE_HIT_UNPROVEN', `LIVE_HIT_UNPROVEN: ${reason}`);
+    assert.deepEqual(
+      withInputs(secret, () => describeError(error)),
+      { code: 'LIVE_HIT_UNPROVEN', message: `${kept}[private output withheld]` },
+    );
+  });
+}
 
 test('a refused SECRET fill carries its value-free mismatch counts on the failed row', async () => {
   const entryMismatch = { len: 12, exp: 14, prefix: 2, suffix: 10, caseEq: false };

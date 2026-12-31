@@ -4,6 +4,7 @@ import '../../helpers/private-tmp.ts';
 // This models such an app and counts the presses the app really receives.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { classifyForegroundSurface } from '../../../dist/handlers/expo-dev-menu.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { navigationOnly } from '../../../dist/qa/interaction-policy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
@@ -41,6 +42,9 @@ interface App {
   // Done stands on a bar in the app's window above the keyboard and leaves with it.
   keyboardBar?: true;
   alertOpen?: true;
+  // Expo's developer button floats over the app in a window of its own.
+  developerButton?: true;
+  heading?: string;
   // A second Send, without a testID, stands in a scroll view that takes the first touch.
   twin?: 'listed-first' | 'listed-last';
   // The keyboard leaves by itself this long after a Fill.
@@ -71,7 +75,7 @@ function nativeRows(app: App, state: State, now: number): Node[] {
   });
   const nodes: Node[] = [
     { ref: '@window', type: 'Window', parentIndex: 0, enabled: true, hittable: true, rect: FULL },
-    row('title', 'StaticText', 'Replies', 60),
+    row('title', 'StaticText', app.heading ?? 'Replies', 60),
     row('field', 'TextField', 'Reply', 300),
     row('send', app.composite ? 'Other' : 'Button', 'Send', 360, {
       ...(app.selected ? { selected: true } : {}),
@@ -105,6 +109,17 @@ function nativeRows(app: App, state: State, now: number): Node[] {
     nodes.push(
       row('shift', 'Key', 'shift', 600, { identifier: undefined, parentIndex: window + 1 }),
     );
+  }
+  if (app.developerButton) {
+    const window = nodes.length + 1;
+    nodes.push({ ref: '@dev-window', type: 'Window', parentIndex: 0, enabled: true, rect: FULL });
+    nodes.push({
+      ref: '@dev-button',
+      type: 'Image',
+      parentIndex: window,
+      enabled: true,
+      rect: { x: 328, y: 120, width: 44, height: 44 },
+    });
   }
   if (state.alert) {
     const alert = nodes.length + 1;
@@ -143,6 +158,7 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
     ...base,
     nodes,
     keyboardVisible: state.keyboard,
+    surface: classifyForegroundSurface(nodes, 'com.test'),
     snapshotVerdict: { ...base.snapshotVerdict, nodeCount: nodes.length },
     ...(presence ? {} : { presenceCapture: undefined }),
   } as unknown as ReturnType<typeof nativeCapture>;
@@ -302,6 +318,9 @@ for (const [name, app] of [
   ['a button', {}],
   ['a button only React names', { composite: true }],
   ['a button whose field shows a text when it loses focus', { blurText: true }],
+  ["a button while Expo's developer button floats over the app", { developerButton: true }],
+  ['a button on a page headed "Open debugger"', { heading: 'Open debugger' }],
+  ['a button on a page headed "Development servers"', { heading: 'Development servers' }],
 ] as [string, App][])
   test(`R1 a scroll view would take the first touch at ${name}: QaReN closes the keyboard, presses once and notes it`, async () => {
     const seen = await run(app, SEND);
@@ -324,6 +343,31 @@ test('R2 R7 after QaReN closed the keyboard, a button that does nothing fails it
     assert.equal(seen.cause, 'keyboard_closed_first');
     assert.equal(seen.noted, true);
   }
+});
+
+// Intent: a Tap that the iOS runner refused names its reason, also when QaReN closed the keyboard before it.
+test('after QaReN closed the keyboard, a Tap the runner refused names that refusal and when to delete the line', async () => {
+  const seen = await run({}, TAP, {
+    press: async (_ref, context) => {
+      context.authorize();
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'none',
+        error:
+          'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+      };
+    },
+  });
+  assert.equal(seen.tap, 'fail');
+  assert.deepEqual(seen.sent, ['close the keyboard']);
+  assert.ok(
+    seen.reason.endsWith(
+      ` The iOS runner refused the Tap: LIVE_HIT_UNPROVEN: deadline. The original action was never sent. ${DELETE_THE_LINE}`,
+    ),
+    seen.reason,
+  );
+  assert.equal(seen.cause, 'keyboard_closed_first');
 });
 
 test('R7 a Done button that left with the keyboard is not pressed, and the failure says when to delete the line', async () => {

@@ -1,12 +1,12 @@
 // The whole core attaching to an iOS app on a stand-in simulator. The app is a real process, `xcrun` a script that
 // lists and starts it, `ps` one that shows no other automation driver until the test starts one, and Metro lists no
-// page unless the test asks for one.
+// page unless the test asks for one. An iOS walk has nothing to ask of Android, so every walk here must leave adb alone.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import { HELD_APP, appFolder } from '../../helpers/app-folder.ts';
+import { refusesAnotherFolder, standIn } from '../../helpers/stand-in.ts';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import type { Envelope, Refusal, WireRequest } from '../../../dist/qa/wire.js';
 
@@ -23,24 +24,16 @@ const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const APP = 'com.example.synthetic';
 const UDID = '5A4DB0C5-0000-4000-8000-00000000F4CE';
 
-async function walk(
-  t: TestContext,
-  // `answers`: the page also takes a debugger connection. `answers a restart`: it leaves each one open and unanswered
-  // until the app has been started again. Otherwise Metro closes each one.
-  {
-    kept = false,
-    page,
-  }: { kept?: boolean; page?: 'listed' | 'answers' | 'answers a restart' } = {},
-  mockScenario?: WireRequest['mockScenario'],
-) {
-  const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
+function standIns(dir: string) {
   const pidFile = join(dir, 'app.pid');
   const launches = join(dir, 'launches');
   const read = join(dir, 'read');
-  await writeFile(
+  const simulatorReads = join(dir, 'simulator-reads');
+  const adbCalls = join(dir, 'adb-calls');
+  const pidPart = `${pidFile}.partial`;
+  standIn(
     join(dir, 'xcrun'),
-    `#!/bin/bash
-case "$*" in
+    `case "$*" in
   *" launchctl list")
     pid=$(cat "${pidFile}")
     printf 'PID\\tStatus\\tLabel\\n'
@@ -49,27 +42,47 @@ case "$*" in
   "simctl launch "*)
     echo "$*" >> "${launches}"
     sleep 60 >/dev/null 2>&1 &
-    echo $! > "${pidFile}.partial"
-    mv "${pidFile}.partial" "${pidFile}" ;;
+    echo $! > "${pidPart}"
+    mv "${pidPart}" "${pidFile}" ;;
+  "simctl list devices booted -j")
+    echo read >> "${simulatorReads}"
+    exit 1 ;;
   *) exit 1 ;;
-esac
-`,
-    { mode: 0o755 },
+esac`,
   );
   const driver = join(dir, 'driver');
-  await writeFile(
+  standIn(
     join(dir, 'ps'),
-    `#!/bin/bash
-[ "$1" = axww ] || exec /bin/ps "$@"
+    `[ "$1" = axww ] || exec /bin/ps "$@"
 echo "501 /sbin/launchd_sim"
-if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} test flow.yaml"; fi
-`,
-    { mode: 0o755 },
+if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} test flow.yaml"; fi`,
   );
-  // A walk that gets as far as the runner must not start a real one. One that reads a listed page asks adb for its
-  // packages, on iOS too: the real adb would start a server that outlives the test, or read an attached device.
-  for (const tool of ['xcodebuild', 'adb'])
-    await writeFile(join(dir, tool), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+  // A walk that gets as far as the runner must not start a real one.
+  standIn(join(dir, 'xcodebuild'), 'exit 1');
+  // An attached Android phone that has the same app.
+  standIn(join(dir, 'adb'), `echo "$*" >> "${adbCalls}"\necho 'package:${APP}'`);
+  return { pidFile, launches, read, simulatorReads, adbCalls, driver };
+}
+
+async function walk(
+  t: TestContext,
+  // `answers`: the page also takes a debugger connection. `answers a restart`: it leaves each one open and unanswered
+  // until the app has been started again. Otherwise Metro closes each one.
+  {
+    kept = false,
+    page,
+    deviceName = 'Sandbox iPhone',
+    attachBudgetMs = 50_000,
+  }: {
+    kept?: boolean;
+    page?: 'listed' | 'answers' | 'answers a restart';
+    deviceName?: string;
+    attachBudgetMs?: number;
+  } = {},
+  mockScenario?: WireRequest['mockScenario'],
+) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qaren-app-end-')));
+  const { pidFile, launches, read, simulatorReads, adbCalls, driver } = standIns(dir);
   const app = spawn('sleep', ['60'], { stdio: 'ignore' });
   await writeFile(pidFile, String(app.pid));
   const appPid = (): number => Number(readFileSync(pidFile, 'utf8'));
@@ -99,9 +112,9 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
   const { port } = metro.address() as AddressInfo;
   const listed = () => ({
     id: 'page-1',
-    title: `${APP} (Sandbox iPhone)`,
+    title: `${APP} (${deviceName})`,
     appId: APP,
-    deviceName: 'Sandbox iPhone',
+    deviceName,
     description: 'React Native Bridgeless [C++ connection]',
     vm: 'Hermes',
     webSocketDebuggerUrl: `ws://127.0.0.1:${port}/page-1`,
@@ -117,7 +130,7 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     runId,
     t0: Date.now(),
     walkBudgetMs: 60_000,
-    attachBudgetMs: 50_000,
+    attachBudgetMs,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks!),
     platform: 'ios',
@@ -127,7 +140,7 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     lease,
     target: {
       deviceId: UDID,
-      deviceName: 'Sandbox iPhone',
+      deviceName,
       metroPort: port,
       metroUrlForDevice: `http://127.0.0.1:${port}`,
       worktree: root,
@@ -171,7 +184,9 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     }
     metro.closeAllConnections();
     metro.close();
+    const asked = existsSync(adbCalls) ? readFileSync(adbCalls, 'utf8') : '';
     await rm(dir, { recursive: true });
+    assert.equal(asked, '', 'the iOS walk asked adb');
   });
   child.stdin.end(
     `${JSON.stringify({ v: 1, runId, seq: 1, type: 'request', payload: request })}\n`,
@@ -189,6 +204,8 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
     startDriver: () => writeFile(driver, ''),
     log: () => log,
     connections: () => connections,
+    simulatorReads: () =>
+      existsSync(simulatorReads) ? readFileSync(simulatorReads, 'utf8').split('\n').length - 1 : 0,
     // Renamed into place, as the CLI does: the core gives up the hold on a count it cannot read.
     async registered(count: number): Promise<void> {
       await writeFile(`${counted}.partial`, `${count}\n`);
@@ -346,3 +363,27 @@ test(
     assert.doesNotMatch(run.log(), /hold/);
   },
 );
+
+test(
+  'a simulator nothing can name is looked for until the attach time is over, not taken for the Android phone with the same app',
+  { timeout: 40_000 },
+  async (t) => {
+    const run = await walk(t, { page: 'listed', deviceName: 'qa-lane', attachBudgetMs: 6_000 });
+    await run.registered(1);
+    const { result } = await run.result();
+    assert.equal(result.code, 'CDP_NOT_CONNECTED');
+    assert.ok(run.simulatorReads() > 2, `simctl was asked ${run.simulatorReads()} times`);
+    assert.equal(run.connections(), 0);
+  },
+);
+
+// Rule for this repository's tests: a stand-in writes only into its own folder.
+test('the stand-in xcrun and adb refuse to write into another folder', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qaren-app-end-')));
+  t.after(() => rm(dir, { recursive: true }));
+  const files = standIns(dir);
+  refusesAnotherFolder(t, join(dir, 'adb'), ['devices'], files.adbCalls);
+  const launch = ['simctl', 'launch', UDID, APP];
+  refusesAnotherFolder(t, join(dir, 'xcrun'), launch, files.pidFile);
+  assert.equal(existsSync(files.launches), false);
+});

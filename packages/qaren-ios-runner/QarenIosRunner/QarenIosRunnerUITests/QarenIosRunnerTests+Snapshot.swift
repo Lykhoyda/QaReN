@@ -71,7 +71,7 @@ extension QarenIosRunnerTests {
 
   private func fastSnapshotNodes(
     context: SnapshotTraversalContext, options: SnapshotOptions,
-    canContinue: () -> Bool = { true },
+    canContinue: () -> Bool = { true }, inTime: () -> Bool = { true },
     visit: (XCUIElementSnapshot, SnapshotNode) -> Void = { _, _ in }
   ) -> ([SnapshotNode], Bool) {
     var cachedDescendantElements: [XCUIElement]?
@@ -113,6 +113,7 @@ extension QarenIosRunnerTests {
     }
 
     var seen = Set<SnapshotDedupeKey>()
+    var alertViewsLeft = fastSnapshotLimit
     var stack: [(XCUIElementSnapshot, Int, Int, Int?)] = context.rootSnapshot.children.map {
       ($0, 1, 1, 0)
     }
@@ -135,16 +136,18 @@ extension QarenIosRunnerTests {
         visible: evaluation.visible
       )
 
-      let key = snapshotDedupeKey(
-        type: snapshot.elementType,
-        label: evaluation.label,
-        identifier: evaluation.identifier,
-        value: evaluation.valueText,
-        frame: snapshot.frame
-      )
-      let isDuplicate = seen.contains(key)
-      if !isDuplicate {
-        seen.insert(key)
+      var isDuplicate = false
+      if let words = wordsInsideUntitledAlert(
+        snapshot, evaluation, viewsLeft: &alertViewsLeft, inTime: inTime
+      ) {
+        isDuplicate = !seen.insert(snapshotDedupeKey(
+          type: snapshot.elementType,
+          label: evaluation.label,
+          identifier: evaluation.identifier,
+          value: evaluation.valueText,
+          frame: snapshot.frame,
+          wordsInside: words
+        )).inserted
       }
 
       let currentIndex = include && !isDuplicate ? nodes.count : parentIndex
@@ -184,6 +187,25 @@ extension QarenIosRunnerTests {
     }
 
     return (nodes, truncated)
+  }
+
+  // Alerts of one size stack at one frame. Without a title only the words inside tell two different ones apart.
+  // nil when the views left or the time ran out first: words read in part prove no two alerts equal.
+  private func wordsInsideUntitledAlert(
+    _ snapshot: XCUIElementSnapshot, _ evaluation: SnapshotEvaluation,
+    viewsLeft: inout Int, inTime: () -> Bool
+  ) -> [String]? {
+    guard isAlertOrSheet(snapshot.elementType), evaluation.label.isEmpty, evaluation.identifier.isEmpty,
+          evaluation.valueText == nil else { return [] }
+    var words: [String] = []
+    var pending = snapshot.children
+    while let node = pending.popLast() {
+      guard viewsLeft > 0, inTime() else { return nil }
+      viewsLeft -= 1
+      words += [node.label, node.identifier, snapshotValueText(node) ?? ""]
+      pending.append(contentsOf: node.children)
+    }
+    return words
   }
 
   func snapshotRaw(app: XCUIApplication, options: SnapshotOptions) -> DataPayload {
@@ -518,11 +540,11 @@ extension QarenIosRunnerTests {
       diagnostic.sampleCount += 1
       var selected: [Int: (XCUIElementSnapshot, PresenceEntry)] = [:]
       var count = 1
+      let inTime = { !timing.deadlineReached(deadline, read: .enumeration, edge: .before) }
       let (_, truncated) = fastSnapshotNodes(context: context, options: options, canContinue: {
         count += 1
-        return count <= self.maxSnapshotElements
-          && !timing.deadlineReached(deadline, read: .enumeration, edge: .before)
-      }, visit: { snapshot, node in
+        return count <= self.maxSnapshotElements && inTime()
+      }, inTime: inTime, visit: { snapshot, node in
         if indices.contains(node.index), let descriptor = PresenceDescriptor(snapshot) {
           selected[node.index] = (snapshot, PresenceEntry(
             descriptor: descriptor, depth: node.depth, parentIndex: node.parentIndex

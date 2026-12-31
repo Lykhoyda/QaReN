@@ -64,6 +64,9 @@ jobs:
       - name: Release-notes renderer unit test
         run: bash scripts/test/release-notes-from-changelog.test.sh
 
+      - name: A source install marks only its own clone
+        run: node --test scripts/test/source-install-mark.test.ts
+
       # Postpublication readiness of the release trust root: a checkout that
       # advertises a plugin version must already have that version's exact
       # runner bytes public. The verified draft is published manually before
@@ -413,6 +416,7 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           BIN=$(bash scripts/install-qaren-from-source.sh --link)
           [ "$BIN" = "$(cd -P "$HOME" && pwd -P)/.qaren/runtime/$V/bin/qaren" ] || { echo "::error::the source build installed to $BIN" >&2; exit 1; }
+          [ "$(git --git-dir=.git config --local --type=bool --get qaren.sourceInstall)" = true ] || { echo "::error::the source install did not mark the clone" >&2; exit 1; }
           [ "$(readlink "$HOME/.local/bin/qaren")" = "$BIN" ] || { echo "::error::qaren is not linked at ~/.local/bin/qaren" >&2; exit 1; }
           GOT=$(env -u QAREN_RUNTIME qaren --version)
           [ "$GOT" = "qaren $V" ] || { echo "::error::qaren from PATH printed '$GOT'" >&2; exit 1; }

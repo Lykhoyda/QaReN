@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { literalEvidence } from '../../../dist/qa/evidence.js';
 import { prepareTarget } from '../../../dist/qa/resolve.js';
 import { join, type NativeNode } from '../../../dist/qa/screen.js';
+import { untitled, untitledScreen, type UntitledNode } from '../../helpers/untitled-alerts.ts';
 
 const native = new URL(
   '../../../../qaren-ios-runner/QarenIosRunner/QarenIosRunnerUITests/',
@@ -28,6 +29,24 @@ test('text contract: confirmsViewportWithTree is true only inside #if os(iOS)', 
     /^#if os\(iOS\)\n[ \t]*let confirmsViewportWithTree = true\n#else\n[ \t]*let confirmsViewportWithTree = false\n#endif$/m,
   );
 });
+
+// The runner sends a view without words of its own under the first words up to four levels inside it, so a saved label
+// equal to those is not the view's own. The test checks that the reader sends the saved tree again from what is left.
+function ownWords(tree: UntitledNode[]): UntitledNode[] {
+  const own = tree.map((node) => ({ ...node }));
+  const wordsInside = (index: number, level = 1): string | undefined => {
+    for (const child of own.filter((node) => node.parentIndex === index)) {
+      const words =
+        child.label ?? child.value ?? (level < 4 ? wordsInside(child.index, level + 1) : undefined);
+      if (words !== undefined) return words;
+    }
+    return undefined;
+  };
+  for (const node of own.toReversed())
+    if (!['Button', 'StaticText'].includes(node.type) && node.label === wordsInside(node.index))
+      delete node.label;
+  return own;
+}
 
 function swiftHarness(): string {
   const source = readFileSync(new URL('QarenIosRunnerTests+Snapshot.swift', native), 'utf8');
@@ -62,9 +81,11 @@ final class ReadLog {
 enum Unavailable: Error { case read }
 
 final class XCUIElementSnapshot {
+  static var onLabelRead: () -> Void = {}
   let elementType: XCUIElement.ElementType
   let identifier: String
-  let label: String
+  private let words: String
+  var label: String { Self.onLabelRead(); return words }
   let value: Any?
   let frame: CGRect
   let isEnabled = true
@@ -74,16 +95,19 @@ final class XCUIElementSnapshot {
 
   init(_ type: XCUIElement.ElementType, _ frame: CGRect, id: String = "", label: String = "",
        value: String? = nil, children: [XCUIElementSnapshot] = []) {
-    elementType = type; self.frame = frame; identifier = id; self.label = label
+    elementType = type; self.frame = frame; identifier = id; words = label
     self.value = value; self.children = children
   }
 }
 
 class XCUIElement {
+  // XCTest's own values: the runner names an alert and a sheet by them.
   enum ElementType: UInt {
-    case any, application, window, button, cell, staticText, textField, textView, secureTextField,
-      \u0060switch\u0060, slider, link, image, navigationBar, tabBar, collectionView, table, scrollView,
-      searchField, toolbar, segmentedControl, stepper, picker, checkBox, menuItem, other, alert, sheet
+    case any = 0, other = 1, application = 2, window = 4, sheet = 5, alert = 7, button = 9, checkBox = 12,
+      navigationBar = 21, tabBar = 22, toolbar = 24, table = 26, collectionView = 32, slider = 33,
+      segmentedControl = 37, picker = 38, \u0060switch\u0060 = 40, link = 42, image = 43, searchField = 45,
+      scrollView = 46, staticText = 48, textField = 49, secureTextField = 50, textView = 52, menuItem = 54,
+      cell = 75, stepper = 79
   }
 
   let tag: String
@@ -145,7 +169,12 @@ struct Query {
 final class XCUIApplication: XCUIElement {
   enum State { case runningForeground }
   let state = State.runningForeground
-  let alerts = Query(), sheets = Query()
+  var alerts: Query {
+    Query(allElementsBoundByIndex: descendants(matching: .alert).descriptors.map {
+      XCUIElement("alert", ReadLog(), trees: [$0])
+    })
+  }
+  let sheets = Query()
   let scopedRoot: XCUIElement?
   private var enumerations: [[XCUIElement]]
   private var latestTree: XCUIElementSnapshot?
@@ -272,6 +301,8 @@ struct Sample: Encodable {
   var complete: Bool? = nil
   var keyboardVisible: Bool? = nil
   var openAlerts: Int? = nil
+  var truncated: Bool? = nil
+  var elapsedMs: Double? = nil
 }
 
 func emit(_ sample: Sample) throws {
@@ -470,6 +501,91 @@ for (name, overlay) in [("alert", XCUIElement.ElementType.alert), ("sheet", .she
       visitedTrees: f.log.visitedTrees, nodes: payload.nodes, openAlerts: payload.openAlerts))
   }
 }
+
+for alertFirst in [true, false] {
+  let f = Fixture()
+  let rows = XCUIElementSnapshot(.window, full, children: (0..<700).map {
+    XCUIElementSnapshot(.staticText, rect(402, y: Double($0), height: 1), label: "Row \\($0)")
+  })
+  let alert = page(.alert).children[1]
+  let root = XCUIElementSnapshot(.application, full, id: "long", children: alertFirst ? [rows, alert] : [alert, rows])
+  let payload = f.runner(true).snapshotFast(app: f.app([[f.live("W", full)]], [root]), options: options())
+  try emit(Sample(name: "long-alert-" + (alertFirst ? "first" : "last"), calls: f.log.calls,
+    visitedTrees: f.log.visitedTrees, nodes: payload.nodes, openAlerts: payload.openAlerts,
+    truncated: payload.truncated))
+}
+
+// Each alert holds its message before many views without words, too deep for the runner to name it by that message.
+func alerts(_ messages: [String], views: Int) -> XCUIElementSnapshot {
+  let frame = CGRect(x: 60, y: 300, width: 280, height: 160)
+  return tree("alerts", [window(full)] + messages.map { message in
+    var inner = XCUIElementSnapshot(.other, frame, children:
+      [XCUIElementSnapshot(.staticText, frame, label: message)]
+        + (0..<views).map { _ in XCUIElementSnapshot(.other, frame) })
+    for _ in 0..<5 { inner = XCUIElementSnapshot(.other, frame, children: [inner]) }
+    return XCUIElementSnapshot(.alert, frame, children: [inner])
+  })
+}
+
+do {
+  let f = Fixture()
+  let app = f.app([[f.live("W", full)]], [alerts(["Booking ended", "Card expired", "Card expired"], views: 700)])
+  let payload = f.runner(true).snapshotFast(app: app, options: options())
+  try emit(Sample(name: "oversized-alerts", calls: [], visitedTrees: [], nodes: payload.nodes,
+    openAlerts: payload.openAlerts, truncated: payload.truncated))
+}
+
+do {
+  let f = Fixture()
+  let root = alerts(["Booking ended"], views: 500)
+  let app = f.app([[f.live("W", full)]], [root, root])
+  let runner = f.runner(true)
+  runner.retainSnapshotTargets(runner.snapshotFast(app: app, options: options()).nodes!)
+  XCUIElementSnapshot.onLabelRead = { runner.now += 1 }
+  let started = runner.now
+  let result = runner.snapshotCandidateLabelProvenance(app: app, indices: [1], budgetMs: 100)
+  XCUIElementSnapshot.onLabelRead = {}
+  try emit(Sample(name: "alert-past-the-deadline", calls: [], visitedTrees: [],
+    provenanceDiagnostics: result.labelProvenanceDiagnostics, elapsedMs: runner.now - started))
+}
+
+struct SavedNode: Decodable {
+  struct Rect: Decodable { let x, y, width, height: Double }
+  let index: Int
+  let parentIndex: Int?
+  let type: String
+  let label, identifier, value: String?
+  let rect: Rect
+}
+
+let elementTypes = Dictionary(uniqueKeysWithValues: (0...82).compactMap { XCUIElement.ElementType(rawValue: $0) }
+  .map { (snapshotTypeName($0), $0) })
+
+func savedTree(_ nodes: [SavedNode], at index: Int = 0) -> XCUIElementSnapshot {
+  let node = nodes[index]
+  return XCUIElementSnapshot(elementTypes[node.type]!,
+    CGRect(x: node.rect.x, y: node.rect.y, width: node.rect.width, height: node.rect.height),
+    id: node.identifier ?? "", label: node.label ?? "", value: node.value,
+    children: nodes.filter { $0.parentIndex == index }.map { savedTree(nodes, at: $0.index) })
+}
+
+let saved = try JSONDecoder().decode([String: [SavedNode]].self, from: Data(#"""
+${JSON.stringify(Object.fromEntries(untitled.map((name) => [name, ownWords(untitledScreen(name).tree)])))}
+"""#.utf8))
+for (name, nodes) in saved.sorted(by: { $0.key < $1.key }) {
+  let f = Fixture()
+  let app = f.app([[f.live("W", savedTree(nodes).children[0].frame)]], Array(repeating: savedTree(nodes), count: 4))
+  let runner = f.runner(true)
+  let raw = runner.snapshotRaw(app: app, options: options(raw: true))
+  try emit(Sample(name: name + "-tree", calls: [], visitedTrees: [], nodes: raw.nodes))
+  let payload = runner.snapshotFast(app: app, options: options())
+  runner.retainSnapshotTargets(payload.nodes!)
+  let labels = name == "untitled-sheet" ? nil
+    : runner.snapshotCandidateLabelProvenance(app: app, indices: [11, 13], budgetMs: 2000)
+  try emit(Sample(name: name + "-listed", calls: [], visitedTrees: [], nodes: payload.nodes,
+    provenance: labels?.labelProvenance, provenanceDiagnostics: labels?.labelProvenanceDiagnostics,
+    openAlerts: payload.openAlerts))
+}
 `;
 }
 
@@ -487,10 +603,18 @@ type Sample = {
   nodes?: Array<Omit<NativeNode, 'ref'> & { index: number }>;
   diagnostics?: { viewport: number[]; viewportSource: string };
   provenance?: Array<{ index: number; labelSource: string }>;
-  provenanceDiagnostics?: { outcome: string; sampleCount: number };
+  provenanceDiagnostics?: {
+    outcome: string;
+    sampleCount: number;
+    nodeIndex?: number;
+    directLabelIndices: number[];
+    appAlertTwins?: number;
+  };
   complete?: boolean;
   keyboardVisible?: boolean;
   openAlerts?: number;
+  truncated?: boolean;
+  elapsedMs?: number;
 };
 
 const windowSource = 'first-nonempty-window';
@@ -713,7 +837,7 @@ test('production Swift viewport selection and traversal', async (t) => {
       assert.ok(sample.nodes?.some((node) => node.identifier === 'viewport-button'));
     },
   );
-  // The README: an early reading with an alert in front is not used, also when the alert has no name to list.
+  // The README: an early reading with an alert in front is not used, also when the alert has no name.
   for (const [overlay, open] of [
     ['alert', 1],
     ['sheet', 1],
@@ -733,5 +857,63 @@ test('production Swift viewport selection and traversal', async (t) => {
       assert.ok(fast!.nodes?.some((node) => node.label === 'Booking confirmed'));
     });
   }
+  // The README: while an alert or sheet of the app is open, only its own words count as present, also when it has no
+  // title. The core finds an alert only by its node, so the ordinary reading has to list it.
+  for (const name of untitled) {
+    const saved = untitledScreen(name);
+    await t.test(`${name}: the reader sends the saved tree again`, () => {
+      assert.deepEqual(row(`${name}-tree`).nodes, saved.tree);
+    });
+    await t.test(`${name}: the ordinary reading lists what is open`, () => {
+      const sample = byName.get(`${name}-listed`);
+      assert.deepEqual(sample?.nodes, saved.listed);
+      assert.equal(sample?.openAlerts, saved.openAlerts);
+    });
+  }
+  await t.test(
+    'untitled alerts: only for identical ones the runner says whose words "OK" are',
+    () => {
+      // As the runner answered on the device for this screen, one place further on in the list.
+      const different = row('untitled-alerts-different-listed');
+      assert.equal(different.provenance, undefined);
+      assert.deepEqual(different.provenanceDiagnostics, {
+        outcome: 'match-count-mismatch',
+        nodeIndex: 13,
+        directLabelIndices: [13],
+        deadlineExpired: false,
+        fieldMask: 0,
+        sampleCount: 1,
+      });
+      const identical = row('untitled-alerts-identical-listed');
+      assert.equal(identical.provenanceDiagnostics?.outcome, 'available');
+      assert.equal(identical.provenanceDiagnostics.appAlertTwins, 2);
+      assert.deepEqual(identical.provenance, [
+        { index: 11, labelSource: 'descendant' },
+        { index: 13, labelSource: 'direct' },
+      ]);
+    },
+  );
+  row('untitled-sheet-listed');
+  await t.test('an untitled alert past the end of a cut reading is counted and not listed', () => {
+    const alerts = (sample: Sample) =>
+      sample.nodes?.filter((node) => node.type === 'Element(7)').length;
+    const [first, last] = [row('long-alert-first'), row('long-alert-last')];
+    assert.deepEqual([first.truncated, first.openAlerts, alerts(first)], [true, 1, 1]);
+    assert.deepEqual([last.truncated, last.openAlerts, alerts(last)], [true, 1, 0]);
+  });
+  // Telling untitled alerts of one size apart keeps to the limits of the reading: 600 views, and the time a label
+  // check has.
+  await t.test('untitled alerts too large to compare are each listed', () => {
+    const { nodes = [], openAlerts, truncated } = row('oversized-alerts');
+    const listed = nodes.filter((node) => node.type === 'Element(7)').length;
+    assert.deepEqual([listed, openAlerts, truncated], [3, 3, false]);
+    for (const words of ['Booking ended', 'Card expired'])
+      assert.ok(nodes.some((node) => node.type === 'StaticText' && node.label === words));
+  });
+  await t.test('a label check stops reading an untitled alert when its time is up', () => {
+    const { provenanceDiagnostics, elapsedMs } = row('alert-past-the-deadline');
+    assert.equal(provenanceDiagnostics?.outcome, 'deadline');
+    assert.ok(elapsedMs! >= 100 && elapsedMs! < 110, `${elapsedMs} ms of 100`);
+  });
   assert.deepEqual([...byName.keys()], []);
 });

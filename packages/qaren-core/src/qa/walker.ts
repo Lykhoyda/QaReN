@@ -48,6 +48,8 @@ import {
   promptSignature,
   PressRetryEvidence,
   pressRetryDetail,
+  IOS_TAP_REFUSAL_WORDS,
+  iosTapRefusal,
   isFixedPressRetryDetail,
   KEYBOARD_CLOSED_FIRST,
   LATE_PRESS_PASS,
@@ -7727,10 +7729,11 @@ async function walkBlockScoped(
     }
     const reason = evidence.failure();
     report(reason);
+    const refusal = deps.platform === 'ios' ? iosTapRefusal(pressAct!.error) : undefined;
     const outcome = finishPress(
       item,
       attempt,
-      pressRetryDetail(reason, disposition, closedFirst),
+      pressRetryDetail(reason, disposition, closedFirst, refusal),
       reason,
     );
     return closedFirst ? withCause(outcome, 'keyboard_closed_first') : outcome;
@@ -10044,6 +10047,9 @@ async function walkBlockScoped(
                 deps.dismissKeyboard &&
                 !itemKeyboardAttempted &&
                 !keyboardAttempted &&
+                // Not `=== 'app'`: words on an app's page can read as a developer menu or launcher in front, and Expo's
+                // developer button only floats over the app. The scroll view there still takes the first touch.
+                before.screen.front !== 'dialog' &&
                 before.screen.keyboardVisible === true &&
                 element !== undefined &&
                 (selectionPressCandidate(element, before.screen) || scrollViewTakesIt)
@@ -13077,7 +13083,7 @@ export async function runPlan(
       // Late observations cannot rewrite closed Press explanations. Apply the declared input mask
       // when the run has a runtime input namespace, as the wire and receipt do.
       if (typeof reason === 'string' && isFixedPressRetryDetail(reason))
-        return currentInputs()?.redactDeclared(reason) ?? reason;
+        return currentInputs()?.redactDeclared(reason, IOS_TAP_REFUSAL_WORDS) ?? reason;
       return renderForRun(reason, privacy);
     };
     // Before any block or result is written: an open process gap gets its last read, and what it proves replaces the

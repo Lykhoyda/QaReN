@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { parsePlan, type Block } from '../../../dist/qa/plan.js';
 import { NativeCaptureError } from '../../../dist/qa/capture.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
+import { join as joinScreen, type DigestEntry, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import {
   runPlan,
@@ -35,7 +35,11 @@ type Button = string | { label: string; identifier: string };
 
 // The nodes the runner captured for the iOS notification prompt: a root Alert and its buttons, nothing else.
 // More than two buttons stack, as on the location prompt.
-function prompt(buttons: Button[] = [DENY, 'Allow'], title = NOTIFICATIONS): Screen {
+function prompt(
+  buttons: Button[] = [DENY, 'Allow'],
+  title = NOTIFICATIONS,
+  behind: DigestEntry[] = [],
+): Screen {
   const live = { enabled: true, hittable: true };
   const nodes = [
     {
@@ -59,7 +63,7 @@ function prompt(buttons: Button[] = [DENY, 'Allow'], title = NOTIFICATIONS): Scr
     })),
   ];
   return {
-    ...joinScreen(nodes, [], 'dialog'),
+    ...joinScreen(nodes, behind, 'dialog'),
     coverage: { native: 'complete', react: 'complete' },
   };
 }
@@ -182,6 +186,26 @@ test('a Tap on a prompt button goes to the runner by its label and passes on the
   assert.deepEqual(f.state.sent, [`button ${DENY}`]);
   assert.deepEqual(row.dialog, PROOF);
   assert.deepEqual(row.selector, { text: DENY });
+});
+
+// The iOS runner reports no keyboard under a prompt, so the open keyboard here is made up.
+test('a Tap on a prompt button over an open keyboard closes no keyboard of the app behind it', async () => {
+  const behind: DigestEntry = {
+    role: 'button',
+    text: DENY,
+    capabilities: { press: true, fill: false },
+    firstTouch: 'scroll-view',
+  };
+  const over = { ...prompt([DENY, 'Allow'], NOTIFICATIONS, [behind]), keyboardVisible: true };
+  const f = device((state) => (state.sent.length ? denied() : over));
+  f.deps.dismissKeyboard = async (context) => {
+    context.authorize();
+    f.state.sent.push('close the keyboard');
+    return 'js';
+  };
+  const outcome = await walk(f);
+  assert.deepEqual(f.state.sent, [`button ${DENY}`]);
+  assert.deepEqual(passedRow(outcome).dialog, PROOF);
 });
 
 for (const [name, title, buttons, label] of [

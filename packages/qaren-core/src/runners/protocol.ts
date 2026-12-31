@@ -45,6 +45,7 @@ export const REQUIRED_IOS_FEATURES = [
   'SYSTEM_ALERT_TITLE_V1',
   // A changed runner source alone is not rebuilt; requiring what it added is what rebuilds a stale one.
   'OPEN_ALERTS_V1',
+  'UNNAMED_ALERTS_V1',
 ] as const;
 
 export const REQUIRED_ANDROID_FEATURES = [

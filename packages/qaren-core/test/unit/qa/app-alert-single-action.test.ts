@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { appAlertInFront, join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
+import { runPlan, walkBlock, type ActResult } from '../../../dist/qa/walker.js';
+import { createWriter, resultForWalk } from '../../../dist/qa/wire.js';
+import { pageBehind, untitledReading } from '../../helpers/untitled-alerts.ts';
 import { inMock, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const phone = { x: 0, y: 0, width: 402, height: 874 };
@@ -184,6 +186,52 @@ test('a press on a two-button app alert keeps the unverified press rule and its 
   assert.equal(row?.unverifiedPress, true);
 });
 
+// Both replies as the iOS runner words them.
+for (const [name, buttons, tap, reply, refusal] of [
+  [
+    'identical two-button alerts whose second query ran out of time',
+    ['Discard', 'Save'],
+    'Discard',
+    'LIVE_HIT_UNPROVEN: deadline; native target activation unavailable; no tap was performed.',
+    'LIVE_HIT_UNPROVEN: deadline',
+  ],
+  [
+    "an alert's only button without an answer from the live hit read",
+    ['OK'],
+    'OK',
+    'LIVE_HIT_UNPROVEN: unavailable; the live hit read did not prove the target hittable and no tap was performed.',
+    'LIVE_HIT_UNPROVEN: unavailable',
+  ],
+] as const) {
+  test(`a Tap the iOS runner refused on ${name} fails once and names the reason`, async () => {
+    const open = sheet({ title: 'Discard draft?', buttons: [...buttons] });
+    const { f } = iosWalk(open, open);
+    f.deps.press = async (ref, context) => {
+      context.authorize();
+      f.actions.push(`press ${ref}`);
+      return { ok: false, proven: false, mutation: 'none', error: reply };
+    };
+    const ledger = await runPlan([plan(`1. Tap "${tap}"`)], f.deps);
+    const wire: string[] = [];
+    const exit = createWriter((line) => wire.push(line), 'refused-tap').result(
+      resultForWalk(ledger, 'lease'),
+    );
+    assert.deepEqual(f.actions, ['press @b0']);
+    assert.equal(exit, 1);
+    const seen = String(ledger.failure?.seen);
+    assert.match(seen, /^ACTION_OUTCOME_UNCERTAIN: /);
+    assert.ok(
+      seen.endsWith(
+        ` The iOS runner refused the Tap: ${refusal}. The original action was never sent.`,
+      ),
+      seen,
+    );
+    assert.equal(ledger.steps.at(-1)?.reason, seen);
+    assert.ok(wire.at(-1)?.includes(`${refusal}. `), wire.at(-1));
+    assert.doesNotMatch(JSON.stringify({ ledger, wire }), /native target activation|live hit read/);
+  });
+}
+
 for (const line of ['Dismiss the alert', 'Accept the alert']) {
   test(`"${line}" presses a lone OK once and passes when the alert closed`, async () => {
     const { f, strict } = iosWalk(sheet(ok), sheet(), { before: 1, after: 0 });
@@ -361,4 +409,106 @@ test('Double tap on the app behind no alert still sends its one double-tap press
   await walkBlock(plan('1. Double tap "Show error alert"'), f.deps);
   assert.deepEqual(f.actions, ['press @show']);
   assert.deepEqual(doubleTaps, [true]);
+});
+
+// The README's rules for an app alert name no title. iOS lists an alert or sheet without one by its node alone, and two
+// identical ones as one.
+for (const [name, on, line, sent, expected] of [
+  [
+    'a dialog line presses the only button',
+    'untitled-alerts-identical',
+    'Dismiss the alert',
+    1,
+    'pass',
+  ],
+  ['a Tap on its only button passes', 'untitled-alerts-identical', 'Tap "OK"', 1, 'pass'],
+  ['a Double tap is refused', 'untitled-alerts-identical', 'Double tap "OK"', 0, 'fail'],
+  [
+    'a Wait for text behind it names it',
+    'untitled-alerts-identical',
+    'Wait for "Table 3" to appear',
+    0,
+    'app-alert-in-front',
+  ],
+  [
+    'a dialog line leaves a sheet to the plan',
+    'untitled-sheet',
+    'Dismiss the alert',
+    0,
+    'app-alert-unanswered',
+  ],
+  ['a Tap on a sheet passes unverified', 'untitled-sheet', 'Tap "Share"', 1, 'unverified'],
+] as const) {
+  test(`without a title: ${name}`, async () => {
+    const { f, strict } = iosWalk(untitledReading(on), sheet(), { before: 1, after: 0 });
+    f.deps.readLabelProvenance = async (refs) =>
+      refs.map((ref) => ({ ref, labelSource: ref === '@e13' ? 'direct' : 'descendant' }));
+    const outcome = await walkBlock(plan(`1. ${line}`), f.deps);
+    const row = outcome.rows.find((r) => r.line === 1);
+    assert.equal(f.actions.length, sent);
+    assert.equal(
+      outcome.failure?.subreason ?? (row?.unverifiedPress ? 'unverified' : row?.outcome),
+      expected,
+    );
+    assert.deepEqual(outcome.refusal, line.startsWith('Double tap') ? doubleTapRefusal : undefined);
+    if (expected === 'pass') assert.deepEqual([f.actions, strict], [['press @e13'], [true]]);
+  });
+}
+
+// The README: a Scroll until does not count a target behind the alert as found, and an Expect field line that still finds
+// its control there at the deadline is unsure.
+for (const [name, line, sent, reason] of [
+  [
+    'a Scroll until does not take a text behind it as found',
+    'Scroll down until "Table 3"',
+    6,
+    '"Table 3" did not come into view after 6 scrolls; target visibility: present-but-unavailable',
+  ],
+  [
+    'an Expect field outside its box is unsure',
+    'Expect field "qa-al-show" on screen',
+    0,
+    'FIELD_PRESENCE_UNSURE: covered; reads=30; elapsed_ms=15000; budget_ms=15000',
+  ],
+] as const) {
+  test(`without a title: ${name}`, async () => {
+    const { f } = iosWalk(untitledReading('untitled-alerts-identical'), sheet());
+    const outcome = await walkBlock(plan(`1. ${line}`), f.deps);
+    assert.deepEqual(f.actions, Array(sent).fill('scroll down'));
+    assert.equal(outcome.block.outcome, 'fail');
+    assert.equal([outcome.rows.at(-1)?.reason ?? ''].flat().join(''), reason);
+
+    const { f: page } = iosWalk(pageBehind('untitled-alerts-identical'), sheet());
+    const open = await walkBlock(plan(`1. ${line}`), page.deps);
+    assert.equal(open.block.outcome, 'pass');
+    assert.deepEqual(page.actions, []);
+  });
+}
+
+test('without titles: the words of two different stacked alerts both count as present, and a Tap on their "OK" is refused unsent', async () => {
+  const walk = async (line: string) => {
+    const { f } = iosWalk(untitledReading('untitled-alerts-different'), sheet());
+    // The runner's own answer for this screen on an iOS 27.2 simulator: it found two such buttons.
+    f.deps.readLabelProvenance = async (_refs, _deadline, report) => {
+      report?.({
+        outcome: 'match-count-mismatch',
+        requested: true,
+        nodeIndex: 13,
+        directLabelIndices: [13],
+        deadlineExpired: false,
+        differedFields: [],
+        sampleCount: 1,
+      });
+      return undefined;
+    };
+    return { outcome: await walkBlock(plan(`1. ${line}`), f.deps), sent: f.actions };
+  };
+  for (const words of ['Your table is ready', 'Your drink is ready']) {
+    const { outcome } = await walk(`Wait for "${words}" to appear`);
+    assert.equal(outcome.rows.at(-1)?.outcome, 'pass', words);
+  }
+  const { outcome, sent } = await walk('Tap "OK"');
+  assert.deepEqual(sent, []);
+  const reason = [outcome.rows.at(-1)?.reason ?? ''].flat().join('');
+  assert.match(reason, /^TARGET_AMBIGUOUS: candidate label provenance was unavailable/);
 });

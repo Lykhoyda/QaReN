@@ -102,7 +102,11 @@ See the [Android runner provisioning contract](https://github.com/Lykhoyda/QaReN
 qaren update [--check] [--force] [--link] [--verbose] [--json]
 ```
 
-Run from the QaReN checkout root. It refuses a checkout with local changes, a detached HEAD
+Run from the root of the clone you installed from. It builds only where the source installer has
+marked the clone (`qaren.sourceInstall` in its own Git settings). For a checkout you keep beside a
+release install, run `git pull` and `bash scripts/install-qaren-from-source.sh` there once; in a fork
+whose installer script does not set the mark, run `git config --local qaren.sourceInstall true`.
+It refuses a checkout with local changes, a detached HEAD
 or no upstream, fast-forwards with `git pull --ff-only`, then rebuilds and reinstalls qaren
 through the source installer. It prints a timed line for each phase (preflight, pull, build,
 verify, install, link), the versions and commits before and after, the pulled commits, and
@@ -118,7 +122,7 @@ and `qaren update` exits 1 with error kind `cancelled`. The installer is asked t
 it can put back a runtime it was replacing; it is killed if it is still running 10 seconds later.
 A second Ctrl-C does not cut this short.
 
-Outside a checkout it compares the binary with the latest GitHub release, lists its notes (also
+In any other folder it compares the binary with the latest GitHub release, lists its notes (also
 when the binary is current) and
 the commands that update the plugin in Claude Code, Codex and Cursor, then exits 2 (0 with
 `--check`, outcome `unknown` when the release could not be read); `QAREN_OFFLINE=1` skips

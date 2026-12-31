@@ -1,8 +1,12 @@
 use crate::adapters::{android, ios, pnpm};
 use crate::buildplan::FolderRule;
 use crate::commands::prepare::missing_android_sdk;
+use crate::commands::update::process::CLONE_SELECTING_ENV;
 use crate::commands::update::release::ONE_COMMAND_INSTALL;
-use crate::commands::update::{dev_version, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST};
+use crate::commands::update::{
+    dev_version, source_mark, SourceMark, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST,
+    SOURCE_MARK_QUESTION,
+};
 use crate::config::{AndroidConfig, CheckConfig, DEFAULT_CONFIG_PATH};
 use crate::exec::{CmdSpec, Runner};
 use crate::scenario::Platform;
@@ -270,7 +274,7 @@ pub fn doctor(
         },
     ];
     if matches!(manager, Ok(crate::package_manager::Manager::Pnpm)) {
-        checks.push(pnpm_source(runner, &app_root));
+        checks.push(pnpm_source(runner, &app_root, qaren_home));
     }
     checks.extend(android_checks(
         runner,
@@ -983,7 +987,7 @@ fn tool(
     )
 }
 
-fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
+fn pnpm_source(runner: &mut dyn Runner, project_root: &Path, qaren_home: &Path) -> Check {
     let detail = pnpm::source_detail(runner);
     if pnpm::source(runner).is_none() {
         return Check::warn(
@@ -992,17 +996,70 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
             "put an installed pnpm executable on PATH",
         );
     }
-    let spec = pnpm::group_probe_spec(project_root)
+    // pnpm is tried outside the app, in a folder that holds only what QaReN writes. The empty workspace file ends
+    // pnpm's search upward.
+    use std::os::unix::fs::DirBuilderExt;
+    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    let folder = qaren_home.join(format!("pnpm-probe-{}-{nanos}", std::process::id()));
+    let warn = |detail: &str, problem: String, fix: &str| Check::warn("pnpm-source", format!("{detail}; {problem}"), fix);
+    let home_fix = "make sure the QaReN home exists and is writable, then re-run qaren doctor";
+    let version = match crate::package_manager::pnpm_named(project_root) {
+        Ok(version) => version,
+        Err(reason) => {
+            return warn(&detail, format!("pnpm was not tested: {reason}"), "fix that package.json, then re-run qaren doctor")
+        }
+    };
+    let mut package = serde_json::json!({ "private": true });
+    if let Some(version) = &version {
+        package["packageManager"] = format!("pnpm@{version}").into();
+    }
+    let cannot = |e: std::io::Error| format!("pnpm was not tested: cannot prepare {}: {e}", folder.display());
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+        return warn(&detail, cannot(e), home_fix);
+    }
+    let probed = std::fs::write(folder.join("package.json"), package.to_string())
+        .and_then(|()| std::fs::write(folder.join("pnpm-workspace.yaml"), ""))
+        .map(|()| pnpm_probe(runner, &folder, version.is_some()));
+    // The folder goes before the answer is judged, and a removal that failed only adds to what the answer says.
+    let removed = std::fs::remove_dir_all(&folder);
+    let mut check = match probed {
+        Ok(probe) => pnpm_row(probe, version.is_some(), detail),
+        Err(e) => warn(&detail, cannot(e), home_fix),
+    };
+    if let Some(e) = removed.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound) {
+        let remove = "remove that folder, then re-run qaren doctor";
+        check.status = Status::Warn;
+        check.detail += &format!("; the test folder {} was not removed: {e}", folder.display());
+        check.fix = Some(check.fix.map_or(remove.into(), |fix| format!("{fix}; also {remove}")));
+    }
+    check
+}
+
+fn pnpm_probe(runner: &mut dyn Runner, folder: &Path, named: bool) -> pnpm::GroupProof {
+    let mut spec = pnpm::group_probe_spec(folder)
         .env("COREPACK_ENABLE_NETWORK", "0")
         .env("COREPACK_ENABLE_AUTO_PIN", "0");
-    let probe = pnpm::prove_group(runner, &spec, 1, spec.timeout_seconds);
+    // Without the setting Corepack takes a version from the folders above. A named version needs it unset, also when
+    // the caller's environment has it, or Corepack ignores that version too.
+    if !named {
+        spec = spec.env("COREPACK_ENABLE_PROJECT_SPEC", "0");
+    } else {
+        spec = spec.env_remove("COREPACK_ENABLE_PROJECT_SPEC");
+    }
+    pnpm::prove_group(runner, &spec, 1, spec.timeout_seconds)
+}
+
+fn pnpm_row(probe: pnpm::GroupProof, named: bool, mut detail: String) -> Check {
+    if !named {
+        detail.push_str("; the app names no pnpm version, so this computer's default pnpm was tested");
+    }
     let output = &probe.attempts[0].output;
     match probe.outcome {
         pnpm::GroupOutcome::Proved => Check::pass("pnpm-source", detail),
         pnpm::GroupOutcome::Unproven => Check::warn(
             "pnpm-source",
             format!("{detail}; PNPM_PROCESS_GROUP_UNSUPPORTED: exec did not prove process-group preservation ({})", output.summary()),
-            pnpm::GROUP_FIX,
+            format!("qaren check tests the app's own pnpm before it builds; if that refuses, {}", pnpm::GROUP_FIX),
         ),
         pnpm::GroupOutcome::NoTerminal(ref reason) => Check::warn(
             "pnpm-source",
@@ -1456,7 +1513,7 @@ fn evaluate_path(hits: &[PathBuf], exe: Option<&Path>, runtime_root: &Path) -> C
 
 fn installed_build(exe: Option<&Path>, runtime_root: &Path, path_first: Option<&Path>) -> Check {
     let reinstall = format!(
-        "reinstall: `{INSTALL}`, without the full plugin `{ONE_COMMAND_INSTALL}`, or `qaren update` from a checkout"
+        "reinstall: `{INSTALL}`, without the full plugin `{ONE_COMMAND_INSTALL}`, or `qaren update` from the root of the clone you installed from"
     );
     let Some(exe) = exe else {
         return Check::fail(
@@ -1516,7 +1573,7 @@ fn installed_build(exe: Option<&Path>, runtime_root: &Path, path_first: Option<&
         None => Check::warn(
             "installed-build",
             format!("development binary {}; no installed build", exe.display()),
-            format!("install with `{INSTALL}` or `qaren update` from a checkout"),
+            format!("install with `{INSTALL}` or `qaren update` from the root of the clone you installed from"),
         ),
     }
 }
@@ -1575,11 +1632,24 @@ fn source_checkout(runner: &mut dyn Runner, cwd: &Path) -> Check {
     if !cwd.join(INSTALLER).is_file() || !manifest.is_file() {
         return Check::skip("source-checkout", "not in a QaReN checkout");
     }
+    let in_this_clone = |label: &str, args: &[&str]| {
+        CLONE_SELECTING_ENV.iter().fold(
+            CmdSpec::new(label, "git", args, 10).cwd(cwd),
+            |spec, key| spec.env_remove(key),
+        )
+    };
+    let mark = runner.run(&in_this_clone("git-source-mark", &SOURCE_MARK_QUESTION));
+    if source_mark(mark.exit_code, &mark.stdout) != SourceMark::Set {
+        return Check::skip(
+            "source-checkout",
+            "this folder is not marked as a QaReN source install",
+        );
+    }
     let version = serde_json::from_str::<serde_json::Value>(&read(&manifest))
         .ok()
         .and_then(|json| json.get("version")?.as_str().map(str::to_string))
         .unwrap_or_else(|| "unknown".to_string());
-    let head = runner.run(&CmdSpec::new("git-head", "git", &DEV_COMMIT, 10).cwd(cwd));
+    let head = runner.run(&in_this_clone("git-head", &DEV_COMMIT));
     let (head, version) = if head.ok() {
         let head = head.stdout.trim().to_string();
         let version = dev_version(&version, &head);
@@ -2707,7 +2777,7 @@ mod tests {
             .environment
             .insert("PATH".into(), entry.parent().unwrap().display().to_string());
         runner.expect_run("QAREN_PNPM_LAUNCH_GROUP", CmdOutput::failed(1, ""));
-        let check = pnpm_source(&mut runner, &scratch.0);
+        let check = pnpm_source(&mut runner, &scratch.0, &scratch.0);
         assert_eq!(check.status, Status::Warn);
         assert!(check.detail.contains("PNPM_PROCESS_GROUP_UNSUPPORTED"));
         assert!(check.detail.contains(entry.to_str().unwrap()));
@@ -2739,7 +2809,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let check = pnpm_source(&mut runner, &scratch.0);
+        let check = pnpm_source(&mut runner, &scratch.0, &scratch.0);
         assert_eq!(check.status, Status::Warn);
         assert!(check.detail.contains("PNPM_PROBE_TIMED_OUT"));
         assert!(check.detail.contains("30056"));
@@ -2757,6 +2827,61 @@ mod tests {
         assert!(runner.calls[0]
             .env
             .contains(&("COREPACK_ENABLE_AUTO_PIN".into(), "0".into())));
+    }
+
+    #[test]
+    fn pnpm_source_says_which_pnpm_it_tested() {
+        const DEFAULT: &str =
+            "the app names no pnpm version, so this computer's default pnpm was tested";
+        for (package, home, tested_default) in [
+            (r#"{"name":"app"}"#, "home", true),
+            (r#"{"packageManager":"pnpm@11.5.2"}"#, "home", false),
+            (r#"{"packageManager":"pnpm@11.5.2"}"#, "missing", false),
+        ] {
+            let scratch = Scratch::new("pnpm-source-version");
+            let entry = scratch.exe("bin/pnpm");
+            scratch.file("app/package.json", package);
+            scratch.dir("home");
+            let mut runner = MockRunner::new();
+            runner
+                .environment
+                .insert("PATH".into(), entry.parent().unwrap().display().to_string());
+            runner.expect_run(
+                "QAREN_PNPM_LAUNCH_GROUP",
+                CmdOutput::success("qaren-pnpm-group-ok\n"),
+            );
+            let check = pnpm_source(&mut runner, &scratch.path("app"), &scratch.path(home));
+            if home == "missing" {
+                assert_eq!(check.status, Status::Warn);
+                assert!(
+                    check.detail.contains("pnpm was not tested"),
+                    "{}",
+                    check.detail
+                );
+                assert_eq!(
+                    check.fix.as_deref(),
+                    Some(
+                        "make sure the QaReN home exists and is writable, then re-run qaren doctor"
+                    )
+                );
+                assert!(runner.calls.is_empty());
+                assert!(!scratch.path("missing").exists());
+                continue;
+            }
+            assert_eq!(check.status, Status::Pass, "{}", check.detail);
+            assert_eq!(
+                check.detail.contains(DEFAULT),
+                tested_default,
+                "{}",
+                check.detail
+            );
+            let project_spec = runner.calls[0]
+                .env
+                .iter()
+                .find(|(key, _)| key == "COREPACK_ENABLE_PROJECT_SPEC")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(project_spec, tested_default.then_some("0"));
+        }
     }
 
     fn df(available_kb: u64) -> CmdOutput {
@@ -3775,18 +3900,56 @@ mod tests {
         s.file(INSTALLER, "");
         s.file(PLUGIN_MANIFEST, r#"{"version":"2.0.0"}"#);
         let mut runner = MockRunner::new();
+        runner.expect_run("qaren.sourceInstall", CmdOutput::success("true\n"));
         runner.expect_run(
             "rev-parse --short=12 HEAD",
             CmdOutput::success("abcdef123456\n"),
         );
         let check = source_checkout(&mut runner, &s.0);
         assert_eq!(check.status, Status::Warn, "{check:?}");
+        // Both reads stay in this folder's clone, whatever the environment points Git at.
+        assert_eq!(runner.calls.len(), 2, "{:?}", runner.calls);
+        for call in &runner.calls {
+            for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+                assert!(
+                    call.unset.iter().any(|unset| unset == key),
+                    "{key}: {call:?}"
+                );
+            }
+        }
         assert!(
             check.detail.contains(&format!(
                 "is version 2.0.0-dev.abcdef123456; this binary is {VERSION}"
             )),
             "{}",
             check.detail
+        );
+    }
+
+    // Intent: doctor uses update's rule, so its source-checkout row asks for the mark first.
+    #[test]
+    fn an_unmarked_folder_is_skipped_before_its_commit_is_read() {
+        let folder = crate::test_tmp::TestDir::new("qaren-doctor-unmarked");
+        for (path, content) in [(INSTALLER, ""), (PLUGIN_MANIFEST, r#"{"version":"2.0.0"}"#)] {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let mut runner = MockRunner::new();
+        runner.expect_run("qaren.sourceInstall", CmdOutput::failed(1, ""));
+        let check = source_checkout(&mut runner, &folder);
+        assert_eq!(check.status, Status::Skip, "{check:?}");
+        assert_eq!(
+            check.detail,
+            "this folder is not marked as a QaReN source install"
+        );
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|call| call.args.iter().any(|arg| arg == "rev-parse")),
+            "{:?}",
+            runner.calls
         );
     }
 
