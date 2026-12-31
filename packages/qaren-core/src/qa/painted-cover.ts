@@ -117,9 +117,11 @@ interface Judged {
   covers: Element[];
   // Views the picture showed to hide nothing of their own.
   clear: Element[];
+  // Those of them that a word of the list shows through.
+  seeThrough: Element[];
 }
 
-const NOTHING: Judged = { covers: [], clear: [] };
+const NOTHING: Judged = { covers: [], clear: [], seeThrough: [] };
 const judgedLists = new WeakMap<Screen, Map<Element, Judged>>();
 
 function judge(list: Element, screen: Screen): Judged {
@@ -135,9 +137,11 @@ function judge(list: Element, screen: Screen): Judged {
   const views = foreignViews(list, screen);
   const covers: Element[] = [];
   const clear: Element[] = [];
+  const seeThrough: Element[] = [];
   for (const view of views) {
     const under = held(view, missing);
     const shows = held(view, words).length > under.length;
+    if (shows) seeThrough.push(view);
     // One missing word can be a row that is still empty.
     if (!shows && places(under) < 2) continue;
     // A page background holds what a smaller cover hides, and is not blamed for it. A list is, for what its own rows
@@ -156,7 +160,7 @@ function judge(list: Element, screen: Screen): Judged {
       );
     (hides ? covers : clear).push(view);
   }
-  const judged = { covers, clear };
+  const judged = { covers, clear, seeThrough };
   lists.set(list, judged);
   return judged;
 }
@@ -206,11 +210,51 @@ const sameView = (a: Element, b: Element): boolean =>
   a.testID === b.testID &&
   sameRect(elementFrame(a), elementFrame(b));
 
-/** A list and a view over it as a later read lists them, both in place. */
-export function pairNow([list, view]: ListView, screen: Screen): ListView | undefined {
-  const now = screen.elements.find((other) => isScrollContainer(other) && sameView(list, other));
-  const over = now && foreignViews(now, screen).find((other) => sameView(view, other));
-  return over && [now, over];
+const inSamePlace = (a: Element, b: Element): boolean => {
+  const [parent] = ancestorsOf(a);
+  const [other] = ancestorsOf(b);
+  return sameView(a, b) && !!parent && !!other && sameView(parent, other);
+};
+
+/** Words that a reading without a picture listed, with each view that may have hidden them there. */
+export interface EarlySighting {
+  on: Screen;
+  over: readonly ListView[];
+}
+
+// A view as a later read lists it. Full-screen views without a testID look alike, so when their number has changed, it is
+// not known which of them is still there.
+function viewNow(view: Element, before: Screen, now: Screen): Element | undefined {
+  const alike = before.elements.filter((other) => inSamePlace(view, other));
+  const still = now.elements.filter((other) => inSamePlace(view, other));
+  return still.length === alike.length ? still[alike.indexOf(view)] : undefined;
+}
+
+/** Each view of a sighting with its list as a later read lists them, or undefined for one not known to be in place. */
+export const viewsNow = ({ on, over }: EarlySighting, screen: Screen): (ListView | undefined)[] =>
+  over.map(([list, view]) => {
+    const now = viewNow(list, on, screen);
+    const still = now && viewNow(view, on, screen);
+    return still && foreignViews(now, screen).includes(still) ? [now, still] : undefined;
+  });
+
+/**
+ * What a later read tells of the words of a sighting; `gone` when it lists them no more. They count as `hidden` when its
+ * picture shows one of the views to be a cover, or when one has gone as well, since that one may have been a cover. They
+ * were `shown` when they are gone and the list shows through every view. Any other read tells nothing.
+ */
+export function judgeSighting(
+  sighting: EarlySighting,
+  gone: boolean,
+  screen: Screen,
+): 'shown' | 'hidden' | undefined {
+  const views = viewsNow(sighting, screen);
+  const hides = (pair: ListView | undefined): boolean =>
+    pair ? coversByPicture(pair[0], screen).includes(pair[1]) : gone;
+  if (views.some(hides)) return 'hidden';
+  const shows = (pair: ListView | undefined): boolean =>
+    !!pair && judge(pair[0], screen).seeThrough.includes(pair[1]);
+  return gone && views.every(shows) ? 'shown' : undefined;
 }
 
 /**
@@ -231,13 +275,7 @@ export function keepCovers(from: Screen, to: Screen): void {
     const inPlace = alike.filter((other) => sameRect(elementFrame(other), elementFrame(list)));
     for (const other of inPlace.length ? inPlace : alike) {
       const still = foreignViews(other, to).filter(
-        (view) =>
-          !judgedOn(view, other, to) &&
-          covers.some((cover) => {
-            const [parent] = ancestorsOf(cover);
-            const [now] = ancestorsOf(view);
-            return sameView(cover, view) && !!parent && !!now && sameView(parent, now);
-          }),
+        (view) => !judgedOn(view, other, to) && covers.some((cover) => inSamePlace(cover, view)),
       );
       if (still.length) kept.set(other, [...(kept.get(other) ?? []), ...still]);
     }

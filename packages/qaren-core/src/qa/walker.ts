@@ -189,7 +189,7 @@ import {
 } from './screen.js';
 import { clip, sameRect } from './native-presence.js';
 import { CoverLook, type UnjudgedReason } from './cover-look.js';
-import { dropPaint, type ListView } from './painted-cover.js';
+import { dropPaint, judgeSighting, type EarlySighting } from './painted-cover.js';
 import {
   type Resolution,
   type CentreCoverageDiagnostic,
@@ -205,7 +205,6 @@ import {
   questionIds,
   scrollPictureRule,
   afterTapPictureRule,
-  hidNothing,
   waitPictureRule,
   type PictureRule,
   elementSelector,
@@ -1346,12 +1345,10 @@ export interface WalkSequence {
   screenSince?: number;
   // The first reading after a Tap's send that showed the words of the quoted Wait right after it, or a later one
   // without the views that were over them in the first.
-  seenAfterTap?: {
+  seenAfterTap?: EarlySighting & {
     item: Item & { kind: 'wait' };
     selector: Selector | undefined;
     afterMs: number;
-    // Android: each view that may have hidden the words in that reading, with its list.
-    over: ListView[];
   };
   // Authorized dispatches a top-level plan item made for its own action that reached or may have
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
@@ -2256,6 +2253,8 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
+      // Not every read of a Wait is one it decides on, and any of them can tell that a view hid its words.
+      if (step?.kind === 'wait') sightingOn(step, latest);
       const observation = {
         screen: latest,
         timing,
@@ -2585,7 +2584,7 @@ async function walkBlockScoped(
       if (item.target.quoted === undefined) return undefined;
       const rule = waitPictureRule(item.target);
       const seen = seenFor(item);
-      return seen ? afterTapPictureRule(rule, seen.over) : rule;
+      return seen ? afterTapPictureRule(rule, seen) : rule;
     }
     return item.kind === 'scroll' && item.until
       ? scrollPictureRule(item.until, item.direction)
@@ -2898,6 +2897,19 @@ async function walkBlockScoped(
       ? seen
       : undefined;
   };
+  // The early reading a Wait may count on this read, which lists its words no more. Once a read tells that a view hid
+  // them, no later read of the step brings that reading back, also when the view has turned see-through since.
+  const sightingOn = (
+    item: Item & { kind: 'wait' },
+    screen: Screen,
+  ): WalkSequence['seenAfterTap'] => {
+    const seen = seenFor(item);
+    const { quoted } = item.declared ?? item.target;
+    if (!seen || quoted === undefined) return undefined;
+    const tells = judgeSighting(seen, wordsLeft(quoted, screen), screen);
+    if (tells === 'hidden') sequence.seenAfterTap = undefined;
+    return tells === 'shown' ? seen : undefined;
+  };
   const watchNext = (item: Item, before: Screen) => {
     const next =
       block.items[block.items.indexOf(item) + 1] ??
@@ -2937,6 +2949,7 @@ async function walkBlockScoped(
               ? exactSelector(next.target)
               : found && (found.id === quoted ? found : { text: quoted }),
             afterMs: deps.now() - sentAt,
+            on: screen,
             over,
           };
         }
@@ -8635,13 +8648,8 @@ async function walkBlockScoped(
           let hiddenPresent = false;
           // The native wrapper the passing observation counted for a React-only field (wrapperPresence).
           let wrapperPresent: Element | undefined;
-          const seen = seenFor(item);
-          // The passing observation no longer shows the words; a reading after the Tap did.
-          let counted = false;
-          const seenEarlier = ({ screen }: Observation): boolean =>
-            seen !== undefined &&
-            wordsLeft((item.declared ?? item.target).quoted!, screen) &&
-            hidNothing(seen.over, screen);
+          // The passing observation no longer shows the words; this reading after the Tap did.
+          let counted: WalkSequence['seenAfterTap'];
           let absent = 0;
           let observations = 0;
           let reactOnlyObservations = 0;
@@ -8657,10 +8665,10 @@ async function walkBlockScoped(
               if (
                 error instanceof ResolutionError &&
                 error.code === 'REPLAY_SELECTOR' &&
-                seenEarlier(s)
+                (counted = sightingOn(item, s.screen))
               ) {
                 observation = s;
-                return (counted = true);
+                return true;
               }
               if (
                 !(error instanceof ResolutionError) ||
@@ -8677,7 +8685,7 @@ async function walkBlockScoped(
             unsure = observed.unsure === true;
             hiddenPresent = observed.hidden === true;
             wrapperPresent = observed.wrapper;
-            if (!observed.found && seenEarlier(observation)) return (counted = true);
+            if (!observed.found && (counted = sightingOn(item, observation.screen))) return true;
             targetPending = !observed.found && item.target.quoted !== undefined;
             observations += 1;
             if (!observed.found && reactOnlyTarget(item.target, observation.screen))
@@ -9007,7 +9015,7 @@ async function walkBlockScoped(
             ...(shot ? { screenshot: shot } : {}),
             ...(cover ? { coverUnproven: cover } : {}),
             ...(alreadyThere ? { reason: ALREADY_ON_SCREEN_REASON } : {}),
-            ...(counted ? { reason: seenAfterTapReason(seen!.afterMs) } : {}),
+            ...(counted ? { reason: seenAfterTapReason(counted.afterMs) } : {}),
             // A hidden pass stores the testID it counted, so a saved block replays under the same rule.
             ...(hiddenPresent
               ? { ...stored({ id: item.target.quoted! }), reason: redact(HIDDEN_PRESENT_REASON) }
@@ -9018,7 +9026,7 @@ async function walkBlockScoped(
                     reason: redact(WRAPPER_PRESENT_REASON),
                   }
                 : counted
-                  ? stored(seen!.selector)
+                  ? stored(counted.selector)
                   : targetSelector(item.target, observation)),
             // Last: a patched save writes this row back, so a line in words keeps its saved selector, or none if private.
             ...(item.stored ? { selector: stored(item.stored).selector } : {}),

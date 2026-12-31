@@ -105,11 +105,12 @@ import { clip, holds, HOLDS_SLACK, sameRect } from './native-presence.js';
 import {
   coversByPicture,
   hiddenBy,
+  type EarlySighting,
   type ListView,
   nearestList,
-  pairNow,
   viewHolds,
   viewsInDoubt,
+  viewsNow,
   withoutPaint,
 } from './painted-cover.js';
 import { literalCarriers } from './rendered-text.js';
@@ -3965,25 +3966,18 @@ export function waitPictureRule(target: Target): PictureRule {
 
 /**
  * A Wait whose words a reading right after the Tap listed under views in doubt. That reading had no picture, so once the
- * words are gone a later picture tells whether those views hide their list.
+ * words are gone a later picture tells whether the list shows through those views.
  */
-export function afterTapPictureRule(rule: PictureRule, over: readonly ListView[]): PictureRule {
+export function afterTapPictureRule(rule: PictureRule, sighting: EarlySighting): PictureRule {
   return {
     ...rule,
     doubts: (screen) => {
       const doubts = rule.doubts(screen);
       if (doubts.length) return doubts;
-      return over.map((pair) => pairNow(pair, screen)).filter((pair) => pair !== undefined);
+      return viewsNow(sighting, screen).filter((pair) => pair !== undefined);
     },
   };
 }
-
-// A view that left with the words may have been a cover.
-export const hidNothing = (over: readonly ListView[], screen: Screen): boolean =>
-  over.every((pair) => {
-    const now = pairNow(pair, screen);
-    return now !== undefined && !coversByPicture(now[0], screen).includes(now[1]);
-  });
 
 export function scrollPictureRule(target: Target, direction: ScrollDirection): PictureRule {
   const listOn = (screen: Screen): Element | undefined => {

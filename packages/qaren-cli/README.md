@@ -6725,11 +6725,14 @@ hid the words during the early reading: on an iOS development build the row is m
 an unchecked cover; on Android and in installed apps only the row's sentence tells, and
 the pull request comment hides that sentence. Words in an Android list are the exception.
 When a [view that may lie over the list](#views-over-an-android-list) held them in the
-early reading, the Wait takes a picture once it looks itself. The words do not count when
-the picture shows that the view hides the list, or when the view has left as well. They
-count when the list shows through the view, or when the picture gives no answer. Words
-that come by themselves between QaReN's last reading before the Tap and the Tap count as
-the Tap's; that gap can reach 10 s.
+early reading, the Wait takes a picture once it looks itself. The words count only when
+that picture shows other words of the list through the view. Until then the Wait keeps
+looking. Once a picture shows that the view hides the list, or once the view has left as
+well, that reading no longer counts, also when the view turns see-through later. So a
+message that really was in view behind an empty view is missed when QaReN
+[takes no picture](#views-over-an-android-list) in that run or the picture gives no
+answer. Words that come by themselves between QaReN's last reading before the Tap and
+the Tap count as the Tap's; that gap can reach 10 s.
 
 Waits poll unresolved text as not yet present and end with `VISIBILITY_UNSURE`
 when the final evidence remains unsure. Initial captures, polling captures and

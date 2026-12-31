@@ -237,7 +237,7 @@ class QaHierarchyInstrumentedTest {
         )
     }
 
-    // The tabs and the picture have an accessibility label only, and an input holds a value.
+    // A raised tab has a description beside its text. The picture has a description only, and an input holds a value.
     @Test
     fun aReadTellsTextThatIsPaintedFromAccessibilityLabelsAndValues() {
         launchPaintOrderFixture()
