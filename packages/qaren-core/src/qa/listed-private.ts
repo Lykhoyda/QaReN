@@ -163,14 +163,16 @@ export interface ListedSpan {
   value: string;
 }
 
+// Whether the word at the character before this index goes on at it.
+const goesOn = ({ chars, words, gaps }: Folded, index: number): boolean =>
+  index > 0 && index < chars.length && words[index - 1] && words[index] && !gaps[index];
+
 // Up to four letters match as a whole word with an optional final "s"; longer texts match anywhere.
 export function listedSpans(text: string, listed: readonly string[]): ListedSpan[] {
   if (!listed.length || !text) return [];
-  const { chars, starts, ends, words, gaps } = fold(text);
+  const folded = fold(text);
+  const { chars, starts, ends } = folded;
   const joined = chars.join('');
-  // Whether the word at the character before this index goes on at it.
-  const goesOn = (index: number): boolean =>
-    index > 0 && index < chars.length && words[index - 1] && words[index] && !gaps[index];
   return listed.flatMap((value) => {
     const entry = entryOf(value);
     if (!joined.includes(entry.chars.join(''))) return [];
@@ -179,9 +181,9 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
       if (!entry.chars.every((char, i) => chars[from + i] === char)) continue;
       let to = from + entry.chars.length;
       if (entry.wholeWord) {
-        if (entry.words[0] && goesOn(from)) continue;
-        if (entry.words.at(-1) && goesOn(to)) {
-          if (chars[to] !== 's' || goesOn(to + 1)) continue;
+        if (entry.words[0] && goesOn(folded, from)) continue;
+        if (entry.words.at(-1) && goesOn(folded, to)) {
+          if (chars[to] !== 's' || goesOn(folded, to + 1)) continue;
           to += 1;
         }
       }
@@ -189,6 +191,27 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
     }
     return spans;
   });
+}
+
+// The start of a line as far as it goes on with a listed text that began in the text before it, and the first words of a
+// listed text that the line ends with, that text included. One space follows them for the break, so blank lines do not add up.
+// open_start in listed.rs finds them by the same rule.
+export function lineEdges(open: string, line: string, names: readonly string[]): [string, string] {
+  const text = open + line;
+  const over = listedSpans(open && text, names).filter(({ start }) => start < open.length);
+  const folded = fold(names.length ? text : '');
+  const { chars, starts, ends } = folded;
+  const end = chars.length - Number(chars.at(-1) === ' ');
+  let first = text.length;
+  for (const { chars: name } of names.map(entryOf))
+    for (const [size, char] of name.entries()) {
+      const at = end - size;
+      if (!size || char !== ' ' || name.some((a, i) => i < size && a !== chars[at + i])) continue;
+      if (goesOn(folded, at) && entryOf(name.slice(0, size).join('')).wholeWord) continue;
+      first = Math.min(first, starts[at]);
+    }
+  const on = Math.max(0, ...over.map(({ end }) => end - open.length));
+  return [line.slice(0, on), first < text.length ? `${text.slice(first, ends[end - 1])} ` : ''];
 }
 
 // Every text the read reports for a view that has any part on screen. A view React alone reports has no position.

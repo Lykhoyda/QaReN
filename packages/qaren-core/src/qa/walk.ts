@@ -63,6 +63,7 @@ import {
 } from '../domain/cancellation.js';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -249,27 +250,41 @@ export const makeRequestFaultSession = (
 ): RequestFaultSession =>
   new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
 
+const WITHHELD_WRITE = '[private output withheld]\n';
+
+// Writes what the log guard still holds, and calls back once the pipe has taken it and all output before it.
+let drainCoreLog = (done?: () => void): unknown => process.stderr.write('', done);
+
+// Masks by whole lines, since a write can end inside a private text. An unfinished line waits here for its end or the
+// process's; the log step saves none earlier either.
 // withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   if (!inputs.hasInputs && !inputs.hasListed && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
+  const bytes = new StringDecoder('utf8');
+  const withheld = (): boolean => inputs.hasStrictInputs || withholdAll;
+  // The core matcher also covers trimmed and Unicode-normalized forms the CLI redactor cannot.
+  const masked = inputs.logMask();
   process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
-    if (inputs.hasStrictInputs || withholdAll) {
-      const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
-      return write('[private output withheld]\n', callback);
+    const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
+    if (withheld()) {
+      // What still waited is dropped.
+      masked('', '', true);
+      return write(WITHHELD_WRITE, callback);
     }
-    // The core matcher also covers trimmed and Unicode-normalized forms the CLI redactor cannot.
-    const text =
-      typeof chunk === 'string'
-        ? chunk
-        : chunk instanceof Uint8Array
-          ? Buffer.from(chunk).toString('utf8')
-          : undefined;
-    return Reflect.apply(write, process.stderr, [
-      text === undefined ? chunk : inputs.redact(text),
-      ...args,
-    ]);
+    if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array))
+      return Reflect.apply(write, process.stderr, [chunk, ...args]);
+    // A letter that a write cut is saved as each write alone reads it. The whole letter can part or join words, so it only
+    // says what else to hide. The decoder joins bytes. A string's text ends their letter; its halves join by themselves.
+    const whole = chunk && typeof chunk === 'string' ? bytes.end() + chunk : bytes.write(chunk);
+    return write(masked(Buffer.from(chunk).toString(), whole), callback);
   }) as typeof process.stderr.write;
+  drainCoreLog = (done) => {
+    const rest = masked('', bytes.end(), true);
+    return write(rest && withheld() ? WITHHELD_WRITE : rest, done);
+  };
+  // For an end that waits for nothing, such as a stopped walk's deadline: the pipe takes what it has room for.
+  process.once('exit', () => drainCoreLog());
 }
 
 // The fields a screen is built from, out of one snapshot reply. A settle read's reply carries no admitted surface, so
@@ -352,10 +367,11 @@ export function scrollArgs(
   };
 }
 
-// stdout is a pipe: wait for it to drain before the process exits.
+// stdout and stderr are pipes: wait for both to drain before the process exits. The CLI ends a reader whose log stays
+// blocked, and keeps its result.
 function exitAfterDrain(code: number): Promise<never> {
   return new Promise(() => {
-    process.stdout.write('', () => process.exit(code));
+    process.stdout.write('', () => drainCoreLog(() => process.exit(code)));
   });
 }
 
@@ -2158,7 +2174,7 @@ const interactionPolicy = (request: Pick<WireRequest, 'interaction'>): Interacti
 
 let privateRun = false;
 
-async function main(): Promise<void> {
+export async function main(open?: typeof openSession): Promise<void> {
   const apiKey = process.env.TYPESAFE_API_KEY;
   delete process.env.TYPESAFE_API_KEY;
   setRedactionKey(apiKey);
@@ -2179,7 +2195,7 @@ async function main(): Promise<void> {
   if (process.argv[2] === '--compile') return compileOnly(process.argv.slice(3));
   if (process.argv[2] === '--parse' || process.argv[2] === '--preflight')
     return parseOnly(process.argv[3] ?? '', process.argv[2] === '--preflight', apiKey);
-  return runWalkStdin(apiKey);
+  return runWalkStdin(apiKey, open);
 }
 
 export async function runWalkStdin(
@@ -2649,6 +2665,6 @@ if (
   main().catch((error) => {
     const detail = privateRun ? 'runtime request refused' : describeError(error).message;
     log(`fatal before the wire was established: ${detail}`);
-    process.exit(1);
+    return exitAfterDrain(1);
   });
 }

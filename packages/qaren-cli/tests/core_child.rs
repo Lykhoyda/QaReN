@@ -3605,6 +3605,13 @@ fn announced_runner_drivers_reach_the_recorder_in_order_and_count_as_progress() 
 
 #[test]
 fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
+    // The promotion finds an unfinished line waiting; either the next write or the end of the core meets it.
+    for later in ["", "later"] {
+        check_log_after_secure_promotion(later);
+    }
+}
+
+fn check_log_after_secure_promotion(later: &str) {
     use qaren::exec::RealRunner;
     use qaren::redact::{with_input_scope, InputValues};
     use std::sync::Arc;
@@ -3626,7 +3633,7 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
             .unwrap()
             .join("qaren-core/dist/qa/walk.js");
         let script = r#"
-            const entry = process.argv[1];
+            const [entry, later] = process.argv.slice(1);
             process.argv[1] = undefined;
             const {guardCoreLog} = await import(entry);
             const {RunInputs} = await import(new URL('./inputs.js', 'file://' + entry));
@@ -3638,8 +3645,9 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
                 guardCoreLog(inputs);
                 process.stderr.write('before ' + payload.inputs.CODE.slice(0, 7));
                 process.stderr.write(payload.inputs.CODE.slice(7) + '\n');
+                process.stderr.write('waiting words');
                 inputs.protectFill('CODE', true);
-                process.stderr.write('Account phone +44 7700 900123 and address 42 Test Street\n');
+                if (later) process.stderr.write('Account phone +44 7700 900123 and address 42 Test Street\n');
                 const writer = createWriter(line => process.stdout.write(line), runId);
                 writer.result({verdict:'PASS',path:'walk',blocks:[],steps:[],jev:{calls:0,medianMs:0},llmTurns:0,escapes:0,recoveries:0});
                 reader.close(); process.stdin.destroy();
@@ -3648,7 +3656,7 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
         let spec = CmdSpec::new(
             "core fixture",
             "node",
-            &["--input-type=module", "-e", script, entry.to_str().unwrap()],
+            &["--input-type=module", "-e", script, entry.to_str().unwrap(), later],
             5,
         )
         // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
@@ -3662,13 +3670,453 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
         assert_eq!(outcome.verdict, Verdict::Pass);
         runner.flush_logs().unwrap();
         let stored = std::fs::read_to_string(log).unwrap();
-        assert!(stored.starts_with("before "), "{stored}");
-        assert!(stored.contains("[private output withheld]"), "{stored}");
-        for text in [CODE, "synthet", "123456", "Account phone", "42 Test Street"] {
-            assert!(!stored.contains(text), "{stored}");
-        }
+        assert_eq!(stored, "•••\n[private output withheld]\n", "{later:?}");
     });
     std::fs::remove_dir_all(repo).unwrap();
+}
+
+// The log helper takes the model key and the GitHub tokens from this process, which the other tests share. So a test that
+// saves a core.log runs again in a process of its own, once for each key, where no setting from outside reaches it. True
+// says that this is such a process.
+fn in_own_process(test: &str, keys: &[&str]) -> bool {
+    const OWN_PROCESS: &str = "CORE_LOG_TEST_PROCESS";
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return true;
+    }
+    for key in keys {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact"])
+            .env(OWN_PROCESS, "1")
+            .env("TYPESAFE_API_KEY", key)
+            .env("GH_TOKEN", "qx7Robin")
+            .env("GITHUB_TOKEN", "Hoodqx8")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&[run.stdout, run.stderr].concat()).into_owned();
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+    false
+}
+
+// The core.log a reader leaves after these writes. The session only writes: it stands for the work on an app, which needs
+// a device. The log helper is the real one, since a masked text must survive both steps on its way to the saved file.
+fn saved_core_log(inputs: &[&str], listed: &[&str], writes: &[&[u8]]) -> String {
+    use qaren::exec::RealRunner;
+    use qaren::redact::{with_input_scope, InputValues};
+    use std::sync::Arc;
+    let script = r#"
+        const { writeFileSync } = await import('node:fs');
+        const { main } = await import('file://' + process.argv[1] + '/dist/qa/walk.js');
+        await main(async () => {
+            for (const piece of JSON.parse(process.argv[2])) {
+                const chunk = typeof piece === 'string'
+                    ? piece.replace(/\\u(\w{4})/g, (_, half) => String.fromCharCode(`0x${half}`))
+                    : Buffer.from(piece);
+                // Only an error means that the log step is gone. The answer of a write is no sign of it: a long line waits
+                // for room where the system's sockets are small, as on macOS.
+                await new Promise((done) => {
+                    process.stderr.write(chunk, (error) => {
+                        if (!error) return done();
+                        writeFileSync(process.argv[3], String(error));
+                        process.exit(5);
+                    });
+                });
+            }
+            process.exit(0);
+        });
+    "#;
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+    let repo = common::temp_repo();
+    let pieces: Vec<serde_json::Value> = writes
+        .iter()
+        .map(|piece| std::str::from_utf8(piece).map_or_else(|_| (*piece).into(), Into::into))
+        .collect();
+    let pieces = serde_json::to_string(&pieces).unwrap();
+    let write_error = repo.join("write-error");
+    let args = [
+        "--input-type=module",
+        "-e",
+        script,
+        core.to_str().unwrap(),
+        &pieces,
+        write_error.to_str().unwrap(),
+    ];
+    let key = std::env::var("TYPESAFE_API_KEY").unwrap();
+    // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+    let spec = CmdSpec::new("core-walk", "node", &args, 20)
+        .env("TYPESAFE_API_KEY", &key)
+        // A level from outside could add lines of the reader's own.
+        .env("LOG_LEVEL", "warn")
+        .env("QAREN_DEVICE_LEASE", &request().lease)
+        .env("QAREN_HOME", repo.join("home").to_str().unwrap());
+    let listed: Vec<String> = listed.iter().map(|text| text.to_string()).collect();
+    let names: Vec<String> = (0..inputs.len()).map(|at| format!("CODE_{at}")).collect();
+    let fills: String = (1..)
+        .zip(&names)
+        .map(|(line, name)| format!("{line}. Fill \"code\" with input {name} (test-pii)\n"))
+        .collect();
+    let request = prepared_request(if inputs.is_empty() {
+        "1. Tap \"Tasks\"\n"
+    } else {
+        &fills
+    });
+    let entries = names
+        .iter()
+        .zip(inputs)
+        .map(|(name, value)| (format!("QAREN_INPUT_{name}").into(), value.into()));
+    let scope = Arc::new(InputValues::from_entries(entries).with_listed(listed.clone()));
+    let log = repo.join("core.log");
+    with_input_scope(scope.clone(), || {
+        let resolved = scope.admit(&names).unwrap();
+        resolved.declare_test_pii(&names);
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let child = core::spawn_private(
+            &mut runner,
+            &spec,
+            &log,
+            &request,
+            Some(&resolved),
+            None,
+            None,
+            &listed,
+        )
+        .unwrap();
+        let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
+        let error = std::fs::read_to_string(&write_error).unwrap_or_default();
+        assert_eq!(outcome.exit, Some(0), "{:?} {error}", outcome.verdict);
+        runner.flush_logs().unwrap();
+    });
+    let stored = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_dir_all(repo).unwrap();
+    stored
+}
+
+#[test]
+fn core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input() {
+    let test =
+        "core_log_hides_a_listed_text_however_the_output_is_cut_with_and_without_a_test_input";
+    if !in_own_process(test, &["AB", "z"]) {
+        return;
+    }
+    type Cut = (&'static [&'static [u8]], &'static str);
+    // Hidden whole: a line in pieces that holds private text, and two lines that share a name when a mask on one of them
+    // takes the words by which the log step knows the other.
+    let cuts: &[Cut] = &[
+        (&[b"Hello Robin", b" Hood left\n"], "•••\n"),
+        (&[b"Hello Rob", b"in Hood left\n"], "•••\n"),
+        (&[b"Hello Zo\xc3", b"\xab Hood left\n"], "•••\n"),
+        (&[b"by Zo\xc3", b"\xab\n", b"today\n"], "•••\ntoday\n"),
+        // An empty string between the bytes of a letter adds nothing to them.
+        (&[b"Hello Zo\xc3", b"", b"\xab Hood left\n"], "•••\n"),
+        // A string after bytes that end inside a letter: that letter gets no end from later bytes.
+        (
+            &[b"x\xc3", b"\nZo", b"\xc3", b"\xab Hood left\n"],
+            "x\u{fffd}\n•••\n",
+        ),
+        (&[b"by Rob", b"in\nHood left\n"], "•••\n•••\n"),
+        (&[b"no name", b" here\n"], "no name here\n"),
+        (&[b"Hello Robin\n", b"Hood left\n"], "•••\n•••\n"),
+        (
+            &[b"by Robin\n", b"van\n", b"Hood left\n"],
+            "•••\n•••\n•••\n",
+        ),
+        (&[b"by Robin\r", b"Hood left\n"], "•••\r•••\n"),
+        (&[b"by Robin\n", b"\n  Hood left\n"], "•••\n\n  •••\n"),
+        (&[b"by Lady Robin\n", b"van Dyke left\n"], "•••\n•••\n"),
+        (&[b"by Al\n", b"Moore left\n"], "by •••\n••• left\n"),
+        (
+            &[b"\xf0\x9f\x99\x82 by Robin\n", b"Hood left\n"],
+            "•••\n•••\n",
+        ),
+        (
+            &[b"by Robin, critical\n", b"Moore left\n"],
+            "by •••, critical\nMoore left\n",
+        ),
+        (
+            &[b"by Robin, crit", b"ical\n", b"Moore left\n"],
+            "•••\nMoore left\n",
+        ),
+        (&[b"ok\nby Lady Bo\n", b"left\n"], "ok\n•••\nleft\n"),
+        (&[b"by Robin\n", b"\n", b"left\n"], "•••\n\nleft\n"),
+        (&[b"by Robin\n  van\n", b"Hood left\n"], "•••\n  •••\n•••\n"),
+        (&[b"by Robin\n", b"  van\nHood left\n"], "•••\n  •••\n•••\n"),
+        (&[b"Hello Robin Hood left\n"], "Hello ••• left\n"),
+        (&[b"Hello Robin\nHood left\n"], "Hello ••• left\n"),
+        (&[b"no name here\n"], "no name here\n"),
+        (
+            &[b"\xe2\x80\xa3 All checks passed\n"],
+            "‣ All checks passed\n",
+        ),
+        (&[b"bye Robin", b" Hood"], "•••"),
+    ];
+    let overlapped: &[Cut] = &[(&[b"by Lady Robin\n", b"Hood left\n"], "•••\n•••\n")];
+    // The mask on the first word leaves the second one, which begins the name that goes on.
+    let left_over: &[Cut] = &[(&[b"by Lady Robin\n", b"van Dyke left\n"], "•••\n•••\n")];
+    // A name begins inside the word before another name.
+    let joined: &[Cut] = &[
+        (&[b"by JimRobin Al\n", b"Moore left\n"], "•••\n•••\n"),
+        (&[b"by Jim_Robin Al\n", b"Moore left\n"], "•••\n•••\n"),
+    ];
+    // Only the input's mask leaves the last word whole.
+    let behind: &[Cut] = &[(&[b"by ABRobinA", b"l\n", b"Moore left\n"], "•••\n•••\n")];
+    let blank: &[Cut] = &[(&[b"by Ann LeeBo\n\nBo left\n"], "by ••••••\n\n••• left\n")];
+    // A text over the lines of a write is masked as one, and the lines beside it stay.
+    let beside: &[Cut] = &[
+        (
+            &[b"by Ro", b"bin Hood\nprogress\nLady\nMarian left\n"],
+            "•••\nprogress\n••• left\n",
+        ),
+        (
+            &[b"progress\nLady\nMarian le", b"ft\nmore\n"],
+            "progress\n•••\n•••\nmore\n",
+        ),
+        (
+            &[b"by Robin\n", b"Hood Lady\nMarian\nprogress\n"],
+            "by •••\n••• •••\nprogress\n",
+        ),
+    ];
+    // A name begins in the end of one GitHub token or goes on in the start of the other. Only the log step knows the two.
+    let token: &[Cut] = &[
+        (&[b"by qx7Robin\n", b"Hood left\n"], "by •••\n••• left\n"),
+        (
+            &[b"by AB qx7Robin\n", b"Hood left\n"],
+            "by ••• •••\n••• left\n",
+        ),
+    ];
+    let masked_beside_token: &[Cut] = &[
+        (&[b"by qx7Robin van\n", b"Hood left\n"], "•••\n•••\n"),
+        (&[b"by Robin van\n", b"Hoodqx8 left\n"], "•••\n•••\n"),
+    ];
+    // A line inside the write ends with the first words of a name, which share a word with another name.
+    let inner: &[Cut] = &[(&[b"by Ro", b"bin Hood Al\nleft\n"], "•••\nleft\n")];
+    // The word between the first and the last is a listed text too, or holds one.
+    let follows: &[Cut] = &[
+        (
+            &[b"by Robin\n", b"van\n", b"Hood left\n"],
+            "by •••\n•••\n•••\n",
+        ),
+        (&[b"by Robin\n", b"  Lee Bo left\n"], "by •••\n  •••\n"),
+    ];
+    // The input ends in a zero-width space, which is not drawn.
+    let invisible: &[Cut] = &[(
+        &[b"Hello Jo Li\xe2\x80\x8b\n", b"Wang left\n"],
+        "•••\n•••\n",
+    )];
+    let together: &[Cut] = &[(&[b"Saved Ann ", b"Lee Bo Wu today\n"], "•••\n")];
+    let repeated: &[Cut] = &[
+        (&[b"Hello Robin Li ", b"Li Li today\n"], "•••\n"),
+        (&[b"Hello Li ", b"Li Li today\n"], "•••\n"),
+    ];
+    // Whatever a write shows as private by itself is hidden, also inside a word that the cut only made look whole.
+    let alone: &[Cut] = &[
+        (&[b"by critic", b"al left\n"], "•••\n"),
+        (&[b"by caf\xc3", b"\xa9Al left\n"], "•••\n"),
+    ];
+    // A word with an "s" behind it is no first word of a name.
+    let plural: &[Cut] = &[(&[b"by Als\n", b"Moore left\n"], "by •••\nMoore left\n")];
+    let key: &[Cut] = &[
+        (&[b"Saved A", b"B today\n"], "•••\n"),
+        (&[b"Saved AB ten", b"ant today\n"], "•••\n"),
+        (&[b"Saved Ann A", b"B today\n"], "•••\n"),
+        (&[b"Saved ABa", b"ker today\n"], "•••\n"),
+        (&[b"Saved Ann DAB", b"Al today\n"], "•••\n"),
+        (&[b"by Li Li LiA", b"B left\n"], "•••\n"),
+        (&[b"by AB\n", b"tenant left\n"], "•••\n•••\n"),
+        (&[b"Saved AB today\n"], "Saved ••• today\n"),
+    ];
+    let key_listed: &[&str] = &["AB tenant", "Ann AB", "Baker", "Ann DA", "Al", "Li Li"];
+    let key_in_input: &[Cut] = &[(&[b"Saved theAB", b"el today\n"], "•••\n")];
+    // Two texts hold a lone accent, which is read as a space before the word or the letter it stands for.
+    let longer: &[&str] = &[
+        "Robin Hood",
+        "Robin van Hood",
+        "Zo\u{eb} Hood",
+        "Lady Robin Hood",
+        "Robin van Dyke",
+        "Al Moore",
+        "\u{2da}Marian Lee",
+        "Lady Bo",
+        "Bo \u{37a}Lee",
+    ];
+    let several = &[longer, &["Rob", "Robin"]].concat();
+    // The name's last word announces a value, which the log step hides by that word.
+    let announced: &[Cut] = &[
+        (&[b"by Robin\n", b"Basic SAMPLE left\n"], "•••\n•••\n"),
+        (&[b"by Robin\n", b"Bearer SAMPLE left\n"], "•••\n•••\n"),
+        (&[b"by Robin\n", b"token= SAMPLE left\n"], "•••\n•••\n"),
+        (
+            &[b"by Robin\n", b"today Basic SAMPLE\n"],
+            "•••\ntoday Basic <redacted>\n",
+        ),
+        (&[b"by Ro", b"bin Basic SAMPLE left\n"], "•••\n"),
+    ];
+    let announcing: &[&str] = &["Robin", "Robin Basic", "Robin Bearer", "Robin token="];
+    // Each half of a letter that two writes cut is saved as a sign of its own, as each write alone reads it.
+    let parted: &[Cut] = &[
+        (
+            &[b"by caf\xc3", b"\xa9Al\n", b"Moore left\n"],
+            "by caf\u{fffd}\u{fffd}•••\n••• left\n",
+        ),
+        (
+            &[b"by Al\n", b"Bo\xc3", b"\xa9 left\n"],
+            "by •••\n•••\u{fffd}\u{fffd} left\n",
+        ),
+        (&[b"caf\xc3", b"\xa9 left\n"], "caf\u{fffd}\u{fffd} left\n"),
+    ];
+    // The same in strings, cut between the two halves of a letter. A half has no bytes, so it is spelled as in a script.
+    let halves: &[Cut] = &[
+        (&[br"R\ud835", b"\\udc28bin Hood left\n"], "•••\n"),
+        (
+            &[br"by R\ud835", b"\\udc28bin\n", b"Hood left\n"],
+            "•••\n•••\n",
+        ),
+        (
+            &[br"by \ud835", b"\\udc28Al\n", b"Moore left\n"],
+            "by \u{fffd}\u{fffd}•••\n••• left\n",
+        ),
+        (
+            &[br"by \ud835", b"\\udc28 left\n"],
+            "by \u{fffd}\u{fffd} left\n",
+        ),
+    ];
+    let halved: &[&str] = &["Robin", "Robin Hood", "Al Moore"];
+    let parted_input: &[Cut] = &[(
+        &[b"by caf\xc3", b"\xa9Al\n", b"Moore left\n"],
+        "by caf\u{fffd}\u{fffd}•••\n•••\n",
+    )];
+    // The log step keeps a line of 65,535 bytes with its break and drops a longer one.
+    let long = |start: &str, bytes: usize| -> Vec<u8> {
+        let end = " Robin\n";
+        format!(
+            "{start}{}{end}",
+            "x".repeat(bytes - start.len() - end.len())
+        )
+        .into_bytes()
+    };
+    let (masked, kept, dropped) = (long("Bo ", 65_529), long("", 65_535), long("", 65_536));
+    let kept_shown = format!("{} •••\n••• left\n", "x".repeat(65_535 - " Robin\n".len()));
+    let dropped_shown = "[oversized log line withheld]\n•••\n";
+    // The first line is as long as the dropped one once the reader has masked its first name.
+    let limits = [
+        (&masked, dropped_shown),
+        (&kept, kept_shown.as_str()),
+        (&dropped, dropped_shown),
+    ]
+    .map(|(line, shown)| ([line.as_slice(), b"Hood left\n"], shown));
+    // One line for each run, since a command cannot take two of this length.
+    let limits: Vec<_> = limits
+        .iter()
+        .map(|(cut, shown)| [(cut.as_slice(), *shown)])
+        .collect();
+    // The key is a letter of the first word.
+    let letter: &[Cut] = &[
+        (&[b"Hi Eliza\n", b"Hood left\n"], "•••\n•••\n"),
+        (&[b"Hi Eli", b"za\n", b"Hood left\n"], "•••\n•••\n"),
+    ];
+    let mut wrong = vec![];
+    let mut rows: Vec<(&[&str], &[&str], &[(&[&[u8]], &str)])> = vec![
+        (&[] as &[&str], several.as_slice(), cuts),
+        (&["zebra-quartz-7741"], several, cuts),
+        (&["Robin"], longer, cuts),
+        (&["Lady Rob"], &["Robin Hood"], overlapped),
+        (&["Lady"], &["Lady Robin Hood", "Robin van Dyke"], left_over),
+        (&[], &["Robin Al", "Al Moore"], joined),
+        (&["ABRobin"], &["Al Moore"], behind),
+        (&["Ann Lee"], &["Bo Bo"], blank),
+        (&[], &["Robin Hood", "Hood Al Moore"], inner),
+        (
+            &[],
+            &["Robin van Hood", "van", "Robin Lee Bo", "Bo"],
+            follows,
+        ),
+        (&["Jo Li\u{200b}"], &["Li Wang"], invisible),
+        (&["Ann Lee", "Lee Bo Wu"], &["Robin Hood"], together),
+        (&["Ann Lee", "Lee Bo Wu"], &[], together),
+        (&["Li Li"], &["Robin Li"], repeated),
+        (&["zebra-quartz-7741"], &["Al"], alone),
+        (&["Als Rob"], &["Al Moore"], plural),
+        (&[], key_listed, key),
+        (&["zebra-quartz-7741"], key_listed, key),
+        (&["Bo ABel"], &[], key_in_input),
+        (&[], &["Robin Hood", "Lady Marian"], beside),
+        (
+            &["zebra-quartz-7741"],
+            &["Robin Hood", "Lady Marian"],
+            beside,
+        ),
+        (&[], &["Robin Hood"], token),
+        (&["van"], &["Robin van Hood"], masked_beside_token),
+        (&[], &["Al Moore", "Al Bo"], parted),
+        (&["zebra-quartz-7741"], &["Al Moore", "Al Bo"], parted),
+        (&["Moore"], &["Al Moore"], parted_input),
+        (&[], halved, halves),
+        (&["zebra-quartz-7741"], halved, halves),
+        (&[], announcing, announced),
+        (&["zebra-quartz-7741"], announcing, announced),
+    ];
+    rows.extend(limits.iter().map(|cut| {
+        (
+            &[] as &[&str],
+            &["Bo", "Robin Hood"] as &[&str],
+            cut.as_slice(),
+        )
+    }));
+    if std::env::var("TYPESAFE_API_KEY").unwrap() == "z" {
+        rows = vec![
+            (&[], &["Eliza Hood"], letter),
+            (&["quartz-7741"], &["Eliza", "Eliza Hood"], letter),
+        ];
+    }
+    for (inputs, listed, cuts) in rows {
+        let between: &[u8] = b"--\n";
+        let writes: Vec<_> = cuts.iter().map(|(writes, _)| writes.to_vec()).collect();
+        // Which of the two steps hid a text does not matter here.
+        let stored = saved_core_log(inputs, listed, &writes.join(&between))
+            .replace("[REDACTED_INPUT]", "•••")
+            .replace("[REDACTED_SECRET]", "•••");
+        let kept: Vec<&str> = stored.split("--\n").collect();
+        assert_eq!(kept.len(), cuts.len(), "{inputs:?}: {stored}");
+        for ((writes, expected), kept) in cuts.iter().zip(kept) {
+            if kept != *expected {
+                let writes: Vec<_> = writes
+                    .iter()
+                    .map(|piece| piece.escape_ascii().to_string())
+                    .collect();
+                wrong.push(
+                    format!("inputs {inputs:?}, writes {writes:?}: {kept:?}, not {expected:?}")
+                        .replace(&"x".repeat(100), ""),
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A word of the mention is private too: it begins a listed text, or it is an input.
+#[test]
+fn core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover() {
+    let test = "core_log_is_withheld_whole_at_a_private_key_mention_that_a_mask_would_cover";
+    if !in_own_process(test, &["AB"]) {
+        return;
+    }
+    let whole: &[&[u8]] = &[b"an earlier line\n", b"a private key\n", b"a later line\n"];
+    let cut: &[&[u8]] = &[b"an earlier line\n", b"a private ", b"key\na later line\n"];
+    // Another text of the line is masked beside the mention.
+    let beside: &[&[u8]] = &[
+        b"an earlier line\n",
+        b"Robin has a private key\n",
+        b"a later line\n",
+    ];
+    for (inputs, writes) in [
+        (&[] as &[&str], whole),
+        (&["key"], cut),
+        (&["Robin"], beside),
+    ] {
+        assert_eq!(
+            saved_core_log(inputs, &["Key West"], writes),
+            format!("{}\n", qaren::redact::PRIVATE_KEY_WITHHELD)
+        );
+    }
 }
 
 #[test]

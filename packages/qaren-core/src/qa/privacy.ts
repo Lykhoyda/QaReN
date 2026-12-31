@@ -1,7 +1,9 @@
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
+import { redactApiKey } from '../util/redact.js';
 import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
+  lineEdges,
   type ListedCause,
   listedSpans,
   type ListedSummary,
@@ -453,15 +455,20 @@ export interface PrivateValue {
 export interface PrivateSet {
   values: readonly PrivateValue[];
   fragments?: readonly string[];
+  // matchPrivate adds the place of each line end that a mask covers.
+  ends?: Set<number>;
 }
 
 // 'readable' decides whether a text on screen may be read from its pixels; it prints nothing.
 export type Policy = 'model' | 'durable' | 'identifier' | 'persisted' | 'readable';
+type Output = 'durable' | 'readable';
 
 const WORD = '\\p{L}\\p{M}\\p{N}_';
 export const SHORT = 3;
 const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const chars = (text: string): number => [...text].length;
+const lineEnds = (text: string): number[] => [...text.matchAll(/[\n\r]/g)].map((at) => at.index);
+const linesOf = (text: string): string[] => text.split(/(?<=[\n\r])/);
 const whole = (pattern: string): string => `(?<![${WORD}])${pattern}(?![${WORD}])`;
 
 const TOKEN_NAME = 'QAREN_VALUE';
@@ -679,6 +686,7 @@ export function matchPrivate(
     const named = policy === 'model' && (!rule.input || exact) && upTo === end;
     projected += text.slice(offset, start) + ((named ? token?.(rule.value) : undefined) ?? MASK);
     offset = upTo;
+    for (const at of lineEnds(text.slice(start, upTo))) set.ends?.add(start + at);
   }
   return { text: projected + text.slice(offset), hit: hidden.length > 0 };
 }
@@ -1556,7 +1564,7 @@ export class ObservedPrivacy {
     return this.withheldFor ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
-  redactElementLabel(element: Element, listed = true, policy?: 'durable' | 'readable'): string {
+  redactElementLabel(element: Element, listed = true, policy?: Output): string {
     return this.codeElements.has(element) || isPossibleInput(element)
       ? MASK
       : this.redact(element.label ?? '', listed, policy);
@@ -1570,18 +1578,68 @@ export class ObservedPrivacy {
     return matchPrivate(text, { values }, 'durable').text;
   }
 
-  redact(text: string, listed = true, policy: 'durable' | 'readable' = 'durable'): string {
-    const masked = matchPrivate(text, this.privateSet('durable', listed), policy).text;
-    if (!this.withheldFor || !this.storedIdentities.size) return masked;
-    const stored = [...this.storedIdentities].map((text) => ({
-      text,
-      provenance: 'observed' as const,
-    }));
+  redact(text: string, listed = true, policy: Output = 'durable', ends?: Set<number>): string {
+    let now = matchPrivate(text, { ...this.privateSet('durable', listed), ends }, policy).text;
+    if (!this.withheldFor || !this.storedIdentities.size) return now;
+    const ids = [...this.storedIdentities];
+    const stored = ids.map((text) => ({ text, provenance: 'observed' as const }));
     // Too short to mask wherever it occurs, a stored identity is masked where a reason names it: in quotes.
-    return [...this.storedIdentities].reduce(
-      (text, id) => text.split(`"${id}"`).join(`"${MASK}"`).split(`“${id}”`).join(`“${MASK}”`),
-      matchPrivate(masked, { fragments: [], values: stored }, 'durable').text,
-    );
+    for (const quoted of ['', ...ids.flatMap((id) => [`"${id}"`, `“${id}”`])]) {
+      const [was, later] = [now, new Set<number>()];
+      now = quoted
+        ? was.replaceAll(quoted, (_, start: number) => {
+            for (const at of lineEnds(quoted)) later.add(start + at);
+            return quoted[0] + MASK + quoted.at(-1);
+          })
+        : matchPrivate(was, { fragments: [], values: stored, ends: later }, 'durable').text;
+      if (!ends || !later.size) continue;
+      // These masks stand in the text as masked before. Its line ends are those that the masks before left, in the same order.
+      const left = lineEnds(text).filter((at) => !ends.has(at));
+      for (const [i, at] of lineEnds(was).entries()) if (later.has(at)) ends.add(left[i]);
+    }
+    return now;
+  }
+
+  // Masks the log, which comes in pieces, and gives back its finished lines: each as masks over its pieces leave it, or
+  // hidden whole. No line is masked in a third way, since the log step reads it again and would miss the words by which it
+  // knows a private text. A line in pieces is hidden when it holds private text. Any line is hidden when it shares a listed
+  // text with the line before or after it and the log step does not have the words to find that out. Joined is the piece
+  // with the letters whole that a cut between two pieces parts: such a line is read in both spellings.
+  logMask(): (piece: string, joined?: string, last?: boolean) => string {
+    const listed = this.listed?.texts ?? [];
+    const kept = (text: string): boolean => redactApiKey(this.redact(text)) === text;
+    // The first words of a listed text that the lines before ended with: as they came, as masked, and with whole letters.
+    // Gone: the log step does not have the masked ones.
+    let [open, seen, wide, gone, raw, own, full, parts] = ['', '', '', false, '', '', '', 0];
+    return (piece, joined = piece, last = false) => {
+      let [shown, at, next] = ['', 0, 0];
+      const ends = new Set<number>();
+      const texts = linesOf(this.redact(piece, true, 'durable', ends));
+      const [lines, whole] = [linesOf(piece), linesOf(joined)];
+      for (const [i, line] of lines.entries()) {
+        [raw, full, at] = [raw + line, full + (whole[i] ?? ''), at + line.length];
+        // A line whose end a mask covers has become one with the next of its write.
+        if (i < lines.length - 1 && ends.has(at - 1)) continue;
+        const text = texts[next++];
+        [own, parts] = [own + text, parts + Number(text !== '')];
+        // The log step withholds the whole log at these words. A mask could hide them from it.
+        if (/private key/i.test(parts > 1 ? raw : own)) shown += '[private key]';
+        if (!last && !/[\n\r]$/.test(line)) break;
+        const left = redactApiKey(own);
+        const all = lineEdges(open, raw, listed);
+        const due = left === raw && seen === open ? all : lineEdges(seen, left, listed);
+        const far = full === raw && wide === open ? all : lineEdges(wide, full, listed);
+        const [on, first] = gone ? lineEdges('', left, listed) : due;
+        const lost = [all, due, far].some(([a, b]) => !on.startsWith(a) || !first.endsWith(b));
+        const clear = parts < 2 || (left === raw && kept(raw) && (full === raw || kept(full)));
+        shown += lost || !clear ? raw.replace(/\S(?:.*\S)?/g, MASK) : own;
+        // The log step drops a line of 64 KiB with its break, and the words with it.
+        const dropped = own.split(/[\n\r]/).some((one) => Buffer.byteLength(one) >= 65_535);
+        [open, seen, wide, gone] = [all[1], due[1], far[1], lost || !clear || dropped];
+        [raw, own, full, parts] = ['', '', '', 0];
+      }
+      return shown;
+    };
   }
 
   // Beside a SECRET input undeclared personal data cannot be masked by value; TEST-PII runs accept that.
