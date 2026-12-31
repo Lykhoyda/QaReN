@@ -47,6 +47,7 @@ import {
   frameKey,
   promptSignature,
   PressRetryEvidence,
+  appFront,
   pressRetryDetail,
   IOS_TAP_REFUSAL_WORDS,
   iosTapRefusal,
@@ -2253,8 +2254,8 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
-      // Not every read of a Wait is one it decides on, and any of them can tell that a view hid its words.
-      if (step?.kind === 'wait') sightingOn(step, latest);
+      // Not every read is one a step decides on, and any of them can tell that a view hid the words of an early reading.
+      if (sequence.seenAfterTap) sightingOn(sequence.seenAfterTap.item, latest);
       const observation = {
         screen: latest,
         timing,
@@ -2906,7 +2907,8 @@ async function walkBlockScoped(
     const seen = seenFor(item);
     const { quoted } = item.declared ?? item.target;
     if (!seen || quoted === undefined) return undefined;
-    const tells = judgeSighting(seen, wordsLeft(quoted, screen), screen);
+    const read = { gone: wordsLeft(quoted, screen), whole: appFront(screen) };
+    const tells = judgeSighting(seen, read, screen);
     if (tells === 'hidden') sequence.seenAfterTap = undefined;
     return tells === 'shown' ? seen : undefined;
   };
@@ -2931,9 +2933,14 @@ async function walkBlockScoped(
       },
       offer: (screen: Screen): void => {
         // Android may read once more before the send: that is the old screen too.
-        if (sentAt === undefined) old.push(screen);
+        if (sentAt === undefined) {
+          old.push(screen);
+          return;
+        }
+        // A view that these reads lose, and find again, may be another one.
+        sightingOn(next, screen);
         // Words in an alert are not the page's message, and one open before the Tap may have covered the words.
-        else if (
+        if (
           (!sequence.seenAfterTap || sequence.seenAfterTap.over.length) &&
           ![...old, screen].some(alertOpen) &&
           old.every((o) => wordsAppeared(asPlanned, o, screen))

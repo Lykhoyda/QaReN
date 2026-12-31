@@ -685,7 +685,7 @@ test('a quoted Wait fails under a cover whichever way it finds its target', asyn
 
 // A row that a reading right after a Tap lists, and that is gone when the Wait looks or after `leaves` ms. That reading
 // has no picture. `at` tells what the app shows an age after the Tap, where it is not the page as measured.
-type Moment = { page?: Saved[]; paint?: Paint; moved?: true };
+type Moment = { page?: Saved[]; paint?: Paint; moved?: true; dialog?: boolean };
 const GONE_AT = 1_700;
 async function brieflyListed(
   page: Saved[],
@@ -708,8 +708,9 @@ async function brieflyListed(
       before: () => ({ ...phone([save]), appProcessIdentifier: undefined }),
       after: (age, _settle, picture) => {
         if (picture) pictures += 1;
-        const { page: now = page, paint = 'measured', moved } = at(age);
+        const { page: now = page, paint = 'measured', moved, dialog } = at(age);
         const shown = screen(age < leaves ? now : without(now), picture ? paint : 'none');
+        if (dialog) return { ...shown, front: 'dialog', elements: [], visibleText: [] };
         if (picture && moved) shown.paintMissed = 'moved';
         return shown;
       },
@@ -725,6 +726,8 @@ const from =
 const UNCOVERED = release({});
 const TWO_ALIKE = release({ before: [{ rect: WHOLE }, { rect: WHOLE }], hidden: [WHOLE] });
 const ONE_LEFT = release({ before: [{ rect: WHOLE }] });
+const PUSHED: Rect = [0, 60, 1080, HEIGHT - 60];
+const ONE_MOVED = release({ before: [{ rect: PUSHED }], hidden: [PUSHED] });
 // Once the message has gone, one word is left, and one missing word can be a row that is still empty.
 const TWO_WORDS = (() => {
   const page = saved.screens['release cover'];
@@ -781,19 +784,38 @@ for (const [name, page, at] of [
     assert.deepEqual([ledger.verdict, line], ['FAIL', 2]);
   });
 
-test('a row that a replayed Wait found under a cover does not pass the walk that follows once it is see-through', async () => {
-  const appRoot = mkdtempSync(joinPath(tmpdir(), 'painted-cover-'));
-  mkdirSync(joinPath(appRoot, '.qaren'));
-  const store = { appRoot, platform: 'android', appId: 'com.example.app' } as const;
-  const seed = await brieflyListed(UNCOVERED, undefined, { leaves: Infinity, store });
-  assert.equal(seed.ledger.verdict, 'PASS', JSON.stringify(seed.ledger.failure));
-  const { ledger } = await brieflyListed(
-    saved.screens['release cover'],
-    from(4_000, { paint: 'shown' }),
-    { store },
-  );
-  assert.deepEqual([ledger.verdict, ledger.path], ['FAIL', 'replay→walk@2']);
-});
+// Two alike views cannot be told apart, so a second one breaks the match with the view of the early reading. The second
+// may come while the Wait takes its pictures or before its first read, and the first may move away and back.
+const oneOfTwoLeft = (second: number, leaves: number) => (age: number) =>
+  age < second ? {} : age < leaves ? { page: TWO_ALIKE } : { page: ONE_LEFT };
+const movedAndBack = (leaves: number) => (age: number) =>
+  age < 1_000 ? {} : age < leaves ? { page: ONE_MOVED } : { paint: 'shown' };
+for (const [name, at, leaves, asks] of [
+  ['a second alike view during the Wait', oneOfTwoLeft(2_000, 9_000), 9_000, true],
+  ['a second alike view before the Wait', oneOfTwoLeft(1_000, GONE_AT), GONE_AT, false],
+  ['the view moving away and back', movedAndBack(9_000), 9_000, true],
+] as [string, (age: number) => Moment, number, boolean][])
+  test(`a row that only a reading right after a Tap listed under a view fails the Wait after ${name}`, async () => {
+    const { ledger, line, pictures } = await brieflyListed(saved.screens['release cover'], at, {
+      leaves,
+    });
+    assert.deepEqual([ledger.verdict, line], ['FAIL', 2]);
+    assert.equal(pictures > 2, asks, `${pictures} pictures`);
+  });
+
+for (const [name, at, leaves] of [
+  ['the cover turning see-through', from(4_000, { paint: 'shown' }), GONE_AT],
+  ['a second alike view', oneOfTwoLeft(2_000, 9_000), 9_000],
+] as [string, (age: number) => Moment, number][])
+  test(`a row that a replayed Wait found under a cover does not pass the walk that follows after ${name}`, async () => {
+    const appRoot = mkdtempSync(joinPath(tmpdir(), 'painted-cover-'));
+    mkdirSync(joinPath(appRoot, '.qaren'));
+    const store = { appRoot, platform: 'android', appId: 'com.example.app' } as const;
+    const seed = await brieflyListed(UNCOVERED, undefined, { leaves: Infinity, store });
+    assert.equal(seed.ledger.verdict, 'PASS', JSON.stringify(seed.ledger.failure));
+    const { ledger } = await brieflyListed(saved.screens['release cover'], at, { leaves, store });
+    assert.deepEqual([ledger.verdict, ledger.path], ['FAIL', 'replay→walk@2']);
+  });
 
 for (const [name, page, asks] of [
   ['through an empty container', saved.screens['release cover'], true],
@@ -808,25 +830,63 @@ for (const [name, page, asks] of [
     assert.equal(pictures > 0, asks);
   });
 
-test('a row that showed after its cover left, and then went, passes the Wait', async () => {
-  const { ledger, row } = await brieflyListed(
-    saved.screens['release cover'],
-    from(1_000, { page: UNCOVERED }),
-  );
-  assert.equal(ledger.verdict, 'PASS');
-  assert.match(row!.reason ?? '', /^seen 1\.\d s after the Tap was sent/);
-});
+// The panel stays where it is and hides the row's first place; the row then trades places with one above the panel.
+const UNDER_PANEL = release({ before: [{ rect: PANEL }], hidden: [PANEL] });
+const ABOVE_PANEL = (() => {
+  const [under, above] = [1170, 550].map((y) => rowAt(UNDER_PANEL, y));
+  const traded = new Map([
+    [under.id, above.id],
+    [above.id, under.id],
+    [under.text, above.text],
+    [above.text, under.text],
+  ]);
+  return UNDER_PANEL.map(([parent, type, id, rect, order, flags, ...text]): Saved => {
+    const words = text.map((word) => traded.get(word) ?? word) as typeof text;
+    return [parent, type, traded.get(id) ?? id, rect, order, flags, ...words];
+  });
+})();
+for (const [name, page, open] of [
+  ['its cover left', saved.screens['release cover'], UNCOVERED],
+  ['it came out from under a panel that stays', UNDER_PANEL, ABOVE_PANEL],
+] as const)
+  test(`a row that showed after ${name}, and then went, passes the Wait`, async () => {
+    const { ledger, row } = await brieflyListed(page, from(1_000, { page: open }));
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.match(row!.reason ?? '', /^seen 1\.\d s after the Tap was sent/);
+  });
 
-test('a row still there when its cover turns see-through passes the Wait after pictures that hid it', async () => {
-  const { ledger, row, pictures } = await brieflyListed(
-    saved.screens['release cover'],
-    from(4_000, { paint: 'shown' }),
-    { leaves: Infinity },
-  );
-  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
-  assert.equal(row!.reason, undefined);
-  assert.ok(pictures > 1);
-});
+for (const [name, at] of [
+  ['its cover turns see-through', from(4_000, { paint: 'shown' })],
+  ['only the see-through one of two alike views is left', oneOfTwoLeft(2_000, 9_000)],
+] as [string, (age: number) => Moment][])
+  test(`a row still there when ${name} passes the Wait after pictures that hid it`, async () => {
+    const { ledger, row, pictures } = await brieflyListed(saved.screens['release cover'], at, {
+      leaves: Infinity,
+    });
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.equal(row!.reason, undefined);
+    assert.ok(pictures > 1);
+  });
+
+// The first reading's view is lost while the Tap settles, but a later reading lists the row under the view that then
+// stays. A system dialog hides the page for a reading, which tells nothing about the view.
+for (const [name, page, at] of [
+  [
+    'the view over it had moved',
+    ONE_MOVED,
+    (age) => ({ page: age < 1_000 ? ONE_MOVED : ONE_LEFT }),
+  ],
+  ['a system dialog came and went', ONE_LEFT, (age) => ({ dialog: age > 1_000 && age < GONE_AT })],
+] as [string, Saved[], (age: number) => Moment][])
+  test(`a row that only a reading right after a Tap listed passes the Wait when ${name} while the Tap settled`, async () => {
+    const { ledger, row, pictures } = await brieflyListed(page, (age) => ({
+      ...at(age),
+      paint: 'shown',
+    }));
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.match(row!.reason ?? '', /no longer seen when this step looked$/);
+    assert.ok(pictures > 0);
+  });
 
 test('a row that shows through an empty container passes a quoted Wait and a check', async () => {
   const { text } = rowAt('release cover', 1170);

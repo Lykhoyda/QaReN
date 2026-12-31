@@ -239,18 +239,20 @@ export const viewsNow = ({ on, over }: EarlySighting, screen: Screen): (ListView
   });
 
 /**
- * What a later read tells of the words of a sighting; `gone` when it lists them no more. They count as `hidden` when its
- * picture shows one of the views to be a cover, or when one has gone as well, since that one may have been a cover. They
- * were `shown` when they are gone and the list shows through every view. Any other read tells nothing.
+ * What a later read tells of the words of a sighting; `gone` when it lists them no more, `whole` when it is a complete
+ * read of the app. They count as `hidden` when its picture shows one of the views to be a cover, or when a whole read no
+ * longer finds one in place, also while it lists the words: no later picture can then tell that the view it judges is
+ * the one that lay over them. They were `shown` when they are gone and the list shows through every view. Any other read
+ * tells nothing.
  */
 export function judgeSighting(
   sighting: EarlySighting,
-  gone: boolean,
+  { gone, whole }: { gone: boolean; whole: boolean },
   screen: Screen,
 ): 'shown' | 'hidden' | undefined {
   const views = viewsNow(sighting, screen);
   const hides = (pair: ListView | undefined): boolean =>
-    pair ? coversByPicture(pair[0], screen).includes(pair[1]) : gone;
+    pair ? coversByPicture(pair[0], screen).includes(pair[1]) : whole;
   if (views.some(hides)) return 'hidden';
   const shows = (pair: ListView | undefined): boolean =>
     !!pair && judge(pair[0], screen).seeThrough.includes(pair[1]);
