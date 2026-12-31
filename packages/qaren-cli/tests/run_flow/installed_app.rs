@@ -1040,7 +1040,7 @@ fn android_installed_app_open_timeout_gets_android_advice_with_private_output_wi
 fn a_drawing_under_the_keyboard_names_a_step_that_runs_there() {
     const COVERS: &str = "Nothing was sent: the keyboard covers too much of the drawing area.";
     const UNPLACED: &str = "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers.";
-    const CLOSE: &str = "Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run.";
+    const CLOSE: &str = "If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.";
     const HIDE: &str = "Add a step that hides the keyboard before the line, then re-run.";
     const PLAN: Option<&str> = None;
     const LOGIN: Option<&str> = Some("saved_login");

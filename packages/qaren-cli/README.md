@@ -1737,8 +1737,8 @@ The plan line `Hide the keyboard` is matched exactly; no other wording and no
 plan that holds the line refuses at preflight, before Check selects, boots,
 builds or installs anything on a device, with `CORE_REFUSED` carrying
 `KEYBOARD_PLATFORM_UNSUPPORTED`. No earlier step of the plan runs, and the
-receipt advises a Tap on a control that closes the keyboard, or on plain text,
-such as a heading, if a tap there closes it in the app. A plan that
+receipt advises to tap a control QaReN can press with the keyboard open to close
+it, or plain text, such as a heading, if that closes it in the app. A plan that
 also holds `Keyboard Enter` or `Keyboard Done` keeps their refusal and advice.
 If the line is reached on iOS any other way, it refuses with the same code
 before anything is read or sent.
@@ -1881,12 +1881,16 @@ edges. On iOS a keyboard as wide as the screen counts down to its bottom edge,
 because an iPhone without a Home button draws the globe and the microphone below
 the frame it reports. With an iPhone's keyboard open in landscape, or iOS's
 typing tip in its place, QaReN cannot tell which part of the screen is covered,
-so the line refuses before the first stroke even when the area looks free; put
-the line before the step that opens the keyboard, or close the keyboard first. A
-Tap on plain text closes an iOS keyboard only where the app does so, such as in
-a scroll view that uses the first touch for it. Elsewhere that Tap may have no
-effect, and the run then ends as `FAIL`. For a one-line field, `Tap "return"` on
-the iOS keyboard can close it instead. On Android the gesture
+so the line refuses before the first stroke even when the area looks free. If
+the area is ready and the order still tests the same thing, move the drawing and
+its check before the keyboard opens. Keep the two together, because the step
+after a drawing proves it when screenshots are withheld. Otherwise close the
+keyboard first, with a Tap that has an effect while the keyboard is open. A Tap
+without one ends the run as `FAIL`. Plain text closes an iOS keyboard only where
+the app does so, such as in a scroll view that uses the first touch for it. In
+such a scroll view QaReN closes the keyboard itself before it presses a control,
+so a button that only closes the keyboard has no effect there. For a one-line
+field, `Tap "return"` on the iOS keyboard can close it. On Android the gesture
 edges are 24 dp at each side and the same top and bottom edges a scroll keeps
 clear: 48 dp, or down to the bottom of a taller status bar. A child that covers
 everything inside that margin, such as a pressable wrapper around the canvas, is
@@ -1969,7 +1973,7 @@ hides the keyboard, because QaReN does not replay a block that holds
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), another view, a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`, which names up to three of them), or QaReN could no longer prove what lies over the area (`cover-unproven`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls; for `cover-unproven` as in the next row |
-| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `keyboard-and-others` when the keyboard is one of several elements that leave no room, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. With `keyboard-and-others` or no subreason, the reason ends with `blocked by` and up to three elements that leave no room: an open keyboard as `the keyboard`, however many views iOS lists for it, and any other with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Put the line before the step that opens the keyboard, or close the keyboard first with a step before the line: a Tap on a control that closes it, or on plain text if a tap there closes it in the app, or [`Hide the keyboard`](#hide-the-keyboard-on-android) where that line runs, which is only an Android development build and never a saved login block; remove what the reason names, or name a larger area; for `cover-unproven` close any sheet, message or overlay over the area, give the area a testID of its own, or use a development build |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `keyboard-and-others` when the keyboard is one of several elements that leave no room, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. With `keyboard-and-others` or no subreason, the reason ends with `blocked by` and up to three elements that leave no room: an open keyboard as `the keyboard`, however many views iOS lists for it, and any other with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise close the keyboard with a step before the line: tap a control QaReN can press with the keyboard open, or plain text if that closes it in the app, or use [`Hide the keyboard`](#hide-the-keyboard-on-android) where that line runs, which is only an Android development build and never a saved login block; remove what the reason names, or name a larger area; for `cover-unproven` close any sheet, message or overlay over the area, give the area a testID of its own, or use a development build |
 | `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, React's layout under an empty iOS `Toolbar` could not be read twice in a row (`layout-unread`), or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id. For `layout-unread` a re-run does not help while a text on the page has no size, since one such text makes every read of the layout incomplete ([examples](#ios-wait-cover-check)) |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 

@@ -6664,7 +6664,7 @@ fn refused_drawing_stdout(subreason: &str, cause: &serde_json::Value) -> String 
 // line is in the saved login block that ran for it.
 #[test]
 fn a_refused_drawing_of_the_saved_login_block_names_that_block() {
-    const CLOSE: &str = "Nothing was sent: the keyboard covers the drawing area. Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run. If the area is still too small, remove what else the refusal names or name a larger area.";
+    const CLOSE: &str = "Nothing was sent: the keyboard covers the drawing area. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run. If the area is still too small, remove what else the refusal names or name a larger area.";
     for (cause, next) in [
         (serde_json::Value::Null, CLOSE.to_string()),
         ("saved_login".into(), format!("in the saved login block: {CLOSE}")),
@@ -6947,7 +6947,7 @@ fn a_double_tap_preflight_reply_counts_only_on_android_with_its_fixed_copy() {
 const KEYBOARD_HIDE_IOS_MESSAGE: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 const KEYBOARD_HIDE_IOS_NEXT: &str =
-    "Hide the keyboard runs on Android only. On iOS, replace it with a Tap on a control that closes the keyboard, or on plain text, such as a heading, if a tap there closes it in your app.";
+    "Hide the keyboard runs on Android only. On iOS, tap a control QaReN can press with the keyboard open to close it, or tap plain text, such as a heading, if that closes it in your app.";
 
 #[test]
 fn an_ios_hide_plan_refuses_at_preflight_with_hide_advice_before_any_device_preparation() {

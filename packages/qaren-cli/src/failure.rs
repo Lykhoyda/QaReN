@@ -1453,13 +1453,13 @@ impl Failure {
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
-                "Nothing was sent: the keyboard covers too much of the drawing area. Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run.",
+                "Nothing was sent: the keyboard covers too much of the drawing area. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard-and-others") => Some(
-                "Nothing was sent: the keyboard covers the drawing area. Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run. If the area is still too small, remove what else the refusal names or name a larger area.",
+                "Nothing was sent: the keyboard covers the drawing area. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run. If the area is still too small, remove what else the refusal names or name a larger area.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced") => Some(
-                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run.",
+                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.",
             ),
             _ => None,
         }
@@ -1470,7 +1470,7 @@ impl Failure {
     pub fn keyboard_hide_refusal_next_action(code: &str, message: &str) -> &'static str {
         match code {
             "KEYBOARD_PLATFORM_UNSUPPORTED" =>
-                "Hide the keyboard runs on Android only. On iOS, replace it with a Tap on a control that closes the keyboard, or on plain text, such as a heading, if a tap there closes it in your app.",
+                "Hide the keyboard runs on Android only. On iOS, tap a control QaReN can press with the keyboard open to close it, or tap plain text, such as a heading, if that closes it in your app.",
             "ACTION_CONTEXT_CHANGED" =>
                 "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
             _ => Self::core_refusal_next_action_for(code, message),
@@ -1887,7 +1887,7 @@ mod keyboard_hide_next_action_tests {
             assert_eq!(next_for(code, None), None, "{code}");
             assert_eq!(Failure::core_refusal_subreason(code), None);
         }
-        const CLOSE: &str = "Move the line before the step that opens the keyboard, or first add a step that closes the keyboard: a Tap on a control that closes it, or on plain text if a tap there closes it in your app. Then re-run.";
+        const CLOSE: &str = "If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise, before the line, tap a control QaReN can press with the keyboard open to close it, or tap plain text if that closes it in your app. Then re-run.";
         let mut seen = std::collections::BTreeSet::new();
         for (code, subreason, words) in [
             (
