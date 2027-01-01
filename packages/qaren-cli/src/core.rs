@@ -230,7 +230,7 @@ impl WithholdCause {
             Self::SecureField => "a secure field was on screen",
             Self::InputValue => "an editable field showed text",
             Self::GenericValue => "a non-input element exposes an accessibility value",
-            Self::CodeRow => "one-character boxes showed a typed value",
+            Self::CodeRow => "one-character text on the screen could be part of a code",
             Self::Echo => "a value already treated as private reappeared as text",
             Self::ContinuedPrivate => "the check this run continues saw private text",
             Self::UnreadSecure => "a secure field held a value this run did not type",

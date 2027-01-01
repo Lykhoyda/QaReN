@@ -293,7 +293,6 @@ const textHandles = new WeakSet<Element>();
 const labelIdentities = new WeakSet<Element>();
 const ownTexts = new WeakSet<Element>();
 const plainViewWords = new WeakSet<Element>();
-const plainBoxes = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
@@ -564,11 +563,6 @@ export function literalLine(e: Element): string | undefined {
 /** Whether an Android view without a type of its own holds words as its text, as a React Native link does. */
 export function hasPlainViewWords(element: Element): boolean {
   return plainViewWords.has(element);
-}
-
-/** Whether an Android view without a type of its own is one box on the screen: it holds words or has no children. */
-export function isPlainBox(element: Element): boolean {
-  return plainBoxes.has(element);
 }
 
 export function isScrollContainer(element: Element): boolean {
@@ -2121,7 +2115,6 @@ export function join(
     [screenRect, ...windowRects].every((r) => r?.x === firstWindow?.x && r?.y === firstWindow?.y)
       ? firstWindow
       : undefined;
-  const parents = new Set(nodes.map((n) => n.parentIndex));
   nodes.forEach((n, i) => {
     if (n.type) nativeTypes.set(elements[i], n.type);
     if (typeof n.clickable === 'boolean') nativeClicks.set(elements[i], n.clickable);
@@ -2156,8 +2149,6 @@ export function join(
     if (n.identifierIsLabel === true) labelIdentities.add(elements[i]);
     if (n.ownText === true) ownTexts.add(elements[i]);
     if (wordsOfPlainView(n)) plainViewWords.add(elements[i]);
-    if (wordsOfPlainView(n) || (n.type === PLAIN_VIEW && !parents.has(i)))
-      plainBoxes.add(elements[i]);
     // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
     if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
       drawingOrders.set(elements[i], n.drawingOrder);

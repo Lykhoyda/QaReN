@@ -110,10 +110,11 @@ test('the spoken name of a web page section is not words on the screen', () => {
   assert.ok(!new ObservedPrivacy().screenText(screen).includes('Order summary'));
 });
 
-// A report lists link words under the privacy rules for ordinary text, so a case that runs with both reads the same.
+// A report lists link words, and hides them wherever the privacy rules for ordinary text would. A one-character link can be
+// a digit of a code, so after a Fill it also hides the other one-character words of its screen.
 const LINK = 'android.view.View';
 const TEXT = 'android.widget.TextView';
-function lastSeen(boxes: Partial<NativeNode>[], typed: string | undefined) {
+function lastSeen(boxes: Partial<NativeNode>[], ...typed: string[]) {
   const link = reading.top.find((node) => node.label === 'Row 3')!;
   const screen = read([
     ...reading.top.slice(0, 2),
@@ -127,8 +128,8 @@ function lastSeen(boxes: Partial<NativeNode>[], typed: string | undefined) {
       ...box,
     })),
   ]);
-  const privacy = new ObservedPrivacy(typed === undefined ? [] : [typed]);
-  if (typed !== undefined) privacy.didFill(typed);
+  const privacy = new ObservedPrivacy(typed);
+  typed.forEach((value) => privacy.didFill(value));
   privacy.observe(screen);
   return { text: privacy.screenText(screen), pictures: privacy.canScreenshot() };
 }
@@ -151,17 +152,32 @@ test('a code in two links of three digits is listed until it is the typed value'
   }
 });
 
-test('three one-character page links are hidden once something was typed, two are listed', () => {
-  for (const type of [LINK, TEXT]) {
-    const pages = row(['1', '2', '3'], type);
-    assert.deepEqual(lastSeen(pages, undefined), { text: ['1', '2', '3'], pictures: true }, type);
-    assert.deepEqual(lastSeen(pages, 'Anna Example'), { text: ['[code]'], pictures: false }, type);
-    assert.deepEqual(
-      lastSeen(pages.slice(0, 2), 'Anna Example'),
-      { text: ['1', '2'], pictures: true },
-      type,
-    );
-  }
+test('one-character links are listed until something was typed', () => {
+  const pages = row(['1', '2'], LINK);
+  assert.deepEqual(lastSeen(pages), { text: ['1', '2'], pictures: true });
+  assert.deepEqual(lastSeen(pages, 'Anna Example'), { text: ['[code]'], pictures: false });
+});
+
+test('a one-character link hides the one-character texts of its screen, and a button only if it was typed', () => {
+  const boxes = [
+    { label: '×', type: LINK },
+    { label: '+', type: 'android.widget.Button' },
+    { label: '3', type: TEXT, rect: { x: 100, y: 1200, width: 48, height: 60 } },
+    { label: 'Total 12', type: TEXT, rect: { x: 100, y: 1400, width: 400, height: 60 } },
+  ];
+  assert.deepEqual(lastSeen(boxes, 'Anna Example'), {
+    text: ['[code]', '+', 'Total 12'],
+    pictures: false,
+  });
+  assert.deepEqual(lastSeen(boxes, '1+1').text, ['[code]', 'Total 12']);
+});
+
+test('a screen without link words reads the same with empty views beside its digits', () => {
+  const digits = row(['4', '8'], TEXT);
+  const empty = { type: LINK, label: undefined, ownText: undefined };
+  const listed = { text: ['4', '8'], pictures: true };
+  assert.deepEqual(lastSeen(digits, 'Anna Example'), listed);
+  assert.deepEqual(lastSeen([...digits, empty, empty], 'Anna Example'), listed);
 });
 
 // The digits and the button of a code field drawn as links, 12 apart, so the button stands within reach of the digits.
@@ -183,31 +199,72 @@ test('a code with one digit missing stays hidden, also when it is the typed valu
       );
 });
 
+const at = (x: number, width: number) => ({ rect: { x, y: 600, width, height: 60 } });
+const narrow = (box: Partial<NativeNode>) =>
+  [400, 472, 544, 616].map((x, i) => ({ type: LINK, label: 'abcd'[i], ...box, ...at(x, 20) }));
+const wide = (type: string) =>
+  [48, 156, 264].map((x, i) => ({ type, label: '482'[i], ...at(x, 48) }));
+
 test('narrow links in the same line do not uncover the digits of ordinary text', () => {
-  const digits = [48, 156, 264].map((x, i) => ({ type: TEXT, label: '482'[i], x, width: 48 }));
-  const letters = [400, 472, 544, 616].map((x, i) => ({ label: 'abcd'[i], x, width: 20 }));
-  const boxes = [...digits, ...letters.map((box) => ({ type: LINK, ...box }))].map(
-    ({ x, width, ...box }) => ({ ...box, rect: { x, y: 600, width, height: 60 } }),
-  );
-  assert.deepEqual(lastSeen(boxes, 'Anna Example'), {
-    text: ['[code]', 'a', 'b', 'c', 'd'],
+  assert.deepEqual(lastSeen([...wide(TEXT), ...narrow({})], 'Anna Example'), {
+    text: ['[code]'],
     pictures: false,
   });
 });
 
-test('an empty view behind each link of a code does not uncover it', () => {
-  const boxes = ['4', '8', '2'].flatMap((label, i) => {
-    const rect = { x: 100 + i * 60, y: 600, width: 48, height: 60 };
-    return [
-      { type: LINK, label: undefined, ownText: undefined, rect },
-      { type: LINK, label, rect },
-    ];
-  });
-  assert.deepEqual(lastSeen(boxes, 'Anna Example'), { text: ['[code]'], pictures: false });
+test('narrow views with only a spoken name do not uncover the digits beside them', () => {
+  for (const type of [LINK, TEXT])
+    assert.deepEqual(
+      lastSeen([...wide(type), ...narrow({ ownText: undefined })], 'Anna Example'),
+      { text: ['[code]'], pictures: false },
+      type,
+    );
 });
 
-test('a button that repeats the digits of its links is hidden with them', () => {
-  const button = { type: 'android.widget.Button', label: '4 8 2', ownText: undefined };
-  const digits = row(['4', '8', '2'], LINK).map((box) => ({ ...box, parentIndex: 2 }));
-  assert.deepEqual(lastSeen([button, ...digits], 'Anna Example').text, ['[code]']);
+test('an empty view behind the boxes of a code does not uncover it', () => {
+  const empty = { type: LINK, label: undefined, ownText: undefined };
+  const boxes = (labels: string[], behind: number[]) =>
+    labels.flatMap((label, i) => [
+      ...(behind.includes(i) ? [{ ...empty, ...at(100 + i * 60, 48) }] : []),
+      { ...(label ? { type: LINK, label } : empty), ...at(100 + i * 60, 48) },
+    ]);
+  for (const [labels, behind] of [
+    [
+      ['4', '8', '2'],
+      [0, 1, 2],
+    ],
+    [['4', '', '2'], [1]],
+    [
+      ['4', '8', ''],
+      [0, 1, 2],
+    ],
+  ] as const)
+    assert.deepEqual(
+      lastSeen(boxes([...labels], [...behind]), 'Anna Example'),
+      { text: ['[code]'], pictures: false },
+      labels.join(),
+    );
+});
+
+test('links that spell a short typed value uncover nothing beside it', () => {
+  const both = { type: TEXT, label: '48-Anna-4824' };
+  const under = ['4', '8'].map((label, i) => ({
+    type: LINK,
+    label,
+    rect: { x: 100, y: 800 + i * 90, width: 48, height: 60 },
+  }));
+  assert.deepEqual(lastSeen([both], '4824', '48').text, ['••••••']);
+  assert.deepEqual(lastSeen([both, ...under], '4824', '48').text, ['••••••', '[code]']);
+  for (const ownText of [true, undefined]) {
+    const boxes = [{ type: TEXT, label: 'Code 48' }, { ...under[0], ownText }, under[1]];
+    assert.deepEqual(lastSeen(boxes, '48').text, ['Code •••', '[code]'], `${ownText}`);
+  }
+});
+
+test('a button that repeats the digits of its links is hidden with them, in any order', () => {
+  const digits = row(['4', '8', '2', '×'], LINK).map((box) => ({ ...box, parentIndex: 2 }));
+  for (const label of ['4 8 2', '2 8 4', '484']) {
+    const button = { type: 'android.widget.Button', label, ownText: undefined };
+    assert.deepEqual(lastSeen([button, ...digits], 'Anna Example').text, ['[code]'], label);
+  }
 });

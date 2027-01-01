@@ -1,13 +1,7 @@
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
-import {
-  ancestorsOf,
-  elementFrame,
-  hasPlainViewWords,
-  isPlainBox,
-  testIDIsLabel,
-} from './screen.js';
+import { ancestorsOf, elementFrame, hasPlainViewWords, testIDIsLabel } from './screen.js';
 import {
   lineEdges,
   type ListedCause,
@@ -775,27 +769,12 @@ function boxRows(boxes: Element[], frameOf: (element: Element) => Frame, gap: nu
   });
 }
 
-type TextBoxes = (element: Element) => boolean;
-const ordinaryText: TextBoxes = (element) => element.kind === 'text';
-// What counts as a text box in turn: ordinary text, then Android links too, then empty Android views too. Android does
-// not say which empty view is a link. A narrow link or an empty view behind a box can also split a row, so rows found by
-// one count are kept whatever the next one finds.
-const TEXT_BOXES: readonly TextBoxes[] = [
-  ordinaryText,
-  (element) => ordinaryText(element) || (isPlainBox(element) && boxText(element) !== ''),
-  (element) => ordinaryText(element) || isPlainBox(element),
-];
-
 // Text boxes by their own frames, plus cells measured by their container; a cell row spelling part of a filled value also counts.
-export function codeBoxRows(
-  screen: Screen,
-  filled: readonly string[] = [],
-  isText = ordinaryText,
-): Element[][] {
+export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Element[][] {
   const visible = (element: Element) =>
     !element.offscreen && (elementFrame(element)?.width ?? 0) > 0;
   const texts = screen.elements.filter(
-    (element) => visible(element) && isText(element) && chars(boxText(element)) <= 1,
+    (element) => visible(element) && element.kind === 'text' && chars(boxText(element)) <= 1,
   );
   const textBoxes = texts.filter(
     (element) =>
@@ -809,7 +788,7 @@ export function codeBoxRows(
   const labelled = screen.elements.filter(
     (element) =>
       visible(element) &&
-      !isText(element) &&
+      element.kind !== 'text' &&
       element.kind !== 'input' &&
       !element.secure &&
       !element.ref.startsWith('react:') &&
@@ -828,7 +807,6 @@ export function codeBoxRows(
     (element) =>
       visible(element) &&
       (element.kind === 'other' || element.kind === 'button') &&
-      !isText(element) &&
       !element.secure &&
       !element.ref.startsWith('react:') &&
       !boxText(element) &&
@@ -863,7 +841,7 @@ export function codeBoxRows(
   // Evenly spread cells (space-between on a wide phone) can sit up to two cell widths apart.
   const originalCells = cellFrames(occupied);
   const original = boxRows(occupied, (element) => originalCells.get(element)!, 2).filter((row) => {
-    if (row.every(isText)) return textRow(row);
+    if (row.every((element) => element.kind === 'text')) return textRow(row);
     const spelled = row.map(boxText).join('');
     return (
       chars(spelled) >= 2 && filled.some((value) => subsequence(spelled, value.replace(/\s/gu, '')))
@@ -885,6 +863,18 @@ export function codeBoxRows(
   ];
   const covered = new Set(rows.flat());
   return [...rows, ...own.filter((row) => !row.every((element) => covered.has(element)))];
+}
+
+// A one-character link can be a digit of a code, and Android does not say which views beside it belong to that code. So
+// after a Fill a screen with such a link shows none of its one-character words, wherever they stand.
+function wordsBesideShortLink(screen: Screen, filled: readonly string[]): Element[] {
+  const words = screen.elements.filter((element) => {
+    const text = boxText(element);
+    if (element.offscreen || !elementFrame(element)?.width || chars(text) !== 1) return false;
+    if (element.kind === 'text' || hasPlainViewWords(element)) return true;
+    return element.kind !== 'input' && filled.some((value) => value.includes(text));
+  });
+  return words.some(hasPlainViewWords) ? words : [];
 }
 
 const NATIVE_TYPES = new Set([
@@ -1061,6 +1051,7 @@ export class ObservedPrivacy {
   private readonly preclassified: string[] = [];
   private readonly filledValues = new Set<string>();
   private readonly provenCodes = new Set<string>();
+  private readonly linkCodes = new Set<string>();
   private filled = false;
   private readonly codeRows = new WeakMap<Screen, Element[][]>();
   private readonly codeElements = new WeakSet<Element>();
@@ -1258,18 +1249,23 @@ export class ObservedPrivacy {
     this.record(screen);
   }
 
-  private recordCodeRows(screen: Screen, rows: Element[][]): void {
-    for (const value of this.filledValues)
-      if (chars(value) < SHORT && rows.some((row) => row.map(boxText).join('') === value))
-        this.provenCodes.add(value);
+  // The words beside a short link stand in no known order, so whatever their characters can spell counts.
+  private recordCodeRows(screen: Screen, rows: Element[][], besideLink = false): void {
     const boxes = rows.flat();
+    const madeOf = (value: string, words: Element[]) =>
+      value !== '' && [...value].every((char) => words.some((word) => boxText(word) === char));
+    const spelled = (value: string) =>
+      besideLink ? madeOf(value, boxes) : rows.some((row) => row.map(boxText).join('') === value);
+    for (const value of this.filledValues)
+      if (chars(value) < SHORT && spelled(value))
+        (besideLink ? this.linkCodes : this.provenCodes).add(value);
     for (const element of screen.elements) {
       const members = boxes.filter((box) => ancestorsOf(box).includes(element));
       const text = element.label || element.value || '';
-      const merged =
-        members.length > 0 &&
-        text.replace(new RegExp(DIGIT_GAP, 'gu'), '') ===
-          members.map((box) => box.label || box.value || '').join('');
+      const own = text.replace(new RegExp(DIGIT_GAP, 'gu'), '');
+      const merged = besideLink
+        ? madeOf(own, members)
+        : members.length > 0 && own === members.map(boxText).join('');
       const echo = boxes.some(
         (box) => ancestorsOf(element).includes(box) && text === (box.label || box.value || ''),
       );
@@ -1291,9 +1287,11 @@ export class ObservedPrivacy {
         ...this.filledValues,
         ...this.privateSet('durable', false).values.map((value) => value.text),
       ];
-      const found = TEXT_BOXES.map((isText) => codeBoxRows(screen, filled, isText));
-      this.codeRows.set(screen, found.flat());
-      for (const rows of found) this.recordCodeRows(screen, rows);
+      const rows = codeBoxRows(screen, filled);
+      const words = wordsBesideShortLink(screen, filled);
+      this.codeRows.set(screen, words.length ? [...rows, words] : rows);
+      this.recordCodeRows(screen, rows);
+      if (words.length) this.recordCodeRows(screen, [words], true);
     }
     for (const element of screen.elements)
       if (element.secure) {
@@ -1591,7 +1589,11 @@ export class ObservedPrivacy {
         ...tagged(this.inputValues, 'input'),
         ...tagged([...this.typed, ...this.preclassified], 'typed'),
         ...tagged(this.observed, 'observed'),
-        ...tagged(listed ? (this.listed?.texts ?? []) : [], 'listed-text'),
+        // Masked like a listed text: a code's mask can cut a word that holds a part of a typed value.
+        ...tagged(
+          [...this.linkCodes, ...(listed ? (this.listed?.texts ?? []) : [])],
+          'listed-text',
+        ),
       ],
     };
   }

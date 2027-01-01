@@ -7049,7 +7049,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `echo` | A value already treated as private reappeared as text; `source` names its provenance. | For `typed`, use a test value the app does not echo, including saved-login literals. `observed` means a value previously seen in a field or other value carrier. `secret`, `code`, `input` and `concealed` are expected privacy guards. |
 | `runtime-input` | The run holds runtime inputs. | Expected for input runs; see [reusable sign-in](#reusable-sign-in-example) for login inputs. |
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
-| `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
+| `code-row` | One-character text on the screen could be part of a code. | Expected for code-entry screens and, on Android after a Fill, for a screen with a [one-character link](#input-value-masking). |
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 | `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
@@ -7632,16 +7632,21 @@ grouping. Native non-input, nonsecure cells labelled by one character, including
 pressable cells, also qualify when their row spells at least two characters in
 order within a stored private value after whitespace removal. React-only cells
 do not qualify, and text-only rows retain the three-box rule independently.
-On Android, a link is a text box here too, and so is an empty view of the class
-`android.view.View`, because Android does not say whether it is an empty link. Rows are found
-with ordinary text alone, again with links, and again with the empty views, and every row
-found is hidden. So links and empty views never uncover a row of ordinary text, and a code
-drawn as one link per digit renders as `[code]`, also while digits are missing. The cost is
-that harmless one-character text is hidden too: three or more page links in a row, or numbers
-that each have an empty view beside or behind them. One limit remains: where an empty view of
-the same size lies exactly behind each link, one or two digits of an unfinished code that
-QaReN did not type are still listed. A code split into two links of three digits is listed, as
-it is in plain text, unless it is a typed value.
+
+On Android, a link with a single character can be a digit of a code, and Android does not
+say which views beside it belong to that code. So from the first fill dispatch, a screen
+that shows such a link hides every one-character text and link on it as `[code]`, wherever
+they stand, and a one-character button or view name when a stored private value contains
+its character. Screenshots are withheld as after any code row. A typed value of one or two
+characters that those words can spell is masked as a whole token from then on. No spacing
+is measured, so an empty or narrow view beside a link uncovers nothing. The cost is that
+harmless text is hidden too: two page links, a lone `×` link, or a count such as `3`
+elsewhere on that screen. Longer link words stay listed: a code split into two links of
+three digits reads as it does in plain text, unless it is a typed value. A screen without
+a one-character link follows the row rules alone. One limit follows from that: Android
+reports an empty link as it reports any other empty view, so ordinary digits in line with
+links that are all empty are listed when they form no row of their own.
+
 Enclosing labels composed of the row's characters, including separated forms,
 are concealed too. Inputs are not code boxes. The shared
 screen-text projection also protects failure history (`failure.seen`, including
