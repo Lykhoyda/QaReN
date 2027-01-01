@@ -342,13 +342,6 @@ export function missSuggestion(
   }
 }
 
-export function partialTextSuggestion(line: number, checkLine: boolean): string {
-  const quote = `a quoted Wait passes only on a whole text, and line ${line} quotes part of one: quote the whole text`;
-  return checkLine
-    ? `${quote}, or, when part of it varies, use a check line (✓) with the same words, which passes on part of a text`
-    : quote;
-}
-
 const HIDDEN_ADVICE_OPENING = 'Android reports the target of line ';
 
 // What the hidden-in-place advice names: a block's starts on: line ('block-start'), the condition the read

@@ -1,7 +1,6 @@
-// The asked rule: the advice about a quoted Wait that saw its words inside a longer text belongs to one ending,
-// a plain quoted Wait line of the plan, on its first try, that timed out on the line's own words. Every other
-// ending keeps its message. A Wait with its own limit, or words seen only while the Tap settled, is not told to
-// use a check line. Every ending below has the longer text on screen before it ends.
+// The asked rule: a failed quoted Wait of the plan says that a read showed its words only inside a longer text,
+// whatever ended it. It says nothing when a read showed them whole, when only a prompt or an alert showed them,
+// or when the failed line is not the plan's own quoted Wait. The streamed rows never carry the sentence.
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,7 +55,6 @@ const then =
   (age: number): Screen =>
     age < from ? partial() : later();
 
-type Advice = 'quote or check' | 'quote' | 'none';
 interface Seen {
   ledger?: Ledger;
   rows: LedgerRow[];
@@ -65,7 +63,7 @@ interface Seen {
 }
 interface Ending {
   name: string;
-  advice: Advice;
+  said: boolean;
   // What the receipt says when the run got to this ending, so a case cannot pass by ending elsewhere.
   reached: RegExp;
   run(): Promise<Seen>;
@@ -157,14 +155,48 @@ async function onReportingRead(screen: () => Screen, story: Story = {}): Promise
 
 const ENDINGS: Ending[] = [
   {
+    name: 'words only a system prompt showed',
+    said: false,
+    reached: /"outcome":"retry"/,
+    run: () => {
+      let open = true;
+      const prompt = (): Screen => ({ ...partial(), front: 'dialog' });
+      return walk({
+        after: () => (open ? prompt() : gone()),
+        setup: (deps) => {
+          deps.dialog = async () => {
+            open = false;
+            return { ok: true, proven: true, executed: true };
+          };
+        },
+      });
+    },
+  },
+  {
+    name: 'words only an app alert showed',
+    said: false,
+    reached: /alert/i,
+    run: () =>
+      walk({ android: false, before: () => phone([save]), after: () => iosDialog(LONGER) }),
+  },
+  {
+    name: 'words seen whole under the keyboard, then inside a longer text',
+    said: false,
+    reached: /target visibility/,
+    run: () =>
+      walk({
+        after: (age) => (age < 4_000 ? phone([list, words(PART), keyboard]) : partial()),
+      }),
+  },
+  {
     name: 'time out on an unchanged screen',
-    advice: 'quote or check',
+    said: true,
     reached: /did not change across/,
     run: () => walk({ after: partial }),
   },
   {
     name: 'time out on a changing screen',
-    advice: 'quote or check',
+    said: true,
     reached: /ITEM_DEADLINE_EXCEEDED/,
     run: () => {
       let reads = 0;
@@ -173,7 +205,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: "a replayed block times out on the line's words",
-    advice: 'quote or check',
+    said: true,
     reached: /"source":"replayed"/,
     run: () =>
       replayed(() => phone([list, toast({ label: PART })]), {
@@ -182,38 +214,38 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a replay miss, then the re-walk times out',
-    advice: 'quote or check',
+    said: true,
     reached: /replay→walk/,
     run: () => replayed(whole, { after: partial }),
   },
   {
     name: 'a Wait with its own limit',
-    advice: 'quote',
+    said: true,
     reached: /within 8s/,
     run: () => walk({ plan: `${PLAN} within 8 s`, after: partial }),
   },
   {
     name: 'words seen only while the Tap settled',
-    advice: 'quote',
+    said: true,
     reached: /target visibility: absent/,
     run: () => walk({ after: then(gone, 1_700) }),
   },
   {
     // The cases below change the screen the same way and add one thing each.
     name: 'the longer text leaves and nothing else happens',
-    advice: 'quote or check',
+    said: true,
     reached: /target visibility: absent/,
     run: () => walk({ after: then(gone) }),
   },
   {
     name: 'a saved login Wait stored as text',
-    advice: 'none',
+    said: false,
     reached: /"block":"login"/,
     run: () => walk({ before: wall, after: gone, setup: login(() => {}, [waitStep]) }),
   },
   {
     name: 'a saved login Wait on its own words',
-    advice: 'none',
+    said: false,
     reached: /"block":"login"/,
     run: () =>
       walk({
@@ -224,7 +256,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a second try after a system prompt',
-    advice: 'none',
+    said: true,
     reached: /"outcome":"retry"/,
     run: () => {
       let open = true;
@@ -241,7 +273,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a second try after a pop-up',
-    advice: 'none',
+    said: true,
     reached: /"outcome":"retry"/,
     run: () => {
       let open = true;
@@ -262,7 +294,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a second try after a late login',
-    advice: 'none',
+    said: true,
     reached: /"origin":"support"/,
     run: () => {
       let signedIn = false;
@@ -285,7 +317,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a second try after a runner restart',
-    advice: 'none',
+    said: true,
     reached: /"outcome":"retry"/,
     run: () => {
       let reads = 0;
@@ -307,7 +339,7 @@ const ENDINGS: Ending[] = [
   {
     // Its own line 1, the number of the plan's Wait that saw the longer text.
     name: 'a saved login the Wait starts, whose own Wait times out',
-    advice: 'none',
+    said: true,
     reached: /"block":"login"/,
     run: () => {
       let now = () => 0;
@@ -327,7 +359,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: "a block's starts on: line",
-    advice: 'none',
+    said: true,
     reached: /BLOCK_START_MISSING/,
     run: () =>
       walk({
@@ -338,7 +370,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: "a saved login's rebuilt starts on: line",
-    advice: 'none',
+    said: false,
     reached: /"block":"login"/,
     run: () =>
       walk({
@@ -349,7 +381,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a person step',
-    advice: 'none',
+    said: true,
     reached: /within 10s/,
     run: () =>
       walk({
@@ -360,7 +392,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a later step owns the decline',
-    advice: 'none',
+    said: true,
     reached: /line 2 targets this control/,
     run: () => {
       let now = () => 0;
@@ -377,21 +409,21 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a render error',
-    advice: 'none',
+    said: true,
     reached: /development error overlay/,
     run: () =>
       walk({ after: then(() => ({ ...gone(), devError: { message: 'Render error' } }) as Screen) }),
   },
   {
     name: 'an app alert',
-    advice: 'none',
+    said: true,
     reached: /alert/i,
     run: () => walk({ android: false, after: then(() => iosDialog('Allow notifications')) }),
   },
   {
     // On Android an alert without its window marker does not rewrite the failure, so the condition must refuse it.
     name: 'an app alert Android lists without its window marker',
-    advice: 'none',
+    said: true,
     reached: /alert is in front/,
     run: () =>
       walk({
@@ -401,7 +433,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a system dialog',
-    advice: 'none',
+    said: true,
     reached: /dialog/i,
     run: () =>
       walk({
@@ -410,26 +442,30 @@ const ENDINGS: Ending[] = [
       }),
   },
   {
+    // The longer text appears only after the Tap has passed, so a read of the Wait saw it; the process changes later.
     name: 'a changed app process',
-    advice: 'none',
-    reached: /APP_PROCESS/,
-    run: () =>
-      walk({
-        after: then(() => ({ ...partial(), appProcessIdentifier: 42 })),
+    said: true,
+    reached: /"line":1,[^}]*"outcome":"pass".*APP_PROCESS/,
+    run: () => {
+      let now = () => 0;
+      return walk({
+        after: (age) => (age < 2_500 ? gone() : partial()),
         setup: (deps) => {
-          deps.appProcess = { expected: 41, read: async () => 42 };
+          now = deps.now;
+          deps.appProcess = { expected: 41, read: async () => (now() < 8_000 ? 41 : 42) };
         },
-      }),
+      });
+    },
   },
   {
     name: 'the words whole under the keyboard',
-    advice: 'none',
+    said: false,
     reached: /present-but-unavailable/,
     run: () => walk({ after: then(() => phone([list, words(PART), keyboard])) }),
   },
   {
     name: 'a system dialog that stays',
-    advice: 'none',
+    said: true,
     reached: /dialog/i,
     run: () =>
       walk({
@@ -439,7 +475,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'two elements with those words as testID',
-    advice: 'none',
+    said: true,
     reached: /duplicate|2 /i,
     run: () =>
       walk({
@@ -450,7 +486,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'a listed testID of those words, off screen',
-    advice: 'none',
+    said: true,
     reached: /target visibility: absent/,
     run: () =>
       walk({
@@ -461,25 +497,25 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'the words whole on the reporting read',
-    advice: 'none',
+    said: false,
     reached: /Reminders \| Reminder set for</,
     run: () => onReportingRead(whole),
   },
   {
     name: 'a testID of those words listed only on the reporting read',
-    advice: 'none',
+    said: true,
     reached: /ITEM_DEADLINE_EXCEEDED|did not appear/,
     run: () => onReportingRead(() => phone([list], [{ role: 'text', testID: PART }])),
   },
   {
     name: 'an app alert only on the reporting read',
-    advice: 'none',
+    said: true,
     reached: /Allow notifications|alert/i,
     run: () => onReportingRead(() => iosDialog('Allow notifications'), { android: false }),
   },
   {
     name: 'a system dialog only on the reporting read',
-    advice: 'none',
+    said: true,
     reached: /dialog/i,
     run: () =>
       onReportingRead(() => ({ ...iosDialog('Allow notifications'), front: 'dialog' }), {
@@ -489,7 +525,7 @@ const ENDINGS: Ending[] = [
   {
     // Recovery leaves a dialog the next line answers, so the failure reports it.
     name: 'a system dialog the next step answers, only on the reporting read',
-    advice: 'none',
+    said: true,
     reached: /"front":"dialog"/,
     run: () =>
       onReportingRead(() => ({ ...iosDialog('Allow notifications'), front: 'dialog' }), {
@@ -499,7 +535,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'no read of the Wait finishes in time',
-    advice: 'none',
+    said: true,
     reached: /"line":2,.*no capture completed|"line":2,.*ITEM_DEADLINE/,
     run: () => {
       let settled = false;
@@ -522,19 +558,19 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'words only React lists',
-    advice: 'none',
+    said: true,
     reached: /react/i,
     run: () => walk({ after: then(() => phone([list], [{ role: 'text', testID: PART }])) }),
   },
   {
     name: 'an unsure reading',
-    advice: 'none',
+    said: true,
     reached: /UNSURE/,
     run: () => walk({ after: then(() => ({ ...gone(), unresolvedText: [PART] })) }),
   },
   {
     name: 'a cancelled run',
-    advice: 'none',
+    said: true,
     reached: /RUN_CANCELLED/,
     run: () => {
       let now = () => 0;
@@ -549,7 +585,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'an ending nobody listed: the reader breaks',
-    advice: 'none',
+    said: true,
     reached: /the reader broke/,
     run: () =>
       walk({
@@ -564,30 +600,20 @@ const ENDINGS: Ending[] = [
 ];
 
 const SAID = /a read showed the quoted words only inside a longer text/;
-const ADVICE = /a quoted Wait passes only on a whole text/;
-const SUGGESTION = {
-  'quote or check':
-    /quote the whole text, or, when part of it varies, use a check line \(✓\) with the same words, which passes on part of a text$/,
-  quote: /quotes part of one: quote the whole text$/,
-};
 
-test('the partial-text advice shows at its one ending, and no other', async (t) => {
+test('a failed quoted Wait says its words showed only inside a longer text', async (t) => {
   for (const ending of ENDINGS)
     await t.test(ending.name, async () => {
       const { ledger, rows } = await ending.run();
       const receipt = JSON.stringify([ledger ?? null, rows]);
       assert.match(receipt, ending.reached);
-      // The streamed rows are value-free: they name the failed row and never carry any of the wording.
-      if (ledger?.verdict === 'FAIL') assert.ok(rows.some((row) => row.outcome === 'fail'));
       assert.doesNotMatch(JSON.stringify(rows), SAID);
-      assert.doesNotMatch(JSON.stringify(rows), ADVICE);
-      if (ending.advice === 'none') {
-        assert.doesNotMatch(JSON.stringify(ledger) ?? '', SAID);
-        assert.doesNotMatch(JSON.stringify(ledger) ?? '', ADVICE);
-        return;
-      }
-      assert.match(ledger!.failure!.seen, SAID);
-      assert.match(ledger!.failure!.suggestion!, SUGGESTION[ending.advice]);
-      assert.equal(rows.filter((row) => row.outcome === 'fail').length, 1);
+      // A saved login numbers its own lines, so its rows must not borrow the plan's sighting.
+      const support = ledger?.steps.filter((row) => row.origin === 'support') ?? [];
+      assert.doesNotMatch(JSON.stringify(support), SAID);
+      if (!ending.said) return assert.doesNotMatch(JSON.stringify(ledger) ?? '', SAID);
+      const { step, seen } = ledger!.failure!;
+      assert.match(seen, SAID);
+      assert.ok(rows.some((row) => row.line === step && row.outcome === 'fail'));
     });
 });

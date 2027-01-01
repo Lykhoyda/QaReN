@@ -1,5 +1,5 @@
-// The asked behavior: a quoted Wait that fails although a read showed its words inside a longer text says so
-// and names the edit, and QaReN takes no extra picture for it on either platform. The whole-text rule and the
+// The asked behavior: a quoted Wait that fails although a read showed its words inside a longer text says so,
+// names no edit, and QaReN takes no extra picture for it on either platform. The whole-text rule and the
 // Wait's reads stay as they were.
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
@@ -43,13 +43,11 @@ async function walk(story: Story) {
   return { ...w, failure: w.ledger.failure!, names };
 }
 
-test('a Wait whose words showed only inside a longer text says so and names the edit', async () => {
+test('a Wait whose words showed only inside a longer text says so', async () => {
   const w = await walk({ after: shownFor() });
   assert.equal(w.ledger.verdict, 'FAIL');
   assert.match(w.failure.seen, /^VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
   assert.match(w.failure.seen, SAID);
-  assert.match(w.failure.suggestion!, /quote the whole text/);
-  assert.match(w.failure.suggestion!, /check line \(✓\)/);
 });
 
 test('words that stay inside a longer text still fail the Wait, and a whole quote passes', async () => {
@@ -82,7 +80,7 @@ for (const [platform, android] of [
   });
 
 // The message is fixed text: nothing of the longer label may ride along with it, in the ledger or the stream.
-test('a protected rest of the longer text stays out of the message, the edits, the ledger and the stream', async () => {
+test('a protected rest of the longer text stays out of the message, the ledger and the stream', async () => {
   const secret = 'zz-synthetic-7731';
   const w = await walk({
     after: () => phone([node('StaticText', `${PART} ${secret}`, save.rect!)]),
@@ -91,9 +89,8 @@ test('a protected rest of the longer text stays out of the message, the edits, t
     },
   });
   assert.match(w.failure.seen, SAID);
-  assert.match(w.failure.suggestion!, /quote the whole text.*check line \(✓\)/);
   assert.ok(w.rows.some((row) => row.line === 2 && row.outcome === 'fail'));
   assert.ok(!JSON.stringify(w.ledger).includes(secret), JSON.stringify(w.ledger));
   assert.ok(!JSON.stringify(w.rows).includes(secret), JSON.stringify(w.rows));
-  assert.doesNotMatch(JSON.stringify(w.rows), /a quoted Wait passes only on a whole text/);
+  assert.doesNotMatch(JSON.stringify(w.rows), SAID);
 });
