@@ -33,7 +33,7 @@ const SAID = /a read showed the quoted words only inside a longer text/;
 const FROM_THAT_READ = /the failure picture was taken at that read/;
 
 // Long enough that the Wait's own first reading lists it, and gone well before the Wait gives up.
-const brief =
+const shownFor =
   (until = 5_000) =>
   (age: number): Screen =>
     age < until ? screens.open() : screens.gone();
@@ -80,7 +80,7 @@ async function walk(story: Story, store?: BlockStore) {
 }
 
 test('a Wait whose words showed only inside a longer text says so and keeps the picture of that sighting', async () => {
-  const w = await walk({ after: brief() });
+  const w = await walk({ after: shownFor() });
   assert.equal(w.ledger.verdict, 'FAIL');
   assert.match(w.failure.seen, /^VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
   assert.match(w.failure.seen, SAID);
@@ -143,7 +143,7 @@ test('an Android project that lists private texts keeps no sighting picture', as
   privacy.listTexts(['Robin']);
   const w = await walk({
     android: true,
-    after: brief(),
+    after: shownFor(),
     setup: (deps) => {
       deps.privacy = privacy;
     },
@@ -157,7 +157,7 @@ test('an Android project that lists private texts keeps no sighting picture', as
 });
 
 // A walk that waited for the picture would hang here; the timer ends it and records that it did.
-test('a slow sighting picture holds back no read, and a brief whole match still passes', async () => {
+test('a slow sighting picture holds back no read, and a short-lived whole match still passes', async () => {
   let release: (() => void) | undefined;
   let stalled = false;
   const discarded: string[] = [];
@@ -271,7 +271,7 @@ test('on an iOS simulator a picture taken beside the reads does not go through t
 });
 
 test('words seen only while the Tap settled are named too, with no picture claimed from that reading', async () => {
-  const w = await walk({ after: brief(1_700) });
+  const w = await walk({ after: shownFor(1_700) });
   assert.equal(w.ledger.verdict, 'FAIL');
   assert.match(w.failure.seen, SAID);
   assert.doesNotMatch(w.failure.seen, FROM_THAT_READ);
