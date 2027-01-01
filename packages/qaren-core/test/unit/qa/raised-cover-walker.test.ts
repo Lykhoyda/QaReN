@@ -209,10 +209,18 @@ const faded = (shown: Shown) => {
   delete cover.testID;
 };
 
+const unlistedChild = (shown: Shown, testID?: string) => {
+  const parentHostIndex = hostOf(shown, 'offer-cover');
+  const hostIndex = shown.hosts.length;
+  shown.hosts.push({ role: null, roleSource: 'none', capabilities: {}, order: 0, testID });
+  shown.layout.push({ ...shown.layout[parentHostIndex], parentHostIndex, hostIndex });
+};
+
 const FIELD_COVERS = [
   overField,
   (shown: Shown) => {
     overField(shown);
+    unlistedChild(shown, 'offer-icon');
     unnamed(shown);
   },
 ];
@@ -492,18 +500,17 @@ test('that Fill sends nothing when the read for the point of its tap fails or is
 // A field that only React lists is focused by a tap on the button around it, so that tap has the same check.
 const NOTE = '1. Fill "note" with "Milk"';
 // The overhanging button intercepted both presses. Tap even passed, so check dispatch, not just the verdict.
+function withheld(got: Awaited<ReturnType<typeof run>>, looks: number) {
+  assert.deepEqual(got.actions, []);
+  assert.equal(got.looks, looks);
+  assert.equal(got.outcome, 'fail');
+  assert.match(got.reason, /FOCUS_TARGET_OCCLUDED: .*iOS does not list/);
+  assert.equal(got.cover, undefined);
+}
 for (const line of ['1. Tap "Save card"', NOTE])
   test(`${line} sends nothing under the unlisted overhang`, async () => {
-    const { actions, outcome, reason, cover, looks } = await run(
-      line,
-      overhang(line === NOTE),
-      () => ({ reactFocused: async () => false }),
-    );
-    assert.deepEqual(actions, []);
-    assert.equal(looks, 1);
-    assert.equal(outcome, 'fail');
-    assert.match(reason, /FOCUS_TARGET_OCCLUDED: .*iOS does not list/);
-    assert.equal(cover, undefined);
+    const unfocused = () => ({ reactFocused: async () => false });
+    withheld(await run(line, overhang(line === NOTE), unfocused), 1);
   });
 
 // A fully covered button may be refused by the runner. Even then the core must not ask it to press.
@@ -516,25 +523,15 @@ for (const mode of ['named', 'hidden', 'anonymous'])
       if (mode !== 'named') delete button.testID;
       if (mode === 'hidden') button.hidden = true;
     });
-    const { actions, looks, cover, reason } = await run(TAP, reads, occluded);
-    assert.deepEqual(actions, []);
-    assert.equal(looks, mode === 'anonymous' ? 1 : 0);
-    assert.match(reason, /FOCUS_TARGET_OCCLUDED: .*iOS does not list/);
-    assert.equal(cover, undefined);
+    withheld(await run(TAP, reads, occluded), mode === 'anonymous' ? 1 : 0);
   });
 
 test('a failed lookup for an unnamed child cannot clear its unlisted button', async () => {
   const reads = await bannerReads((shown) => {
     omitted(shown);
-    const parentHostIndex = hostOf(shown, 'offer-cover');
-    const hostIndex = shown.hosts.length;
-    shown.hosts.push({ role: null, roleSource: 'none', capabilities: {}, order: 0 });
-    shown.layout.push({ ...shown.layout[parentHostIndex], parentHostIndex, hostIndex });
+    unlistedChild(shown);
   });
-  const { actions, looks, reason } = await run(TAP, unreadable(reads));
-  assert.deepEqual(actions, []);
-  assert.equal(looks, 1);
-  assert.match(reason, /FOCUS_TARGET_OCCLUDED: .*iOS does not list/);
+  withheld(await run(TAP, unreadable(reads)), 1);
 });
 
 test('an unlisted button holds a field tap through a lost layout but not after a fade', async () => {
@@ -549,10 +546,7 @@ test('an unlisted button holds a field tap through a lost layout but not after a
     faded(shown);
   });
   const lost = (_: number, looks: number) => (looks ? cutShort(covered) : covered);
-  const held = await run(FILL, lost);
-  assert.deepEqual(held.actions, []);
-  assert.match(held.reason, /FOCUS_TARGET_OCCLUDED: .*iOS does not list/);
-  assert.equal(held.cover, undefined);
+  withheld(await run(FILL, lost), 1);
   const already = await run('1. Fill "lab-field" with "quiet"', lost);
   assert.equal(already.outcome, 'pass');
   assert.deepEqual(already.actions, []);

@@ -51,17 +51,23 @@ for (const [reason, edit] of Object.entries(OPEN))
 
 // The missing row alone says neither that a view faded nor that it receives presses.
 test('an unlisted child can take the tap for a button outside the point, but not through a faded holder', async () => {
-  const outside = (press: boolean, fade?: 'out' | 'unknown') =>
+  const outside = (press: 'named' | 'anonymous' | 'none', fade?: 'out' | 'unknown') =>
     coverOf((shown) => {
-      unlist(shown, 'offer-cover');
+      if (press === 'named') {
+        holder(shown).testID = 'offer-holder';
+        const row = shown.nodes.find(({ identifier }) => identifier === 'offer-cover')!;
+        row.identifier = 'offer-holder';
+        place(shown, 'offer-holder', [16, 480, 220, 40]);
+      } else unlist(shown, 'offer-cover');
       banner(shown).capabilities = {};
-      if (press) holder(shown).capabilities.press = true;
+      if (press !== 'none') holder(shown).capabilities.press = true;
       if (fade) holder(shown).fade = fade;
     });
-  assert.equal(await outside(true), 'unlisted');
-  assert.equal(await outside(false), 'clear');
-  assert.equal(await outside(true, 'out'), 'clear');
-  assert.equal(await outside(true, 'unknown'), 'clear');
+  assert.equal(await outside('anonymous'), 'unlisted');
+  assert.equal(await outside('named'), 'unlisted');
+  assert.equal(await outside('none'), 'clear');
+  assert.equal(await outside('anonymous', 'out'), 'clear');
+  assert.equal(await outside('anonymous', 'unknown'), 'clear');
 });
 
 test('an unlisted button on a sibling page holds the tap only on a later stack screen', async () => {
@@ -101,13 +107,7 @@ test('a raised button listed elsewhere has moved, not disappeared', async () => 
     shown.nodes.find(({ identifier }) => identifier === 'offer-cover')!.rect!.y = 470;
   };
   assert.equal(await coverOf(move), 'clear');
-  assert.equal(
-    await coverOf((shown) => {
-      move(shown);
-      unlist(shown, 'offer-cover');
-    }),
-    'unlisted',
-  );
+  assert.equal(await coverOf((shown) => unlist(shown, 'offer-cover')), 'unlisted');
 });
 
 // A view found just before is forgotten on `clear` alone, so a read that cannot tell must not say it.

@@ -1566,6 +1566,7 @@ function laterViews(
   return {
     own,
     place,
+    frames,
     later: later.map((host) => ({
       host,
       type: typography.nodes[host].hostType ?? '',
@@ -1724,9 +1725,13 @@ export function raisedCover(
   if (drawn.unplaced || (screen.captureCoverage?.native ?? screen.coverage?.native) !== 'complete')
     return look ? 'look' : undefined;
   const beside = pagesBeside(around, typography, drawn.place);
-  const listed = new Set(rows.map((row) => row.testID));
-  const moved = (host: number) =>
-    hosts[host].testID !== undefined && listed.has(hosts[host].testID);
+  const moved = (host: number) => {
+    const id = hosts[host].testID;
+    if (id === undefined) return false;
+    const listed = rows.filter((row) => row.testID === id).map(elementFrame);
+    const at = drawn.frames[host];
+    return listed.length > 0 && !listed.some((row) => row && at && nearRect(row, at));
+  };
   for (const view of covers) {
     if (look && anonymous(view)) continue;
     const { host } = view;

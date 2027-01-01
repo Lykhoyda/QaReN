@@ -5016,7 +5016,7 @@ async function walkBlockScoped(
       return budgetMs > 0 ? reads.layout(budgetMs) : undefined;
     });
   // The raised view that would take an iOS tap in place of its target, by a read of React alone and, where that cannot
-  // tell and [mayLook] allows it, one reading of every view. `looked` when that reading named none or failed: its
+  // tell and [mayLook] allows it, one reading of every view. `looked` means no hold stands after that reading: its
   // references replaced the ones in hand, so the tap needs a new read, and may not look again there. [found], the view
   // named just before over the same place, holds until a read shows it gone.
   const raisedOver = async (
@@ -5041,7 +5041,7 @@ async function walkBlockScoped(
         ? undefined
         : raisedCover(target, shown, read, undefined, found === 'unlisted');
     let over = layout && coverIn(element, screen, layout);
-    const held = over === 'look-held' ? 'unlisted' : found;
+    const held = found ?? (over === 'look-held' ? 'unlisted' : undefined);
     const look = mayLook && (over === 'look' || over === 'look-held');
     if (look) {
       const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
