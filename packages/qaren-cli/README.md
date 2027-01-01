@@ -2638,6 +2638,11 @@ types on the phone and never answers a system prompt there; a prompt in front of
 the app ends the run with `IOS_OWNER_PROMPT_PRESENT`. A [`starts on:` line that it
 covers](#saved-blocks) can refuse with `BLOCK_START_MISSING` instead.
 
+**Untested on a physical iPhone:** whether QaReN reports `IOS_OWNER_PROMPT_PRESENT`
+when the 15-second `Wait for` deadline interrupts a slow screen read with a
+system prompt open. We verified recovery from a slow read on the iOS simulator,
+which handles system prompts differently.
+
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
 `--fresh-install` reset, build or install, it looks the app up once with
