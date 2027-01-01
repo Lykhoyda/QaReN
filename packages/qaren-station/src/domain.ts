@@ -164,15 +164,23 @@ export function reconcile(
   requests: Request[],
   now: string,
   noticedBy: NoticedBy,
+  askedAt: number,
 ): void {
+  // The poll may show what was before these moved on, so the next one decides about them. A stage
+  // from after `now` only says that the clock was set back.
+  const movedOn = jobs.filter((job) => {
+    const since = Date.parse(job.stageSince);
+    return askedAt <= since && since <= Date.parse(now);
+  });
   for (const job of jobs) {
     const request = requests.find((r) => r.pr === job.pr);
+    if (!request && movedOn.includes(job)) continue;
     refresh(job, request, now);
     if (request && job.stage === 'queued') job.fork = request.fork;
   }
   for (const request of requests) {
     const own = jobs.filter((job) => job.pr === request.pr);
-    if (own.some((job) => !isEnded(job))) continue;
+    if (own.some((job) => !isEnded(job) || movedOn.includes(job))) continue;
     if (own.some((job) => job.eventId === request.eventId && job.stage !== 'dropped')) continue;
     const job = newJob(request, now, noticedBy);
     // A dropped request can come back with the same event; its job folder must not be reused.

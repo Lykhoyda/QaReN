@@ -12,7 +12,8 @@ export interface RequestSource {
 
 export interface Receive {
   // May throw, for example on a full disk. The source then reports it and keeps looking.
-  requests(all: Request[], noticedBy: NoticedBy): void;
+  // `askedAt` is when the look began: what happened since may be missing from it.
+  requests(all: Request[], noticedBy: NoticedBy, askedAt: number): void;
   // Must not throw.
   failed(error: unknown): void;
 }
@@ -36,7 +37,7 @@ export class Polling implements RequestSource {
       this.#hinted = false;
       this.#wake = new AbortController();
       try {
-        receive.requests(await this.#github.labelled(), noticedBy);
+        receive.requests(await this.#github.labelled(), noticedBy, started);
       } catch (error) {
         receive.failed(error);
       }
