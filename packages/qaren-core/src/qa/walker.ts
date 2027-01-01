@@ -25,7 +25,7 @@ import {
 import type { AndroidFailureFront } from './android-front.js';
 import { isMockWalk, mockWorldLost } from '../domain/mock-world.js';
 import { MOCK_SCENARIO_LOST, mockRefusal } from './mock-scenario.js';
-import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
+import { HIDE_LINE_BUDGET_MS, HIDE_SETTLE_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
 import {
   DOUBLE_TAP_APP_ALERT_REFUSAL,
   DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
@@ -10183,8 +10183,16 @@ async function walkBlockScoped(
                   }
                   const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
                   if (until - deps.now() <= WAIT_POLL_MS) throw new EvidenceExpired(true);
-                  await pause(WAIT_POLL_MS);
-                  before = await captureOnce(item, false, false, 'resolve', until);
+                  // Android lists the keyboard until its closing ends, which a busy computer stretches.
+                  const settled = Math.min(until, deps.now() + HIDE_SETTLE_MS);
+                  do {
+                    await pause(WAIT_POLL_MS);
+                    before = await captureOnce(item, false, false, 'resolve', until);
+                  } while (
+                    before.screen.front === 'app' &&
+                    before.screen.keyboardVisible === true &&
+                    settled - deps.now() > WAIT_POLL_MS
+                  );
                   const next = before.screen;
                   const matches = next.elements.filter((candidate) =>
                     sameIdentity(candidate, target),

@@ -10202,9 +10202,11 @@ centre is under the shown keyboard first gets the step's ordinary scrolling; whe
 a scroll exposes it, the tap goes out with the keyboard still shown. Only after
 that scroll allowance is spent, or the scroll is known not to have run, and the
 settled read still binds the same target with its centre under the keyboard, can
-QaReN blur the runtime's focused input once. This sends no Back key. After a
-short settle, QaReN checks that the app is in front, the keyboard is hidden, the
-content is unchanged, and the same target is uncovered, then records
+QaReN blur the runtime's focused input once. This sends no Back key. QaReN then
+reads the screen every 500 ms, for at most the 6 seconds
+[`Hide the keyboard`](#hide-the-keyboard-on-android) allows, until Android no
+longer lists the keyboard. It checks that the app is in front, the keyboard is
+hidden, the content is unchanged, and the same target is uncovered, then records
 `keyboardCleared: js` and sends the ordinary exact tap.
 Android's own text cursor and selection handles come and go with the focus, so
 content without them still counts as unchanged. An app element that goes away
