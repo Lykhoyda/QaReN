@@ -2010,7 +2010,8 @@ starts the iOS back gesture a rightward drag can start anywhere on a pushed
 screen. Before each one a fresh read proves the area is still
 the same one in the same place, still shown wherever the strokes go, with the
 app in front, and finds its prompts again, so a prompt that moved onto the
-remaining strokes stops them. A stroke is sent at
+strokes stops them: nothing is sent when it did so before the first one, and
+nothing more when it did so later. A stroke is sent at
 most once; nothing is retried or resent, also on replay of a
 [saved block](#saved-blocks), which stores the line as
 `# qaren: draw sign|line id|text "<value>"`.
@@ -2027,8 +2028,11 @@ Elements carrying the area's quote that are not the area's own children, such
 as a prompt drawn over it or a heading elsewhere, are never its contents,
 wherever they move. When a prompt or hint moves or comes into view inside the
 pictured part before the first stroke, or the iOS keyboard opens there, QaReN
-takes the area's state and picture again, at most twice. On iOS it also plans the
-strokes again, on the same area, clear of where the prompt or keyboard now is.
+takes the area's state and picture again, at most twice. Only when that keyboard
+or an app's bar docked on it comes into the pictured part does it also plan the
+strokes again, on the same area and clear of both. After any other change the
+strokes stay as planned, so a prompt that moved onto them stops the line before
+anything is sent.
 After the strokes, a prompt or hint that moved or came into view leaves the
 pictures no proof when the read after the strokes or the read at the pictures
 shows it there. On iOS the read at the pictures comes between the two: what comes
@@ -2048,8 +2052,9 @@ swaps its prompt for a Clear button at the first ink therefore passes with
 
 On iOS, a key that a read shows inside the area, or a change in the windows iOS
 lists, does not count as the pad responding.
-If the keyboard opens across the remaining strokes,
-QaReN stops and names the keyboard in `DRAW_SURFACE_CHANGED` (`blocker-on-path`)
+If the keyboard opens across the remaining strokes, QaReN plans them again only
+as above: before the first stroke, for a keyboard in the pictured part. Otherwise
+it stops and names the keyboard in `DRAW_SURFACE_CHANGED` (`blocker-on-path`)
 unless the pad itself responds, for example by showing its own Clear button.
 In the JSON receipt, `failure.code` is `CORE_REFUSED`, `failure.detail` starts
 with `DRAW_SURFACE_CHANGED:` and `failure.subreason` is `blocker-on-path`.

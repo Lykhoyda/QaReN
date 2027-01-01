@@ -99,10 +99,13 @@ const recordedRead = (file: string, read: string): ProjectedNode[] =>
     }),
   );
 const KEYBOARD_READ = recordedRead('ios-profile.json', 'wait').slice(0, 46);
-const keyboardOver = (rect: Rect, rows = KEYBOARD_READ): Screen =>
+const keyboardOver = (rect: Rect, rows = KEYBOARD_READ, over: ProjectedNode[] = []): Screen =>
   Object.assign(
     join(
-      [...rows, { ...pad(rect), parentIndex: rows.length - 1 }].map((node, index) => ({
+      [
+        ...rows,
+        ...[pad(rect), ...over].map((node) => ({ ...node, parentIndex: rows.length - 1 })),
+      ].map((node, index) => ({
         hittable: true,
         ...node,
         index,
@@ -775,66 +778,34 @@ test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVA
   assert.equal(f.sent.length, 0);
 });
 
-// Intent (a bug this fixes): strokes planned again before the first one stay on the area the line bound. Another area that
-// takes the same label, at the same place under another testID or at another place, never gets them.
-test('an area that another with its label replaces before the first stroke gets no stroke', async () => {
-  const screen = (read: number, on: ProjectedNode) =>
-    capture([
-      on,
-      node(
-        { x: 60, y: 360, width: 120, height: 20 },
-        { type: 'StaticText', label: `${read} s`, depth: 3, parentIndex: 2 },
-      ),
-    ]);
-  const first = node(PAD, { identifier: 'first-pad', label: 'Sign here' });
-  for (const [which, other] of [
-    ['under another testID', { ...first, identifier: 'second-pad' }],
-    ['at another place', { ...first, rect: { ...PAD, y: PAD.y + 60 } }],
+// Intent: the keyboard fix leaves every other change before the first stroke as it was. Only an iOS keyboard, or an app's bar
+// on it, that comes into the picture makes the line plan its strokes again. A prompt that moves onto them stops the line
+// with nothing sent, also above a keyboard that stays below the picture.
+test('a prompt that moves onto the strokes before the first one stops the line with nothing sent', async () => {
+  // From the bottom of the area to its middle.
+  const places = [prompt(), prompt({ rect: { ...PROMPT, y: PAD.y + 90 } })];
+  const page = places.map((at) => capture([pad(), at, continueButton]));
+  const aboveKeys = places.map((at) => keyboardOver(PAD, KEYBOARD_READ, [at]));
+  for (const [where, platform, screens] of [
+    ['iOS', 'ios', page],
+    ['iOS, above an open keyboard', 'ios', aboveKeys],
+    ['Android', 'android', page],
   ] as const)
-    for (const [line, text] of [
-      ['Sign', 'Sign "Sign here"'],
-      ['Draw on', 'Draw on "Sign here"'],
-    ])
-      // A counter on the pad changes at each read before the last one, so the line plans once or twice more.
-      for (const replacedAt of [2, 3]) {
-        const what = `${line}, ${which}, from read ${replacedAt}`;
-        const f = fake((n) => (n < replacedAt ? screen(n, first) : screen(0, other)), {
-          text,
-          pixels: ink(),
-        });
-        const result = await runDrawLine(f.port);
-        assert.equal(f.sent.length, 0, what);
-        assert.equal(result.kind === 'refuse' && result.subreason, 'surface-moved', what);
-      }
+    for (const line of ['Sign', 'Draw on']) {
+      const what = `${where}, ${line}`;
+      // The start picture is taken again without ink, and a line that went on would find some.
+      const f = fake([...screens], {
+        text: `${line} "Sign here"`,
+        pixels: [ink()[0]!, ...ink()],
+      });
+      f.port.platform = platform;
+      const result = await runDrawLine(f.port);
+      assert.equal(f.sent.length, 0, what);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path', what);
+    }
 });
 
-// A prompt leaves the bottom of the area for its middle before the first stroke. The start picture is taken again, and that
-// one shows no ink either.
-const promptMoves = () => {
-  const to: Rect = { ...PROMPT, y: PAD.y + 90 };
-  const screens = [signatureScreen(), capture([pad(), prompt({ rect: to }), continueButton])];
-  return { to, f: fake(screens, { pixels: [ink()[0]!, ...ink()] }) };
-};
-
-// Intent: the README promises a new plan on iOS, so the strokes keep clear of where the prompt went.
-test('iOS plans the strokes again around a prompt that moves before the first one', async () => {
-  const { to, f } = promptMoves();
-  const result = await runDrawLine(f.port);
-  assert.equal(result.kind === 'pass' && result.proof, 'ink');
-  assert.equal(f.sent.length, 8);
-  assert.ok(!f.sent.some((s) => segmentCrosses(s, to)));
-});
-
-// Intent: the new plan and the read between the pictures are for the iOS keyboard alone. Android keeps its first plan, and
-// reads the screen at the pictures only once they changed.
-test('Android keeps its first plan when a prompt moves onto it before the first stroke', async () => {
-  const { f } = promptMoves();
-  f.port.platform = 'android';
-  const result = await runDrawLine(f.port);
-  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
-  assert.equal(f.sent.length, 0);
-});
-
+// Intent: the read between the pictures is for the iOS keyboard alone. Android reads the screen there only once they changed.
 test('Android reads the screen at the pictures only when they changed', async () => {
   // One read binds the pad, one goes before each of the 8 strokes and one follows them.
   for (const [pixels, reads] of [
@@ -1635,21 +1606,19 @@ async function padBehindBar(
     shape === 'narrow'
       ? { x: 76, y: top - 140, width: 72, height: 180 }
       : { x: 16, y: top - 44, width: screen - 32, height: 88 };
-  const reading = (page: BarRow[]) => {
-    const [x, y, width, height] = [area.x, area.y, area.width, area.height];
-    const onPage: BarRow = [
-      page.length - 1,
-      'Other',
-      null,
-      'Sign here',
-      [x, y, width, height],
-      true,
-    ];
+  const reading = (
+    page: BarRow[],
+    { x, y, width, height }: Rect = area,
+    id: string | null = null,
+  ) => {
+    const onPage: BarRow = [page.length - 1, 'Other', id, 'Sign here', [x, y, width, height], true];
     return barReading({ ...recordedBar('tools', phone), short: [...page, onPage] }, 'short');
   };
   return {
     which: `${phone}, ${kind} bar, ${shape} pad`,
     top,
+    area,
+    opened: (at: Rect, id?: string) => reading(rows.slice(0, root + 1), at, id),
     open: await reading(rows.slice(0, root + 1)),
     closed: await reading([rows[0]!, rows[root]!]),
   };
@@ -1741,6 +1710,30 @@ test("an app's bar that opens with the keyboard after the line started is no ink
         }
       }
     }
+});
+
+// Intent (a bug this fixes): strokes planned again clear of a keyboard stay on the area the line bound. Another area that
+// takes the same label, at the same place under another testID or at another place, never gets them.
+test('an area that another with its label replaces as the keyboard opens gets no stroke', async () => {
+  for (const phone of ['iphone-17', 'iphone-se'] as const) {
+    const { open, closed, opened, area } = await padBehindBar(phone, 'held');
+    for (const [which, other] of [
+      ['under another testID', await opened(area, 'second-pad')],
+      ['at another place', await opened({ ...area, y: area.y - 60 })],
+    ] as const)
+      for (const [line] of STROKES)
+        // With the keyboard, or on the read after the strokes were planned again for it.
+        for (const replacedAt of [1, 2]) {
+          const what = `${phone}, ${line}, ${which}, from read ${replacedAt}`;
+          const f = fake((n) => (n < replacedAt ? (n ? open : closed) : other), {
+            text: `${line} "Sign here"`,
+            pixels: ink(),
+          });
+          const result = await runDrawLine(f.port);
+          assert.equal(f.sent.length, 0, what);
+          assert.equal(result.kind === 'refuse' && result.subreason, 'surface-moved', what);
+        }
+  }
 });
 
 // Intent: real ink above the keyboard still passes. An app's page that ends where the keyboard starts has the frame of a

@@ -774,8 +774,11 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         if (settles === SETTLE_TRIES)
           return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.unsettled, 0);
         // A new picture alone could show an iOS keyboard that still slides into the place iOS
-        // already lists, so the strokes on the same area are planned again, clear of that place.
-        if (ios) {
+        // already lists, so once it comes into the picture the strokes on the same area are planned
+        // again, clear of that place. After any other change the plan stands, and what came onto the
+        // strokes stops them on the next read.
+        const keyboard = cropPlaces(observation.screen).slice(1);
+        if (keyboard[0]?.length && !samePlaces(keyboard, baselinePlaces.slice(1))) {
           const now = await readBlockers();
           reread = !reread && unprovenOf(now)?.subreason === 'layout-unread';
           if (reread) continue;
