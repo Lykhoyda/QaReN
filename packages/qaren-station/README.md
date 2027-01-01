@@ -256,6 +256,8 @@ disk before it starts it, and a restart continues there:
 - A publish that failed in transport is tried three more times, and one that ran into
   `lastResortSeconds` once more. After that the job ends in a note, and the app is not
   tested again. A report that is already posted counts as the result.
+- GitHub's answer to a look can arrive late. A look that was asked before a job moved on starts no
+  job and withdraws none for that pull request; the next look decides.
 - After a report, wait until its label is gone before you add it again for another run of the
   same commit. A label that was replaced earlier is a new request only when the station, back
   from a stop or before another try, sees it beside the report. A publish that is already

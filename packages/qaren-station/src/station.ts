@@ -91,7 +91,7 @@ export class Station {
 
   async run(): Promise<void> {
     const receive = {
-      requests: (all: Request[], by: NoticedBy) => this.#receive(all, by),
+      requests: (all: Request[], by: NoticedBy, askedAt: number) => this.#receive(all, by, askedAt),
       failed: (error: unknown) => {
         this.#store.state.lastPollError = messageOf(error);
         this.#log(`looking for requests failed: ${messageOf(error)}`);
@@ -243,10 +243,10 @@ export class Station {
 
   // --- Requests ---
 
-  #receive(requests: Request[], noticedBy: NoticedBy): void {
+  #receive(requests: Request[], noticedBy: NoticedBy, askedAt: number): void {
     const { state } = this.#store;
     const known = new Set(state.jobs);
-    reconcile(state.jobs, requests, now(), noticedBy);
+    reconcile(state.jobs, requests, now(), noticedBy, askedAt);
     this.#store.forgetOld(requests, Date.now());
     state.lastPollAt = now();
     state.lastPollError = null;
