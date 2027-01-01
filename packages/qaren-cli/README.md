@@ -3652,6 +3652,12 @@ took effect. The `press-retry` diagnostic contains closed outcomes, counts,
 and evidence flags; `confirmingRead` records whether the capture after the
 window started. Network idle is recorded as unknown.
 
+If an onboarding pager keeps the same Next button and the page turns after
+QaReN's first reading, seeing Next again doesn't prove the Tap worked.
+QaReN may stop with `ACTION_OUTCOME_UNCERTAIN` without tapping again. Between
+the two Taps, add a line for a heading unique to the new page, such as
+`2. Wait for "Explore" to appear` or `✓ "Explore"`.
+
 <a id="refused-ios-tap"></a>
 When the iOS runner refused the Tap before sending it, the failure in the output,
 the receipt and the report also names the runner's code, for example `The iOS
