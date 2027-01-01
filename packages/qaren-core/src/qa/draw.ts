@@ -516,7 +516,7 @@ function padContents(
   const ofKeyboard = platform === 'ios' && drawingKeyboard(screen, platform);
   for (const e of padMembers(screen, surface, frame, target).contents) {
     if (descendantsOnly && !ancestorsOf(e).includes(surface)) continue;
-    if (ofKeyboard && (ofKeyboard(e) || dockedBarOf(e))) continue;
+    if (ofKeyboard && (isWindow(e) || ofKeyboard(e) || dockedBarOf(e))) continue;
     const rect = elementFrame(e)!;
     const key = JSON.stringify([e.kind, e.label, e.testID, e.value, e.disabled]);
     const entry = entries.get(key) ?? { count: 0, shown: 0 };
@@ -637,7 +637,10 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };
   // The pad at the start and now, each read in the part of its frame shown at both reads.
-  const changedSinceStart = (screen: Screen, descendantsOnly = false): boolean => {
+  const changedSinceStart = (screen: Screen, afterPictures = false): boolean => {
+    // Without a keyboard position, iOS's input layer is indistinguishable from a pad sibling.
+    const descendantsOnly =
+      afterPictures || (port.platform === 'ios' && keyboardPlace(screen, 'ios') === 'unplaced');
     const region = clip(
       shownPart(start.screen, start.surface, start.frame),
       shownPart(screen, surface, frame),

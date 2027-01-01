@@ -1289,6 +1289,21 @@ for (const [phone, keys, area] of keyboardCases)
       assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard');
     });
 
+// In a short reading iOS can replace the app's childless window with only the keyboard windows.
+test('a full-screen pad cannot answer by losing the app window when the keyboard opens', async () => {
+  const area: Recorded['app'] = [0, 0, 402, 874];
+  const before = await underKeys(area, IPHONE_17_KEYS.slice(0, 1));
+  const after = await underKeys(area, IPHONE_17_KEYS, (page) => {
+    const window = page.rows.findIndex(([, type]) => type === 'Window');
+    page.rows.splice(window, 1);
+    for (const row of page.rows) if (row[0] !== null && row[0] > window) row[0]--;
+  });
+  const opened = await drawOn([before, before, after]);
+  assert.equal(opened.sent.length, 1);
+  assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1], opened.proof);
+  assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard');
+});
+
 // iOS can list the keyboard directly under its window, with no view around it to identify its children.
 test('a key or button under the bare Keyboard stops the drawing as the keyboard alone', async () => {
   // The second drag crosses the f key, so its blocker name matters too.
@@ -1341,8 +1356,8 @@ test('a new pad control in the app window still proves the stroke when the keybo
   }
 });
 
-// A page ending where the keyboard begins looks like a docked bar when iOS omits the shared parent.
-test('a possible dock alone does not disqualify an app response', async () => {
+// Without the shared parent, a bar looks like an app page ending where the keyboard begins.
+test('text on a bar iOS does not identify as docked can still count as a pad response', async () => {
   const unheld = [
     ...SE_BAR.slice(0, 9),
     { ...SE_BAR[10], parentIndex: 0 },
@@ -1509,6 +1524,20 @@ test('an iOS keyboard that opens in landscape stops the remaining strokes', asyn
   assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
   assert.equal(f.sent.length, 3);
 });
+
+// The pad contains the entire input layer, but iOS gives the keys in portrait coordinates or lists none.
+for (const read of ['open-left', 'open-right', 'tip'] as const)
+  test(`landscape ${read}: an unplaced keyboard layer cannot prove a stroke`, async () => {
+    const area = { x: 40, y: 212, width: 794, height: 190 };
+    const before = landscape('parked-right', area);
+    const f = fake([before, before, landscape(read, area)], { text: 'Sign "Lab pad"' });
+    const result = await runDrawLine(f.port);
+    assert.equal(f.sent.length, 1);
+    assert.equal(result.kind, 'refuse');
+    assert.equal(result.code, 'DRAW_SURFACE_CHANGED');
+    assert.equal(result.subreason, 'blocker-on-path');
+    assert.equal(result.message.split('; blocked by ')[1], 'the keyboard');
+  });
 
 test('a parked iOS keyboard in landscape leaves the pad free', async () => {
   // In landscape left iOS lists the parked keyboard from x 402 on, which leaves too little of this pad.

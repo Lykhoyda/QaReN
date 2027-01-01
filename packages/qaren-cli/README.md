@@ -2039,12 +2039,18 @@ rest are not sent to an area that is no longer the one QaReN read. A pad that
 swaps its prompt for a Clear button at the first ink therefore passes with
 `1 of 8 strokes sent` and holds one stroke, not the letters QA.
 
-On iOS, neither the keyboard nor a bar the app docks on it counts as a change
-in the drawing area, even when a whole key or button appears inside it. If the
-keyboard opens across the remaining strokes, QaReN stops and names the keyboard
-in `DRAW_SURFACE_CHANGED` (`blocker-on-path`). A control on the app's bar that
-blocks a stroke is named separately. A response from the pad itself, such as
-its own Clear button appearing at the same time, still proves the drawing.
+On iOS, a key appearing inside the area or a change in the windows iOS lists
+does not prove a stroke. If the keyboard opens across the remaining strokes,
+QaReN stops and names the keyboard in `DRAW_SURFACE_CHANGED` (`blocker-on-path`)
+unless the pad itself responds, for example by showing its own Clear button.
+When QaReN cannot place the open keyboard, only the pad and its native
+children can prove a change, not a control drawn beside the pad in the tree.
+
+When iOS identifies an app bar as docked on the keyboard, the bar cannot prove
+a stroke. QaReN names its controls separately if they block a stroke. If iOS
+omits the view that holds the bar and keyboard together, as it can for a
+scrolling bar, a change on the bar inside the area can still count as a pad
+response.
 
 When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
