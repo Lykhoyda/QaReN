@@ -667,3 +667,19 @@ for (const [mode, limits] of [
     assert.deepEqual(app.sent, []);
     assert.doesNotMatch(ledger.failure!.seen, NEVER_BEGAN);
   });
+
+// A quoted Wait inside the saved login fails on a longer text: both fixed edits reach the plan author.
+test('a saved login Wait that only saw part of a text carries the two edits as login advice', async () => {
+  const app = device('android', () =>
+    view([...wall.elements, text('@note', 'Reminder set for 9:00', 'note')]),
+  );
+  app.deps.login!.block = {
+    ...blocks('## QA\n\n### Login\n\n1. Wait for "Reminder set for" to appear\n')[0],
+    slug: 'login',
+  };
+  const ledger = await run(app, PLANS.Tap);
+  assert.match(
+    ledger.failure!.suggestion!,
+    /^in the saved login block: a quoted Wait passes only on a whole text, and line \d+ quotes part of one: quote the whole text, or/,
+  );
+});
