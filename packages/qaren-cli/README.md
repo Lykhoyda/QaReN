@@ -2039,8 +2039,9 @@ rest are not sent to an area that is no longer the one QaReN read. A pad that
 swaps its prompt for a Clear button at the first ink therefore passes with
 `1 of 8 strokes sent` and holds one stroke, not the letters QA.
 
-On iOS, a key appearing inside the area or a change in the windows iOS lists
-does not prove a stroke. If the keyboard opens across the remaining strokes,
+On iOS, a key that a read shows inside the area, or a change in the windows iOS
+lists, does not count as the pad responding.
+If the keyboard opens across the remaining strokes,
 QaReN stops and names the keyboard in `DRAW_SURFACE_CHANGED` (`blocker-on-path`)
 unless the pad itself responds, for example by showing its own Clear button.
 In the JSON receipt, `failure.code` is `CORE_REFUSED`, `failure.detail` starts
@@ -2048,18 +2049,23 @@ with `DRAW_SURFACE_CHANGED:` and `failure.subreason` is `blocker-on-path`.
 When QaReN cannot place the open keyboard, only the pad and its native
 children can prove a change, not a control drawn beside the pad in the tree.
 
-If the keyboard, or an app bar iOS identifies as docked on it, opens over the
+When the read after the strokes or the one after the pictures shows that the
+keyboard, or an app bar iOS identifies as docked on it, opened over the
 pictured part without crossing a stroke still to come, as it can after the last
 one, the pictures prove nothing, even where they also show ink. The line then
 passes only when the pad itself responds, and otherwise refuses
-`DRAW_PROOF_UNAVAILABLE` (`contents-moved`). A keyboard does not affect this
+`DRAW_PROOF_UNAVAILABLE` (`contents-moved`). A keyboard that opens there after
+the last stroke and closes again about a second later can be in both pictures
+but in neither read, so a blank pad can still pass as ink.
+A keyboard does not affect this
 proof when QaReN can tell that it leaves the pictured part free. When no view
 iOS lists shows how high the keyboard is drawn, QaReN also counts the 48 points
 above the frame iOS reports. When it cannot place the keyboard, it counts the
 whole area.
 
-When iOS identifies an app bar as docked on the keyboard, the bar cannot prove
-a stroke. QaReN names its controls separately if they block a stroke. If iOS
+When iOS identifies an app bar as docked on the keyboard, a change on that bar
+does not count as the pad responding.
+QaReN names its controls separately if they block a stroke. If iOS
 omits the view that holds the bar and keyboard together, as it can for a
 scrolling bar, a change on the bar inside the area can still count as a pad
 response.
