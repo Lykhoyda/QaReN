@@ -14,6 +14,7 @@ import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
 import { accessoryBarOf, hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
+import { pagesBeside } from './list-cover.js';
 import type { HostTypography } from './host-typography.js';
 import { inside, isRaised, letsTouchesThrough, mayLieOver, paintOrder } from './react-hit-test.js';
 import {
@@ -1504,9 +1505,7 @@ function laterViews(
   app: Rect,
   x: number,
   y: number,
-):
-  | { own: number[]; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
-  | undefined {
+) {
   const bar = dockedBarOf(element);
   const placed = placedViews(evidence, screen, everyView, app, bar);
   if (!evidence || !placed) return undefined;
@@ -1566,6 +1565,8 @@ function laterViews(
   );
   return {
     own,
+    place,
+    frames,
     later: later.map((host) => ({
       host,
       type: typography.nodes[host].hostType ?? '',
@@ -1647,17 +1648,17 @@ export interface RaisedCover {
 }
 
 /**
- * The view that takes a tap at the middle of an element on iOS because a zIndex raises it over the element, as the row
- * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. `clear` when the read
- * shows no such view, although one that iOS lists nowhere, or that no zIndex raises, may still take the tap. No answer
- * when the read is incomplete or does not hold the element. [at] as for paintCover.
+ * A raised view over the tap point on iOS. Only a listed owner can be used for clearance. `unlisted` holds the
+ * tap without naming an owner. `look` asks for a reading of every view. `look-held` also asks, but an independent
+ * hold stands if the reading fails. When rebinding a field already held, check its fresh layout without asking again.
  */
 export function raisedCover(
   element: Element,
   screen: Screen,
   layout?: ReactHostEvidence,
   at?: Point,
-): RaisedCover | 'look' | 'clear' | undefined {
+  recheckUnlisted = false,
+): RaisedCover | 'unlisted' | 'look' | 'look-held' | 'clear' | undefined {
   const evidence = layout ?? screen.reactHostEvidence;
   const typography = evidence?.typography;
   const app = applicationFrame(screen);
@@ -1718,9 +1719,29 @@ export function raisedCover(
     if (owner) return { owner, frame: elementFrame(owner)! };
   }
   // An ordinary reading leaves out the views that have neither a name nor words.
-  const unlisted = ({ host }: LaterView) => hosts[host].testID === undefined && !hosts[host].hidden;
-  if (layout && covers.some(unlisted)) return 'look';
-  return drawn.unplaced ? undefined : 'clear';
+  const anonymous = ({ host }: LaterView) =>
+    hosts[host].testID === undefined && !hosts[host].hidden;
+  const look = layout && !recheckUnlisted && covers.some(anonymous);
+  if (drawn.unplaced || (screen.captureCoverage?.native ?? screen.coverage?.native) !== 'complete')
+    return look ? 'look' : undefined;
+  const beside = pagesBeside(around, typography, drawn.place);
+  const moved = (host: number) => {
+    const id = hosts[host].testID;
+    if (id === undefined) return false;
+    const listed = rows.filter((row) => row.testID === id).map(elementFrame);
+    const at = drawn.frames[host];
+    return listed.length > 0 && !listed.some((row) => row && at && nearRect(row, at));
+  };
+  for (const view of covers) {
+    if (look && anonymous(view)) continue;
+    const { host } = view;
+    const press = presserOf(host);
+    if (press === undefined || around.has(press) || moved(host) || moved(press)) continue;
+    // iOS also omits a faded button. A style running on the device can hide it without telling React.
+    if (lineage(host).some((i) => !around.has(i) && (hosts[i].fade || beside.has(i)))) continue;
+    return look ? 'look-held' : 'unlisted';
+  }
+  return look ? 'look' : 'clear';
 }
 
 // React Native Screens' window over the whole app, such as a toast host's; its place on the screen is not known here.

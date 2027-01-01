@@ -4583,8 +4583,9 @@ the button with the keyboard open, even when part of the button reaches the keys
 must first prove the button hittable; when it cannot, the step fails, says so and leaves the
 keyboard open. In a development build, a
 [raised view](#ios-raised-covers) of the bar over the middle of the button also ends the step,
-and the failure names it. When anything else is in front of the app, such as Expo's floating
-button, the step fails, names it and sends nothing: QaReN could not tell what the press did.
+and the failure names it if iOS lists it. When anything else is in front of the app, such as
+Expo's floating button, the step fails, names it and sends nothing: QaReN could not tell what
+the press did.
 QaReN knows the bar by the view iOS docks it in. When the ordinary reading does not list that
 view, QaReN takes the one native-presence recapture first. A bar that shows one small button is
 not taken for Expo's floating button, because the view iOS docks its keyboard on stands in the
@@ -4665,14 +4666,26 @@ a scroll, and once more before it refuses without a scroll. A target that moves 
 gets no further reading. A view that only repeats the target's own press, such as a label
 floating inside a field's button, is no cover.
 
-These still get the tap: a cover that no `zIndex` raises, one that is hidden from
-accessibility, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
+iOS can leave out a raised button that takes touches, for example one drawn outside a view
+with no width or height. If React places a different press action over the middle, QaReN
+withholds the tap even when iOS lists no such view. This includes a button hidden from
+accessibility. The failure says what React found, but names no native cover. QaReN does not
+scroll or try another point for that button. A field that already holds the text can still pass.
+This check applies to Tap on a bar docked on the keyboard, but not Fill on that bar.
+
+An unlisted button does not block the tap if React reports opacity below 0.01 on it or a
+view that holds it. The same applies when opacity is unknown, as with Reanimated. A visible
+button can then take the tap.
+A button on another mounted tab, or one whose testID iOS lists elsewhere, does not hold the
+tap. During a running or looping native animation, React can still place an anonymous button
+at its old position or miss a fade by React Native's `Animated` with the native driver.
+QaReN can then refuse a tap that would have reached the target.
+
+These can still get the tap: an unlisted view without a known press action, a cover that no
+`zIndex` raises, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
 view that is itself the raised one, and every cover in an installed release build, where React
-reports nothing. A raised cover that iOS does not list also gets the tap. That happened to a
-button, with and without a testID, drawn outside a view with no width and no height that stood in
-a view with no width. Where only the height was missing, iOS listed the button and no tap went
-out. A tap goes out as before when the layout cannot be read within a second, or when the reading
-of every view fails. After an incomplete one, later
+reports nothing. With no cover already found, a tap goes out as before when the layout cannot
+be read within a second or the reading of every view fails. After an incomplete reading, later
 [screenshots and the video are withheld](#why-were-my-screenshots-withheld).
 
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
@@ -6177,6 +6190,8 @@ has these limits:
   - A view with exactly the frame of a quoted text that has no testID.
   - A view hidden from accessibility, because iOS does not list it. One of those three
     types in one of those places still gets a note.
+  - A raised button that iOS does not list, such as one drawn outside a view with no width
+    and no height.
   - A view with exactly the frame of a view beneath it that iOS does not list, such as an
     empty view under the element, or an inner view that fills the element.
 - React reports the whole frame of content that its parent cuts off. What a scroll view or
@@ -10215,7 +10230,8 @@ gives the touch to another view with its own native node, in the order
 views are skipped and box-none views pass the touch to their children. The step
 row's `coveredBy` then records that view's ref, kind and frame, with a label only from
 QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>". When that
-read names no view, a tap withheld for a [raised view](#ios-raised-covers) names that one.
+read names no view, a tap withheld for a [raised view](#ios-raised-covers) names that one
+if iOS lists it. An unlisted pressable view leaves `coveredBy` absent.
 The cover remains through clearance until a new target observation replaces it.
 When the evidence cannot prove a cover, or the touch reaches the target's own
 lineage, covered-target refusals add "no cover named (<gap>)", including native

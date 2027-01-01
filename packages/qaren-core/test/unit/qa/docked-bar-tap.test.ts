@@ -259,6 +259,16 @@ test('a Tap names a raised view of the bar that lies over the button, and sends 
   assert.deepEqual(beside.sent, [PRESSED('bar-finish')], beside.reason);
 });
 
+test('an unlisted raised button on the bar withholds the Tap without closing the keyboard', async () => {
+  const bar = withRaised([330, 0, 72, 44]);
+  Object.assign(bar.hosts.at(-1)![4], { capabilities: { press: true } });
+  const unlisted = eachReading(bar, (rows) => rows.filter(([, , id]) => id !== 'bar-offer'));
+  const got = await run('1. Tap "bar-finish"', unlisted);
+  assert.deepEqual(got.sent, []);
+  assert.equal(got.outcome, 'fail');
+  assert.equal(got.cover, undefined);
+});
+
 test('a Tap names a raised view over the one button of a narrow bar, and sends nothing', async () => {
   const under = withRaised([170, 0, 60, 44], withNarrowButton(), 'bar-done');
   const got = await run('1. Tap "bar-done"', under);

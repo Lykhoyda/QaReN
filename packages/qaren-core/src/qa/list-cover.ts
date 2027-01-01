@@ -1,5 +1,5 @@
 import { hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
-import { readWhole } from './host-typography.js';
+import { readWhole, type HostTypography } from './host-typography.js';
 import { exactIdentities } from './identity.js';
 import { clip } from './native-presence.js';
 import type { Target } from './plan.js';
@@ -41,6 +41,33 @@ function presentedKind(type: string): Exclude<ListCover['kind'], 'view'> | undef
 // One of the pages a stack, a tab bar or a pager holds.
 const isPage = (type: string, holder: string): boolean =>
   (/^RNS\w*Screen(IOS)?$/.test(type) && !presentedKind(type)) || isPager(holder);
+
+// A stack, tab bar or pager can keep pages mounted that do not show. For a touch at a known
+// point, count a later stack screen: it shows over the one that holds the target.
+export function pagesBeside(
+  path: Iterable<number>,
+  { nodes }: HostTypography,
+  place?: ReadonlyMap<number, number>,
+): Set<number> {
+  const beside = new Set<number>();
+  for (const page of path) {
+    const { hostType, parentHostIndex: holder } = nodes[page];
+    const type = holder === null ? '' : (nodes[holder].hostType ?? '');
+    if (!isPage(hostType ?? '', type)) continue;
+    for (const { hostIndex: other, parentHostIndex, hostType } of nodes) {
+      if (parentHostIndex !== holder || other === page) continue;
+      if (
+        type === 'RNSScreenStack' &&
+        hostType === 'RNSScreen' &&
+        place &&
+        (place.get(other) ?? -1) > (place.get(page) ?? Infinity)
+      )
+        continue;
+      beside.add(other);
+    }
+  }
+  return beside;
+}
 
 export const iosLists = (target: Target, screen: Screen): boolean =>
   exactIdentities(screen, target, 'scroll').some(({ tag }) => tag !== 'react-only');
@@ -138,25 +165,10 @@ export function listCover(
   const viewOver = (list: number, x: number, y: number): number | 'unresolved' | undefined => {
     // A list that is missing for its group says nothing of a cover.
     if (grouped(list)) return undefined;
-    // A stack, a tab bar and a pager keep pages mounted that do not show, and React does not say which one does.
-    const pagesBeside = lineage[list].flatMap((page) => {
-      const holder = nodes[page].parentHostIndex;
-      // The last page of a stack is the one that shows, so its views cover a list on a page before it.
-      const shows = (other: number) =>
-        !!drag &&
-        typeOf(holder) === 'RNSScreenStack' &&
-        typeOf(other) === 'RNSScreen' &&
-        (place.get(other) ?? -1) > (place.get(page) ?? Infinity);
-      return isPage(typeOf(page), typeOf(holder))
-        ? all.filter(
-            (other) => other !== page && nodes[other].parentHostIndex === holder && !shows(other),
-          )
-        : [];
-    });
+    const beside = pagesBeside(lineage[list], typography, drag && place);
     const around = presentedAround(list);
     const apart = (host: number) =>
-      pagesBeside.includes(host) ||
-      (around !== undefined && !holds(around, host) && !holds(host, around));
+      beside.has(host) || (around !== undefined && !holds(around, host) && !holds(host, around));
     const at = (host: number) => !!nodes[host].rect && inside(nodes[host].rect!, x, y);
     const passing = (
       host: number,
