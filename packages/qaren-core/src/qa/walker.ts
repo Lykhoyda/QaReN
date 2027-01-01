@@ -6784,7 +6784,6 @@ async function walkBlockScoped(
         // the interrupted step gets no keyboard-covered subreason.
         ...(isHiddenInPlaceSuggestion(nested.failure.suggestion) ||
         SAVED_LOGIN_ADVICE.has(nested.failure.suggestion) ||
-        nested.failure.suggestion === partialTextSuggestion(nested.failure.step) ||
         nested.failure.subreason === 'keyboard-covered'
           ? { suggestion: `in the saved login block: ${nested.failure.suggestion}` }
           : {}),

@@ -61,7 +61,7 @@ import {
   withDeadline,
   sleep,
 } from '../domain/cancellation.js';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -1995,9 +1995,6 @@ export async function openSession(
       if (!shot.ok) log(`screenshot ${name} failed: ${shot.reason}`);
       return shot.ok ? name : undefined;
     },
-    discardScreenshot(name) {
-      rmSync(join(request.runDir, name), { force: true });
-    },
     now,
     cancelled: () => stop.stopping,
     diagnostic: (event) =>
@@ -2327,10 +2324,6 @@ async function walkRequest(
       () => undefined,
     );
   const finish = async (payload: ResultPayload, close?: () => Promise<void>): Promise<never> => {
-    // A Wait's failure may show a screenshot no row lists; it must not outlast a result that drops it.
-    const pictureOf = (result: object): string | undefined =>
-      (result as { failure?: { screenshot?: string } }).failure?.screenshot;
-    const walked = pictureOf(payload);
     const faults = await settleRequestFaults();
     if (faults) payload = { ...payload, requestFaults: faults };
     // A stop found after the walker's last check, at the final read included, still leaves the verdict
@@ -2377,34 +2370,33 @@ async function walkRequest(
       reason instanceof InputPrivacyRefusal || reason instanceof OwnerPromptStop
         ? reason
         : undefined;
-    const result: ResultPayload = stop.stopping
-      ? {
-          verdict: 'REFUSED',
-          code: stopRefusal?.code ?? 'RUN_CANCELLED',
-          message: stopRefusal?.message ?? 'the run was cancelled',
-          lease: request.lease,
-          videoPublication: 'unknown',
-          ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
-            ? { pressEvidence: pressReadback }
-            : {}),
-          jev: payload.jev,
-          ...(attachRestart ? { attachRestart } : {}),
-          ...(playProtect ? { playProtect } : {}),
-          ...(faults ? { requestFaults: faults } : {}),
-          ...(mock
-            ? { stop: reason instanceof InputPrivacyRefusal ? 'privacy' : 'cancel', ...lost }
-            : {}),
-        }
-      : {
-          ...payload,
-          ...(attachRestart ? { attachRestart } : {}),
-          ...(playProtect ? { playProtect } : {}),
-          ...(request.interaction ? { interaction: request.interaction.policy } : {}),
-          ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
-        };
-    if (walked && pictureOf(result) !== walked && !rows.some((row) => row.screenshot === walked))
-      rmSync(join(request.runDir, walked), { force: true });
-    const code = (written = writer.result(result));
+    const code = (written = writer.result(
+      stop.stopping
+        ? {
+            verdict: 'REFUSED',
+            code: stopRefusal?.code ?? 'RUN_CANCELLED',
+            message: stopRefusal?.message ?? 'the run was cancelled',
+            lease: request.lease,
+            videoPublication: 'unknown',
+            ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
+              ? { pressEvidence: pressReadback }
+              : {}),
+            jev: payload.jev,
+            ...(attachRestart ? { attachRestart } : {}),
+            ...(playProtect ? { playProtect } : {}),
+            ...(faults ? { requestFaults: faults } : {}),
+            ...(mock
+              ? { stop: reason instanceof InputPrivacyRefusal ? 'privacy' : 'cancel', ...lost }
+              : {}),
+          }
+        : {
+            ...payload,
+            ...(attachRestart ? { attachRestart } : {}),
+            ...(playProtect ? { playProtect } : {}),
+            ...(request.interaction ? { interaction: request.interaction.policy } : {}),
+            ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
+          },
+    ));
     history?.mark('result', { code });
     if (close) await close();
     return exitAfterDrain(code);

@@ -6697,16 +6697,9 @@ showed its quoted words only inside a longer text, and no read showed them as a 
 text or as a testID, `failure.seen` says so and `failure.suggestion` names the two edits: quote the whole
 text, or, when part of it varies, use a check line. The failure keeps the reason and code
 it would have had, and it says nothing of this when something else ended the Wait, such as a render
-error or a changed app process. On Android only, when one of the Wait's own reads showed the words
-that way, QaReN starts one screenshot at the first such read, makes it the failure's picture, and
-`failure.seen` says `the failure picture was taken at that read`; the screen can change while
-the screenshot is taken. On iOS no extra screenshot is taken: the runner answers one request at a
-time, so it would hold back the Wait's next read. The failed row keeps its usual screenshot on both.
-The extra screenshot follows every rule that withholds a step's screenshot, a run whose failure does
-not show it deletes it, and an Android project that [lists private texts](#private-texts-on-screen)
-gets none, because a toast is not in the text QaReN scans for the list. Words seen that way only
-while a Tap settled are named too, without a picture of that reading. The Wait does not wait for
-the screenshot.
+error or a changed app process. Words seen that way only while a Tap settled are named too.
+QaReN takes and saves no extra screenshot for this: the step and failure screenshots are those of any
+failed Wait, so a short message which vanished before the Wait ended may have no picture.
 
 A quoted `Wait for "…" to appear` directly after a Tap also counts what QaReN read
 while the Tap settled. When the quoted words were nowhere on screen before the Tap, a
