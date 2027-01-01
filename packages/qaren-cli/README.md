@@ -5783,7 +5783,8 @@ An Android QA snapshot node carries `ownText` only when its label is the view's 
 not an `accessibilityLabel`, not a password, and not the value or placeholder of a text
 field, also one the app turned off. The required `OWN_TEXT_V1` capability makes an older
 runner stale in the same way. [Literal evidence](#plan-checks-and-screen-evidence) uses it
-to read the words of a link.
+to read the words of a link, and the rule for
+[views over an Android list](#views-over-an-android-list) to find the words of a list.
 
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
@@ -6552,11 +6553,12 @@ view covers the list when the picture shows none of the words it holds and at le
 are missing. Words that a smaller view hides, or a sticky header of the list itself, are
 not charged to the page behind them. A picker's list counts whole when its rows hide
 them. A word is text that an element of the list paints itself, also in a button or a
-link. An accessibility label is not one, because no screen shows it. This works the same
-with and without Expo's layer, so also in an
-[installed release build](#test-an-installed-release-build). A screen without such a view
-costs no picture. Android can list a page background as a separate view beside the list.
-When it spans two or more list words, QaReN may request a picture even without a cover.
+link. An accessibility label is not one, because no screen shows it, and neither is the
+value of a text field, also one the app turned off. This works the same with and without
+Expo's layer, so also in an [installed release build](#test-an-installed-release-build). A
+screen without such a view costs no picture. Android can list a page background as a
+separate view beside the list. When it spans two or more list words, QaReN may request a
+picture even without a cover.
 
 - Scroll until starts no drag on such a cover or within 4 dp of it, apart from the
   exception below and the cover's own header named in the limits. Android gives a whole
@@ -6617,7 +6619,7 @@ cover that is raised less than the list:
 
 | Reason | Meaning |
 | --- | --- |
-| `screenshots-withheld` | A secure field, an input value or a setting [withholds screenshots](#why-were-my-screenshots-withheld). |
+| `screenshots-withheld` | A secure field, an input value, a code on the screen or a setting [withholds screenshots](#why-were-my-screenshots-withheld). |
 | `incomplete-read` | A screen read was not complete. |
 | `no-word` | The picture shows no whole word that could settle it. |
 | `time` | Two pictures, or the second look at a cover, did not finish in time. |
@@ -7637,7 +7639,8 @@ On Android, a link with a single character can be a digit of a code, and Android
 say which views beside it belong to that code. So from the first fill dispatch, a screen
 that shows such a link hides every one-character text and link on it as `[code]`, wherever
 they stand, and a one-character button or view name when a stored private value contains
-its character. As after any code row, screenshots from then on and the video are withheld.
+its character. As after any code row, screenshots from then on and the video are withheld,
+and a [view over an Android list](#views-over-an-android-list) is judged without a picture.
 A typed value of one or two characters that those words can spell counts as a code from
 then on: it is masked as a whole token, and a later screen that shows it withholds them
 too, also after a saved login. No spacing is measured, so an empty or narrow view beside a

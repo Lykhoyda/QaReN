@@ -218,6 +218,33 @@ test('a short code typed at a login stays out of later pictures and video, in li
   }
 });
 
+test('after a page with one-character links, pictures and video of later harmless pages stay back in every mode', () => {
+  const privacy = new ObservedPrivacy(['Anna Example']);
+  privacy.didFill('Anna Example');
+  privacy.observe(withBoxes([{ type: TEXT, label: 'Welcome' }]));
+  assert.equal(privacy.screenshotLatch('non-strict'), undefined);
+  privacy.observe(withBoxes(row(['1', '2'], LINK)));
+  privacy.observe(withBoxes([{ type: TEXT, label: 'Welcome' }]));
+  assert.equal(privacy.canScreenshot(), false);
+  assert.deepEqual(privacy.screenshotLatch('non-strict'), { reason: 'code-row' });
+  assert.deepEqual(privacy.secretWindowLatched(), { reason: 'code-row' });
+});
+
+test('a clean page after a saved login has pictures and video again outside strict mode, in links as in ordinary text', () => {
+  for (const type of [LINK, TEXT]) {
+    const privacy = new ObservedPrivacy(['12']);
+    privacy.didFill('12');
+    privacy.observe(withBoxes(row(['1', '2'], type)));
+    assert.deepEqual(privacy.screenshotLatch('non-strict'), { reason: 'code-row' }, type);
+    privacy.observe(withBoxes([{ type: TEXT, label: 'Welcome' }]));
+    privacy.startWindow();
+    privacy.observe(withBoxes([{ type: TEXT, label: 'Step 1 of 2' }]));
+    assert.equal(privacy.screenshotLatch('non-strict'), undefined, type);
+    assert.equal(privacy.secretWindowLatched(), undefined, type);
+    assert.equal(privacy.canScreenshot(), false, type);
+  }
+});
+
 const at = (x: number, width: number) => ({ rect: { x, y: 600, width, height: 60 } });
 const narrow = (box: Partial<NativeNode>) =>
   [400, 472, 544, 616].map((x, i) => ({ type: LINK, label: 'abcd'[i], ...box, ...at(x, 20) }));

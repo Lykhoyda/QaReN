@@ -640,15 +640,13 @@ test('a cover over rows whose words lie in buttons or links stops every line', a
     '1. Scroll down until "row-59"\n',
     `1. Scroll down until "${id}"\n`,
     `1. Wait for "${id}" to appear\n`,
+    `✓ "${text}"\n`,
   ];
-  for (const [type, plans] of [
-    ['widget.Button', [...lines, `✓ "${text}"\n`]],
-    ['view.View', lines],
-  ] as const) {
+  for (const type of ['widget.Button', 'view.View']) {
     const page = saved.screens['release cover'].map(
       (node) => node.map((part) => (part === 'widget.TextView' ? type : part)) as Saved,
     );
-    for (const plan of plans) {
+    for (const plan of lines) {
       const under = await walked(page, plan);
       assert.deepEqual([under.outcome, under.drags], ['fail', 0], `${type}, ${plan}`);
       assert.match(under.failure, /(hides its words|is under a view that hides it)/, type);
