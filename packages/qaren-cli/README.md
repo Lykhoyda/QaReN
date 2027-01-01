@@ -2086,8 +2086,12 @@ When iOS identifies an app bar as docked on the keyboard, a change on that bar
 does not count as the pad responding.
 QaReN names its controls separately if they block a stroke. If iOS
 omits the view that holds the bar and keyboard together, as it can for a
-scrolling bar, a change on the bar inside the area can still count as a pad
-response.
+scrolling bar, a text or control of the bar that appears or goes away inside the
+area still counts as a pad response. A blank area that reaches behind such a bar
+can therefore pass with `the drawing area changed after the strokes`, for example
+when the keyboard opens or closes together with the bar after the first stroke,
+or when the keyboard stays open and only the bar goes away. An area too narrow to
+hold a whole text or control of the bar is not affected.
 
 When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
