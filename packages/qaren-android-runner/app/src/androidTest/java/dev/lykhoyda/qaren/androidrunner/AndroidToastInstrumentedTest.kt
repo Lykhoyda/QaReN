@@ -75,9 +75,15 @@ class AndroidToastInstrumentedTest {
         sendFixtureCommand(TOAST_ACTION_TEXT, markedWords)
         val shown = awaitToastState("shown", 5_000L)
         assertEquals(markedWords, shown.optString("text"))
-        // A run with a private list asks this way, also on the plain snapshot that hiding the dev menu takes.
-        for (qaReadOnly in listOf(true, false)) {
-            assertEquals(shown.toString(), awaitToastState("shown", 5_000L, "toastBeside", qaReadOnly).toString())
+        // A run with a private list asks this way, also on the plain snapshot that hiding the dev menu takes. A read that is
+        // late for its look comes with a later one: here an absence check, which leaves no late read to the next test.
+        for ((id, qa) in listOf("qa-look" to true, "plain-look" to false)) {
+            var toast = JSONObject(snapshotOverHttp("toastBeside", qaReadOnly = qa, id = id)).getJSONObject("data").getString("toast")
+            repeat(50) {
+                if ("late" in toast) toast = JSONObject(snapshotOverHttp("toastBeside", "includeToast"))
+                    .getJSONObject("data").optJSONObject("earlierToasts")?.optString(id, toast) ?: toast
+            }
+            assertEquals(shown.toString(), toast)
         }
         assertFalse(JSONObject(snapshotOverHttp()).getJSONObject("data").has("toast"))
 
@@ -291,16 +297,11 @@ class AndroidToastInstrumentedTest {
         )
     }
 
-    private fun awaitToastState(
-        expected: String,
-        budgetMs: Long,
-        toast: String = "includeToast",
-        qaReadOnly: Boolean = true,
-    ): JSONObject {
+    private fun awaitToastState(expected: String, budgetMs: Long): JSONObject {
         val deadline = SystemClock.uptimeMillis() + budgetMs
         var last = JSONObject()
         while (SystemClock.uptimeMillis() < deadline) {
-            last = JSONObject(snapshotOverHttp(toast, qaReadOnly = qaReadOnly)).getJSONObject("data").getJSONObject("toast")
+            last = JSONObject(snapshotOverHttp("includeToast")).getJSONObject("data").getJSONObject("toast")
             if (last.optString("state") == expected) return last
             SystemClock.sleep(100)
         }
