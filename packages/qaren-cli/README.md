@@ -6834,10 +6834,12 @@ The privacy boundary is unchanged: an incomplete native snapshot is never walked
 or masked. A Wait re-reads on its normal poll cadence within its existing deadline;
 if a complete read recovers but the quoted target stays absent, the Wait retains
 `TARGET_NOT_FOUND` with the observed screen, even if a later recovery capture is
-incomplete. The one presence capture before a scroll is optional: when it is
-incomplete, the step decides on a complete ordinary read. So are the cover check of a
-refused iOS Tap or Fill, or of an iOS Tap just above the open keyboard, and an iOS reading
-of every view: the step goes on without them.
+incomplete. The presence capture before a scroll is optional. On iOS, so is
+the slower privacy reading after QaReN confirms it sent the drag for a plain
+`Scroll down` or `Scroll up`. If either reading is incomplete, the step still
+requires a complete ordinary read. The cover check of a refused iOS Tap or Fill,
+or of an iOS Tap just above the open keyboard, and an iOS reading of every view
+are also optional: the step goes on without them.
 [Later screenshots and the video are withheld](#why-were-my-screenshots-withheld) after
 any of these. Other steps refuse
 incomplete native evidence after any eligible capture retries described below.
