@@ -269,6 +269,7 @@ const keyboardStripElements = new WeakSet<Element>();
 const keyboardLayers = new WeakSet<Element>();
 const dockedBars = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const possibleDockedBars = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
+const barsWithoutDock = new WeakSet<Element>();
 const literalTextContributors = new WeakSet<Element>();
 // Native scroll containers (iOS names, Android class suffixes); only native-backed elements are ever members.
 const scrollContainers = new WeakMap<Element, string>();
@@ -334,11 +335,17 @@ export function dockedBarOf(element: Element): NativeNode['rect'] {
   return dockedBars.get(element);
 }
 
-// The frame of what may be such a bar, in an ordinary reading that does not list the view iOS docks it in. An app's page
-// that ends where the keyboard starts looks the same there, so this proves no bar. It only decides whether a reading of
-// every view is worth it, and which view stands for a word there.
+// The frame of what may be such a bar, for whatever stands on it, in an ordinary reading that does not list the view iOS
+// docks it in. An app's page that ends where the keyboard starts looks the same there, so this proves no bar. It only
+// decides whether a reading of every view is worth it, and which view stands for a word there.
 export function possibleDockedBarOf(element: Element): NativeNode['rect'] {
   return possibleDockedBars.get(element);
+}
+
+// Such a bar itself, with or without anything listed on it, and never a page: an ordinary reading lists the top window
+// first, so a bar comes before the keyboard's layer and every page of the app after it.
+export function isBarWithoutDock(element: Element): boolean {
+  return barsWithoutDock.has(element);
 }
 
 // The keyboard, its keys, and whatever else stands in a window of its own. isKeyboardPart is wider: where the keyboard
@@ -2078,6 +2085,7 @@ export function join(
     if (inKeyboardStrip(n, i)) keyboardStripElements.add(elements[i]);
     const ancestors: Element[] = [];
     if (i === keyboardLayer) keyboardLayers.add(elements[i]);
+    if (mayBeBar(n) && i < keyboardLayer!) barsWithoutDock.add(elements[i]);
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex) {
       ancestors.push(elements[p]);
       if (p === keyboardContainer) keyboardParts.add(elements[i]);

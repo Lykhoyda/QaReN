@@ -775,6 +775,79 @@ test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVA
   assert.equal(f.sent.length, 0);
 });
 
+// Intent (a bug this fixes): strokes planned again before the first one stay on the area the line bound. Another area that
+// takes the same label, at the same place under another testID or at another place, never gets them.
+test('an area that another with its label replaces before the first stroke gets no stroke', async () => {
+  const screen = (read: number, on: ProjectedNode) =>
+    capture([
+      on,
+      node(
+        { x: 60, y: 360, width: 120, height: 20 },
+        { type: 'StaticText', label: `${read} s`, depth: 3, parentIndex: 2 },
+      ),
+    ]);
+  const first = node(PAD, { identifier: 'first-pad', label: 'Sign here' });
+  for (const [which, other] of [
+    ['under another testID', { ...first, identifier: 'second-pad' }],
+    ['at another place', { ...first, rect: { ...PAD, y: PAD.y + 60 } }],
+  ] as const)
+    for (const [line, text] of [
+      ['Sign', 'Sign "Sign here"'],
+      ['Draw on', 'Draw on "Sign here"'],
+    ])
+      // A counter on the pad changes at each read before the last one, so the line plans once or twice more.
+      for (const replacedAt of [2, 3]) {
+        const what = `${line}, ${which}, from read ${replacedAt}`;
+        const f = fake((n) => (n < replacedAt ? screen(n, first) : screen(0, other)), {
+          text,
+          pixels: ink(),
+        });
+        const result = await runDrawLine(f.port);
+        assert.equal(f.sent.length, 0, what);
+        assert.equal(result.kind === 'refuse' && result.subreason, 'surface-moved', what);
+      }
+});
+
+// A prompt leaves the bottom of the area for its middle before the first stroke. The start picture is taken again, and that
+// one shows no ink either.
+const promptMoves = () => {
+  const to: Rect = { ...PROMPT, y: PAD.y + 90 };
+  const screens = [signatureScreen(), capture([pad(), prompt({ rect: to }), continueButton])];
+  return { to, f: fake(screens, { pixels: [ink()[0]!, ...ink()] }) };
+};
+
+// Intent: the README promises a new plan on iOS, so the strokes keep clear of where the prompt went.
+test('iOS plans the strokes again around a prompt that moves before the first one', async () => {
+  const { to, f } = promptMoves();
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'ink');
+  assert.equal(f.sent.length, 8);
+  assert.ok(!f.sent.some((s) => segmentCrosses(s, to)));
+});
+
+// Intent: the new plan and the read between the pictures are for the iOS keyboard alone. Android keeps its first plan, and
+// reads the screen at the pictures only once they changed.
+test('Android keeps its first plan when a prompt moves onto it before the first stroke', async () => {
+  const { f } = promptMoves();
+  f.port.platform = 'android';
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 0);
+});
+
+test('Android reads the screen at the pictures only when they changed', async () => {
+  // One read binds the pad, one goes before each of the 8 strokes and one follows them.
+  for (const [pixels, reads] of [
+    [[{ kind: 'crop', crop: crop() }], 10],
+    [ink(), 11],
+  ] as const) {
+    const f = fake([signatureScreen()], { pixels: [...pixels] });
+    f.port.platform = 'android';
+    await runDrawLine(f.port);
+    assert.equal(f.reads(), reads);
+  }
+});
+
 // The inline pad of check-20261218T200822Z and check-20261218T192144Z, as iOS 26.5 reported it: a
 // bordered container, a wrapper one point inside its border, a corner Expand button, and the prompt's
 // view with its text. iOS reports every one of them as Other, except the prompt's own text.
@@ -1523,15 +1596,45 @@ test('a keyboard that opens after the last stroke and closes again never makes a
   }
 });
 
-// A pad whose lower part an app's own bar takes once the keyboard is open. Under a scrolling bar iOS leaves out the view
-// that holds the bar and the keyboard, so such a bar is not `held`.
-async function padBehindBar(phone: 'iphone-17' | 'iphone-se', held: boolean) {
-  const bar = recordedBar('tools', phone);
-  const rows = held ? bar.short : unheld(bar.short);
-  const top = rows.find(([, , , label]) => label === 'Previous')![4][1];
+// An app's own bar on the open keyboard: `held` by a view iOS lists around both, `scrolling`, where iOS leaves that view
+// out, or `leaf`, which is one view with a testID and nothing else listed.
+const BARS = ['held', 'scrolling', 'leaf'] as const;
+type Bar = (typeof BARS)[number];
+
+function barRows(phone: 'iphone-17' | 'iphone-se', kind: Bar): BarRow[] {
+  const { short } = recordedBar('tools', phone);
+  if (kind === 'held') return short;
+  const rows = unheld(short);
+  if (kind === 'scrolling') return rows;
+  const bar = rows.findIndex(([, , , label]) => label === 'Previous');
+  const held = rows.filter(([on]) => on === bar).length;
+  const [window, type, , , frame, hittable] = rows[bar]!;
+  return [
+    ...rows.slice(0, bar),
+    [window, type, 'tools-bar', null, frame, hittable],
+    ...rows
+      .slice(bar + 1 + held)
+      .map(([on, ...row]): BarRow => [on !== null && on > bar ? on - held : on, ...row]),
+  ];
+}
+
+// A pad whose lower part such a bar takes once the keyboard is open.
+async function padBehindBar(
+  phone: 'iphone-17' | 'iphone-se',
+  kind: Bar,
+  shape: 'narrow' | 'short and wide' = 'narrow',
+) {
+  const rows = barRows(phone, kind);
+  const keys = rows.findIndex(([, , id]) => id === 'inputView');
+  const [, , , , [, layer, screen]] = rows[keys]!;
+  const top = layer - 44;
   const root = rows.findIndex(([, , id]) => id === 'app-root');
-  // Between the bar's Previous and Field 3 of 6: iOS lists a word inside the area as the area's own answer.
-  const area = { x: 76, y: top - 140, width: 72, height: 180 };
+  // The narrow one stands between the bar's Previous and Field 3 of 6, because iOS lists a word inside the area as the
+  // area's own answer.
+  const area =
+    shape === 'narrow'
+      ? { x: 76, y: top - 140, width: 72, height: 180 }
+      : { x: 16, y: top - 44, width: screen - 32, height: 88 };
   const reading = (page: BarRow[]) => {
     const [x, y, width, height] = [area.x, area.y, area.width, area.height];
     const onPage: BarRow = [
@@ -1542,12 +1645,11 @@ async function padBehindBar(phone: 'iphone-17' | 'iphone-se', held: boolean) {
       [x, y, width, height],
       true,
     ];
-    return barReading({ ...bar, short: [...page, onPage] }, 'short');
+    return barReading({ ...recordedBar('tools', phone), short: [...page, onPage] }, 'short');
   };
   return {
-    which: `${phone}, ${held ? 'held' : 'scrolling'} bar`,
+    which: `${phone}, ${kind} bar, ${shape} pad`,
     top,
-    shown: { ...area, height: top - area.y },
     open: await reading(rows.slice(0, root + 1)),
     closed: await reading([rows[0]!, rows[root]!]),
   };
@@ -1566,25 +1668,40 @@ function padPicture(box: Rect, bar?: { top: number; colour: number }, inked = fa
 // slides in at the start while iOS already lists it in its final place. Ink above the bar still is ink.
 test("an app's bar that changes its colour or still slides in is no ink, and ink above it is", async () => {
   for (const phone of ['iphone-17', 'iphone-se'] as const)
-    for (const held of [true, false]) {
-      const { which, top, shown, open } = await padBehindBar(phone, held);
+    for (const kind of BARS) {
+      const { which, top, open } = await padBehindBar(phone, kind);
       for (const [line, strokes] of STROKES)
         for (const [does, atStart] of [
           ['changes its colour', { top, colour: 60 }],
           ['slides in', { top: top + 30, colour: 180 }],
         ] as const)
           for (const inked of [false, true]) {
-            const what = `${which} ${does}, ${line}, ${inked ? 'ink' : 'blank'}`;
+            const what = `${which}: ${does}, ${line}, ${inked ? 'ink' : 'blank'}`;
             const f = fake([open], { text: `${line} "Sign here"` });
             let shots = 0;
             f.port.pixels = async (box) =>
               shots++ ? padPicture(box, { top, colour: 180 }, inked) : padPicture(box, atStart);
             const result = await runDrawLine(f.port);
             assert.equal(f.sent.length, strokes, what);
-            assert.ok(strokesInside(f.sent, shown), what);
             if (inked) assert.equal(result.kind === 'pass' && result.proof, 'ink', what);
             else assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', what);
           }
+    }
+});
+
+// Intent: strokes stay clear of an app's own bar on the open keyboard. What is free of a short, wide pad is no higher than
+// the strokes, so they would end on the bar if only the keyboard below it counted.
+test("no stroke reaches an app's bar on the open keyboard", async () => {
+  for (const phone of ['iphone-17', 'iphone-se'] as const)
+    for (const kind of BARS) {
+      const { which, top, open } = await padBehindBar(phone, kind, 'short and wide');
+      for (const [line, strokes] of STROKES) {
+        const f = fake([open], { text: `${line} "Sign here"`, pixels: ink() });
+        await runDrawLine(f.port);
+        assert.equal(f.sent.length, strokes, `${which}, ${line}`);
+        const lowest = Math.max(...f.sent.flatMap((s) => [s.y1, s.y2]));
+        assert.ok(lowest < top, `${which}, ${line}: lowest stroke ${lowest}, bar from ${top}`);
+      }
     }
 });
 
@@ -1593,8 +1710,8 @@ test("an app's bar that changes its colour or still slides in is no ink, and ink
 // scrolling bar that opened there and between the first two strokes. Ink above the bar still is ink.
 test("an app's bar that opens with the keyboard after the line started is no ink", async () => {
   for (const phone of ['iphone-17', 'iphone-se'] as const)
-    for (const held of [true, false]) {
-      const { which, top, shown, open, closed } = await padBehindBar(phone, held);
+    for (const kind of BARS) {
+      const { which, top, open, closed } = await padBehindBar(phone, kind);
       const bar = { top, colour: 180 };
       for (const [line, strokes] of STROKES) {
         for (const inked of [false, true]) {
@@ -1609,7 +1726,6 @@ test("an app's bar that opens with the keyboard after the line started is no ink
           };
           const result = await runDrawLine(f.port);
           assert.equal(f.sent.length, strokes, what);
-          assert.ok(strokesInside(f.sent, shown), what);
           if (inked) assert.equal(result.kind === 'pass' && result.proof, 'ink', what);
           else assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', what);
         }
@@ -1627,36 +1743,100 @@ test("an app's bar that opens with the keyboard after the line started is no ink
     }
 });
 
-// Intent: real ink above the keyboard still passes. An app's page that ends where the keyboard starts is listed like a
-// bar that iOS gives no holder, and the area can stand on that page or be that page.
+// Intent: real ink above the keyboard still passes. An app's page that ends where the keyboard starts has the frame of a
+// bar that iOS gives no holder, but iOS lists it after the keyboard. The area can be that page, stand on it or lie over it
+// with the same parent, and it can also stand on such a bar.
 test('ink in an area on a page that ends where the keyboard starts still passes', async () => {
   for (const phone of ['iphone-17', 'iphone-se'] as const) {
     const bar = recordedBar('tools', phone);
     const rows = unheld(bar.short);
     const keys = rows.findIndex(([, , id]) => id === 'inputView');
-    const [window, , , , [, top, width]] = rows[keys]!;
-    const bound = rows.findIndex(([on, , , label]) => on === window && label === 'Previous');
-    const page = [0, 100, width, top - 100] as const;
-    for (const isPage of [false, true]) {
-      const area: BarRow[] = isPage
-        ? [
-            [window, 'Other', null, 'Sign here', [...page], true],
-            [bound, 'Image', 'hint', null, [20, 110, 40, 40], false],
-          ]
-        : [
-            [window, 'Other', 'page', null, [...page], true],
-            [bound, 'Other', null, 'Sign here', [16, 120, width - 32, top - 140], true],
-          ];
-      const short = [...rows.slice(0, bound), ...area, [window, ...rows[keys]!.slice(1)] as BarRow];
-      const result = await runDrawLine(
-        fake([await barReading({ ...bar, short }, 'short')], {
-          text: 'Sign "Sign here"',
-          pixels: ink(),
-        }).port,
+    const layer = rows[keys]!;
+    const [window, , , , [, top, width]] = layer;
+    const withoutBar = rows.slice(
+      0,
+      rows.findIndex(([on, , , label]) => on === window && label === 'Previous'),
+    );
+    const at = withoutBar.length;
+    const behind: BarRow[4] = [0, 100, width, top - 100];
+    const view = (
+      on: number,
+      id: string | null,
+      label: string | null,
+      frame: BarRow[4],
+    ): BarRow => [on, 'Other', id, label, frame, true];
+    const over = (on: number) => view(on, null, 'Sign here', [16, 180, width - 32, 100]);
+    const places: Record<string, BarRow[]> = {
+      'is the page': [
+        layer,
+        view(window!, null, 'Sign here', behind),
+        [at + 1, 'Image', 'hint', null, [20, 110, 40, 40], false],
+      ],
+      'stands on the page': [layer, view(window!, 'page', null, behind), over(at + 1)],
+      'lies over the page': [
+        layer,
+        view(window!, 'page', null, behind),
+        [at + 1, 'StaticText', null, 'Terms', [20, 110, 80, 20], false],
+        over(window!),
+      ],
+      'stands on a bar': [view(window!, 'tools-bar', null, behind), over(at), layer],
+    };
+    for (const [place, listed] of Object.entries(places))
+      for (const [line, strokes] of STROKES) {
+        const screen = await barReading({ ...bar, short: [...withoutBar, ...listed] }, 'short');
+        const f = fake([screen], { text: `${line} "Sign here"`, pixels: ink() });
+        const result = await runDrawLine(f.port);
+        const which = `${phone}, ${line}, the area ${place}`;
+        assert.equal(result.kind === 'pass' && result.proof, 'ink', which);
+        assert.equal(f.sent.length, strokes, which);
+      }
+  }
+});
+
+// Intent: real ink beside the keyboard still passes. Only an iPad has a keyboard narrower than its screen, and none is
+// recorded, so this puts the recorded iPhone SE keyboard, alone or under an app's bar, at the right of an iPad's screen.
+test('ink beside a keyboard that is narrower than the screen still passes', async () => {
+  const ipad: BarRow[4] = [0, 0, 820, 1180];
+  const area: BarRow[4] = [40, 800, 320, 240];
+  const pad: BarRow = [0, 'Other', null, 'Sign here', area, true];
+  const scrolling = barRows('iphone-se', 'scrolling');
+  const keyboards = {
+    'a keyboard': scrolling.filter(([, , id], i) => i < 9 || id === 'inputView'),
+    'a keyboard with a held bar': barRows('iphone-se', 'held'),
+    'a keyboard with a scrolling bar': scrolling,
+  };
+  for (const [which, rows] of Object.entries(keyboards)) {
+    const last = rows.findIndex(([, , id]) => id === 'inputView');
+    const moved = rows
+      .slice(0, last + 1)
+      .map(
+        ([on, type, id, label, [x, y, width, height], hittable]): BarRow => [
+          on,
+          type,
+          id,
+          label,
+          type === 'Application' || type === 'Window' ? ipad : [x + 400, y + 400, width, height],
+          hittable,
+        ],
       );
-      const which = `${phone}, the area ${isPage ? 'is' : 'stands on'} the page`;
-      assert.equal(result.kind === 'pass' && result.proof, 'ink', which);
-    }
+    const reading = (short: BarRow[]) =>
+      barReading({ ...recordedBar('tools', 'iphone-se'), short }, 'short');
+    const [open, closed] = [await reading([...moved, pad]), await reading([moved[0]!, pad])];
+    for (const [line, strokes] of STROKES)
+      for (const opens of ['before the line', 'after the last stroke'] as const) {
+        const what = `${which} opens ${opens}, ${line}`;
+        const f = fake((n) => (opens === 'before the line' || n > strokes ? open : closed), {
+          text: `${line} "Sign here"`,
+          pixels: ink(),
+        });
+        const result = await runDrawLine(f.port);
+        assert.equal(result.kind === 'pass' && result.proof, 'ink', what);
+        assert.equal(f.sent.length, strokes, what);
+        const [x, y, width, height] = area;
+        assert.ok(strokesInside(f.sent, { x, y, width, height }), what);
+        // The keyboard starts at y 834, or its bar at 790.
+        assert.ok(Math.max(...f.sent.flatMap((s) => [s.y1, s.y2])) > 834, what);
+      }
   }
 });
 

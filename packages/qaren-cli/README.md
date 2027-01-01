@@ -2026,13 +2026,17 @@ its own scroll view, reported hidden by Android, or of no size does not.
 Elements carrying the area's quote that are not the area's own children, such
 as a prompt drawn over it or a heading elsewhere, are never its contents,
 wherever they move. When a prompt or hint moves or comes into view inside the
-pictured part before the first stroke, or the iOS keyboard opens there, the line
-starts again with a new plan and picture, at most twice; after the strokes it
-leaves the pictures no proof when the read after the strokes or the read between
-the two pictures shows it there. One that comes and goes between those reads is
-in one picture at most, so the pictures differ. At the read between the
-pictures, only the area's own children count as
-its contents changing; anything else drawn inside it is judged as such a move. An all-black picture counts as one the screen
+pictured part before the first stroke, or the iOS keyboard opens there, QaReN
+takes the area's state and picture again, at most twice. On iOS it also plans the
+strokes again, on the same area, clear of where the prompt or keyboard now is.
+After the strokes, a prompt or hint that moved or came into view leaves the
+pictures no proof when the read after the strokes or the read at the pictures
+shows it there. On iOS the read at the pictures comes between the two: what comes
+and goes between the reads is in one picture at most, so the pictures differ. On
+Android it comes after both, and only once they show a change, so what comes and
+goes between the reads is not seen. At the read at the pictures, only the area's
+own children count as its contents changing; anything else drawn inside it is
+judged as such a move. An all-black picture counts as one the screen
 withheld, as Android does for a secure window, so pictures never prove ink on
 an area that is fully black before the strokes: unless its native contents
 changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says
@@ -2068,7 +2072,10 @@ whole area.
 The strokes and the pictures leave out an app's bar on the open iOS keyboard, so
 a bar that changes its colour, or still slides in as the line starts, is no ink.
 That includes a scrolling bar, where iOS can omit the view that holds the bar
-and keyboard together.
+and keyboard together, and a bar with nothing else listed on it. QaReN cannot
+leave out a bar that its reading of the screen does not list at all, which can
+happen to a plain one without a label, a testID or anything on it. An area that
+stands on the bar itself is drawn on as usual.
 
 When iOS identifies an app bar as docked on the keyboard, a change on that bar
 does not count as the pad responding.
