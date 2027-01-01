@@ -3610,6 +3610,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     const code = resp.error?.code;
     const shown = runnerMessage(message, code, args);
     if (presenceRequested && resp.error?.reason !== 'app-not-running') {
+      if (code === 'IOS_OWNER_PROMPT_PRESENT') return failResult(shown, code, { mutation: 'none' });
       if (
         !advisorySnapshot &&
         (code === 'RUNNER_TIMEOUT' || message.includes('main thread execution timed out'))

@@ -2071,11 +2071,12 @@ async function walkBlockScoped(
     await deps.sleep(ms);
     assertActive();
   };
+  const probeTiming: TimingObserver = (e) => observeTiming(deps.timing, { ...e, line });
   // The reader answers only after a read that a deadline cut. That wait comes before the next read's clock starts:
   // counted in it, a slow screen would be refused as too old.
-  const finishCutRead = async (ms?: number): Promise<boolean> =>
+  const finishCutRead = async (until?: number): Promise<boolean> =>
     deps.finishCutRead !== undefined &&
-    deps.finishCutRead(deps.timing && ((e) => observeTiming(deps.timing, { ...e, line })), ms);
+    deps.finishCutRead(deps.timing && probeTiming, until && Math.max(0, until - deps.now()));
   const captureOnce = async (
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
@@ -2140,7 +2141,7 @@ async function walkBlockScoped(
           if (incomplete && deadline !== undefined && deps.now() >= deadline)
             throw incomplete.withReads(reads, deps.now() - startedAt);
           try {
-            const waited = await finishCutRead(until && Math.max(0, until - deps.now()));
+            const waited = await finishCutRead(until);
             if (reads++ > 0 || waited) readStartedAt = deps.now();
             startPressGuardRead?.();
             history?.deadline('read', until, {
