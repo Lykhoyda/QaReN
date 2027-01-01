@@ -4698,6 +4698,13 @@ the layout cannot be read within a second, or when the reading of every view fai
 reason than the number of views, such as its time. After an incomplete reading, later
 [screenshots and the video are withheld](#why-were-my-screenshots-withheld).
 
+React's reading has limits too: on a screen with 1,000 React views or more, or with more than
+5,000 React components, QaReN gets nothing from React. It then looks for no raised view, so a
+Tap or the tap of a Fill can pass although a raised view took the touch, also one with a
+testID. QaReN does not withhold these taps: it cannot tell such a screen from one without a
+cover, and would refuse every Tap and Fill there. The receipt names the step in
+`react_coverage_gaps`. Test such a screen with fewer views or components on it.
+
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
 screen, covered or not, and the run does not say so. One text that has no size is enough, and
 so is a second React root. A cover on a sheet also takes the tap when
