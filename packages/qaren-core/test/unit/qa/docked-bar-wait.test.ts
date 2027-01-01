@@ -56,6 +56,55 @@ async function fails(quoted: string, bar: BarScreen, withReact?: boolean) {
   assert.equal(verdict, 'FAIL', quoted);
 }
 
+// The asked rule: the failure says only what one read showed, so a whole label that only the read listing every
+// view held, behind the bar, makes no claim of it false.
+test('a Wait says a read showed its words inside a longer text, whatever the every-view read held', async () => {
+  const quoted = 'bar-previous';
+  const relabel = (rows: BarRow[], from: string, to: string): BarRow[] =>
+    rows.map(([on, type, testID, label, ...rest]) => [
+      on,
+      type,
+      testID,
+      label === from ? to : label,
+      ...rest,
+    ]);
+  const first = recordedBar('tools');
+  // The button loses the testID that the ordinary read matched, and a text behind the bar holds the words whole.
+  first.everyView = relabel(first.everyView, 'Behind the bar', quoted).map(
+    ([on, type, testID, ...rest]) => [on, type, testID === quoted ? null : testID, ...rest],
+  );
+  const later = recordedBar('tools');
+  later.short = relabel(later.short, 'Well above', `${quoted} item`).map(
+    ([on, type, testID, ...rest]) => [on, type, testID === quoted ? null : testID, ...rest],
+  );
+  const screens = {
+    short: await barReading(first, 'short'),
+    everyView: await barReading(first, 'everyView'),
+    later: await barReading(later, 'short'),
+  };
+  assert.ok(screens.everyView.elements.some((element) => element.label === quoted));
+  const { deps } = walker(
+    [],
+    scriptedJudge(() => assert.fail('a quoted line is model-free')),
+  );
+  const readings: string[] = [];
+  deps.platform = 'ios';
+  deps.hideDevMenu = async () => assert.fail('the developer menu was asked to hide');
+  deps.captureScreen = async (options) => {
+    const read = options?.everyView ? 'everyView' : readings.length ? 'later' : 'short';
+    readings.push(read);
+    await deps.sleep(100);
+    return screens[read];
+  };
+  const result = await runPlan(parsePlan(`1. Wait for "${quoted}" to appear`).blocks!, deps);
+  assert.equal(result.verdict, 'FAIL');
+  assert.deepEqual(readings.slice(0, 3), ['short', 'everyView', 'later']);
+  const failed = result.steps.filter((row) => row.outcome === 'fail');
+  assert.equal(failed.length, 1);
+  for (const text of [String(failed[0].reason), result.failure!.seen])
+    assert.match(text, /a read showed the quoted words inside a longer text/);
+});
+
 for (const phone of ['iphone-17', 'iphone-se'] as const) {
   test(`a Wait passes on the text and the buttons of a docked bar: ${phone}`, async () => {
     const tools = recordedBar('tools', phone);

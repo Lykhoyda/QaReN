@@ -386,6 +386,39 @@ test('a RedBox at 14s cannot restart a 15s wait and accept a target at 20s', asy
   assert.deepEqual(f.actions, ['press @dismiss']);
 });
 
+// The asked rule: the failure says only what one read showed, so a whole text that only the read after Dismiss
+// held makes no claim of it false.
+test('a Wait says a read showed its words inside a longer text, whatever the read after Dismiss held', async () => {
+  const f = app(overlay());
+  const longer = screen([element('@settings', 'Settings updated')]);
+  let dismissed = false;
+  const afterDismiss: Screen[] = [];
+  let clock = 0;
+  f.deps.now = () => clock;
+  f.deps.sleep = async (ms) => {
+    clock += ms;
+  };
+  f.deps.captureScreen = async () => {
+    clock += 100;
+    if (!dismissed) return overlay();
+    const read = afterDismiss.length ? longer : home();
+    afterDismiss.push(read);
+    return read;
+  };
+  f.deps.press = async (_ref, context) => {
+    context!.authorize();
+    dismissed = true;
+    return { ok: true, executed: true };
+  };
+  const result = await runPlan(parsePlan('1. Wait for "Settings"').blocks!, f.deps);
+  assert.equal(result.verdict, 'FAIL');
+  assert.ok(afterDismiss.length > 1, 'no retry read followed the read after Dismiss');
+  const failed = result.steps.filter((row) => row.outcome === 'fail');
+  assert.equal(failed.length, 1);
+  for (const text of [String(failed[0].reason), result.failure!.seen])
+    assert.match(text, /a read showed the quoted words inside a longer text/);
+});
+
 for (const boundary of ['dismiss', 'clearance', 'resume', 'within-budget'] as const) {
   for (const step of ['Wait for "Settings"', 'Scroll down until "Settings"']) {
     test(`${step} preserves its original budget through overlay ${boundary}`, async () => {

@@ -1,6 +1,6 @@
-// The asked rule: a failed quoted Wait of the plan says that a read showed its words only inside a longer text,
-// whatever ended it. It says nothing when a read showed them whole, when only a prompt or an alert showed them,
-// or when the failed line is not the plan's own quoted Wait. The ledger's failed row carries it, no retry row
+// The asked rule: a failed quoted Wait of the plan says that a read showed its words inside a longer text,
+// whatever ended it and whatever other reads showed. It says nothing when every read that held them held them
+// whole, when only a prompt or an alert showed them, or when the failed line is not the plan's own quoted Wait. The ledger's failed row carries it, no retry row
 // does, and the streamed rows never carry it.
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
@@ -149,8 +149,7 @@ async function onReportingRead(screen: () => Screen, story: Story = {}): Promise
   return at((await at(0)).captures.length);
 }
 
-// A field's whole line, `label: value`, which the keyboard covers. A later read shows only a longer text, so
-// what the covered read held must be remembered.
+// A field's whole line, `label: value`, which the keyboard covers.
 const LINE = 'Reminder: at nine';
 const covered = (): Screen =>
   phone([list, node('TextField', 'Reminder', LOW, { value: 'at nine' }), keyboard]);
@@ -158,7 +157,7 @@ const covered = (): Screen =>
 const ENDINGS: Ending[] = [
   {
     name: "a field's whole line under the keyboard, then inside a longer text",
-    said: false,
+    said: true,
     reached: /ITEM_DEADLINE_EXCEEDED|did not appear/,
     run: () =>
       walk({
@@ -168,7 +167,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'words whole while the Tap settled, longer ones already on the screen before it',
-    said: false,
+    said: true,
     reached: /"line":2,[^}]*"outcome":"fail"/,
     run: () =>
       walk({
@@ -216,12 +215,18 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'words seen whole under the keyboard, then inside a longer text',
-    said: false,
+    said: true,
     reached: /target visibility/,
     run: () =>
       walk({
         after: (age) => (age < 4_000 ? phone([list, words(PART), keyboard]) : partial()),
       }),
+  },
+  {
+    name: "a field's whole line that stays under the keyboard",
+    said: false,
+    reached: /ITEM_DEADLINE_EXCEEDED|did not appear/,
+    run: () => walk({ plan: `${TAP}\n2. Wait for "${LINE}" to appear`, after: covered }),
   },
   {
     name: 'time out on an unchanged screen',
@@ -494,10 +499,16 @@ const ENDINGS: Ending[] = [
     },
   },
   {
-    name: 'the words whole under the keyboard',
-    said: false,
+    name: 'the words inside a longer text, then whole under the keyboard',
+    said: true,
     reached: /present-but-unavailable/,
     run: () => walk({ after: then(() => phone([list, words(PART), keyboard])) }),
+  },
+  {
+    name: 'the words only ever whole under the keyboard',
+    said: false,
+    reached: /present-but-unavailable/,
+    run: () => walk({ after: () => phone([list, words(PART), keyboard]) }),
   },
   {
     name: 'a system dialog that stays',
@@ -533,7 +544,7 @@ const ENDINGS: Ending[] = [
   },
   {
     name: 'the words whole on the reporting read',
-    said: false,
+    said: true,
     reached: /Reminders \| Reminder set for</,
     run: () => onReportingRead(whole),
   },
@@ -635,9 +646,9 @@ const ENDINGS: Ending[] = [
   },
 ];
 
-const SAID = /a read showed the quoted words only inside a longer text/;
+const SAID = /a read showed the quoted words inside a longer text/;
 
-test('a failed quoted Wait says its words showed only inside a longer text', async (t) => {
+test('a failed quoted Wait says a read showed its words inside a longer text', async (t) => {
   for (const ending of ENDINGS)
     await t.test(ending.name, async () => {
       const { ledger, rows } = await ending.run();

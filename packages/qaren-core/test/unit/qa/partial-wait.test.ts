@@ -18,7 +18,7 @@ import {
 
 const PART = 'Reminder set for';
 const plan = `1. Tap "save"\n2. Wait for "${PART}" to appear`;
-const SAID = /a read showed the quoted words only inside a longer text/;
+const SAID = /a read showed the quoted words inside a longer text/;
 
 // Long enough that the Wait's own first reading lists it, and gone well before the Wait gives up.
 const shownFor =
@@ -43,7 +43,7 @@ async function walk(story: Story) {
   return { ...w, failure: w.ledger.failure!, names };
 }
 
-test('a Wait whose words showed only inside a longer text says so', async () => {
+test('a Wait whose words showed inside a longer text says so', async () => {
   const w = await walk({ after: shownFor() });
   assert.equal(w.ledger.verdict, 'FAIL');
   assert.match(w.failure.seen, /^VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);

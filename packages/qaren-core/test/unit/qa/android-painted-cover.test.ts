@@ -719,39 +719,23 @@ async function brieflyListed(
   );
   return { ledger, line: ledger.steps.at(-1)!.line, row: row(2), pictures };
 }
-// The asked rule: a failed Wait says its words showed only inside a longer text only when no read showed them
-// whole, a read that the look for a cover then replaced with its picture included.
-test('a whole text on a read that the cover picture replaced ends the "only"', async () => {
-  const page = saved.screens['release cover'];
-  const longer = page.map(
-    (node): Saved => (node[6] === 'Row 4' ? ([...node.slice(0, 6), 'Row 4 today'] as Saved) : node),
-  );
-  const failedWait = async (first: Saved[]) => {
-    let reads = 0;
-    let pictures = 0;
-    const { ledger } = await walkAfterTap({
-      android: true,
-      plan: '1. Wait for "Row 4" to appear',
-      after: () => screen(longer),
-      setup: (deps) => {
-        deps.captureScreen = async (read) => {
-          await deps.sleep(720);
-          const picture = read?.textPaint === true;
-          if (picture) pictures += 1;
-          return screen((reads += 1) === 1 ? first : longer, picture ? 'measured' : 'none');
-        };
-      },
-    });
-    assert.equal(ledger.verdict, 'FAIL');
-    const failed = ledger.steps.filter((row) => row.outcome === 'fail');
-    assert.equal(failed.length, 1);
-    return { pictures, texts: [String(failed[0].reason), ledger.failure!.seen] };
-  };
-  const said = /a read showed the quoted words only inside a longer text/;
-  const replaced = await failedWait(page);
-  assert.ok(replaced.pictures > 0, 'no picture was taken for the view over the list');
-  for (const text of replaced.texts) assert.doesNotMatch(text, said);
-  for (const text of (await failedWait(longer)).texts) assert.match(text, said);
+// The asked rule: a Wait whose reads held its words only whole says nothing about a longer text, also when it
+// fails for another reason.
+test('a Wait for a whole text that a view hides does not say it read a longer one', async () => {
+  const { ledger, row } = await walkAfterTap({
+    android: true,
+    plan: '1. Wait for "Row 4" to appear',
+    after: () => screen('release cover'),
+    setup: (deps) => {
+      deps.captureScreen = async (read) => {
+        await deps.sleep(720);
+        return screen('release cover', read?.textPaint === true ? 'measured' : 'none');
+      };
+    },
+  });
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.match(ledger.failure!.seen, /is under a view that hides it/);
+  assert.doesNotMatch(JSON.stringify([ledger, row(1)]), /inside a longer text/);
 });
 
 const from =
