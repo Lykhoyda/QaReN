@@ -25,7 +25,7 @@ import {
 import type { AndroidFailureFront } from './android-front.js';
 import { isMockWalk, mockWorldLost } from '../domain/mock-world.js';
 import { MOCK_SCENARIO_LOST, mockRefusal } from './mock-scenario.js';
-import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
+import { HIDE_LINE_BUDGET_MS, HIDE_SETTLE_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
 import {
   DOUBLE_TAP_APP_ALERT_REFUSAL,
   DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
@@ -10139,7 +10139,8 @@ async function walkBlockScoped(
                     requestedDirection: scrollDirection,
                     targetCentreChanged: centreChanged(element),
                   });
-                  const refuseKeyboard = async () => {
+                  // A read cut before it returned says nothing about what is on screen now, so no picture is taken.
+                  const refuseKeyboard = async (readCut = false) => {
                     const failure = failed(
                       item,
                       attempt,
@@ -10147,7 +10148,7 @@ async function walkBlockScoped(
                         ? keyboardAfterScroll(item.target.phrase)
                         : `"${item.target.phrase}" was not pressed; covered by keyboard`,
                       before.screen,
-                      await shoot(item),
+                      readCut ? undefined : await shoot(item),
                       ref,
                       false,
                       'TARGET_NOT_FOUND',
@@ -10183,9 +10184,30 @@ async function walkBlockScoped(
                   }
                   const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
                   if (until - deps.now() <= WAIT_POLL_MS) throw new EvidenceExpired(true);
-                  await pause(WAIT_POLL_MS);
-                  before = await captureOnce(item, false, false, 'resolve', until);
+                  // Android lists the keyboard until its closing ends, which a busy computer stretches.
+                  const settled = Math.min(until, deps.now() + HIDE_SETTLE_MS);
+                  try {
+                    do {
+                      await pause(WAIT_POLL_MS);
+                      before = await captureOnce(item, false, false, 'resolve', settled);
+                    } while (
+                      before.screen.front === 'app' &&
+                      before.screen.keyboardVisible === true &&
+                      settled - deps.now() > WAIT_POLL_MS
+                    );
+                  } catch (error) {
+                    // A read cut by this wait's own limit leaves the keyboard as last seen; an earlier
+                    // step or walk deadline stays an expiry.
+                    if (!(error instanceof CaptureDeadline) || settled >= until) throw error;
+                    outcome = await refuseKeyboard(true);
+                    break;
+                  }
                   const next = before.screen;
+                  // Behind a keyboard still listed the target is not judged.
+                  if (next.front === 'app' && next.keyboardVisible === true) {
+                    outcome = await refuseKeyboard();
+                    break;
+                  }
                   const matches = next.elements.filter((candidate) =>
                     sameIdentity(candidate, target),
                   );

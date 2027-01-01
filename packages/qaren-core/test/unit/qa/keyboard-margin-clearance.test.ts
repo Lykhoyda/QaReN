@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { HIDE_SETTLE_MS } from '../../../dist/domain/keyboard-hide.js';
 import { AppProcessGoneError, CaptureDeadline, captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { routeWalkDiagnostic } from '../../../dist/qa/diagnostics.js';
@@ -1341,6 +1342,90 @@ test('AI-796 A1 clears once and presses the ordinary exact target from its fresh
   assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure));
   assert.deepEqual(dispatched(f), ['scroll', 'dismiss-keyboard', 'press']);
   assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 1, presses: 1, backs: 0 });
+});
+
+// Android lists the keyboard until its closing ends; saved runs show that outlasting one 500 ms pause.
+function slowKeyboard(
+  listedMs: number,
+  gone: Screen,
+  { still = screen({ rect: UNDER }), firstReadMs = 0 } = {},
+) {
+  const f = androidDevice(screen({ rect: UNDER }), gone);
+  let goneAt = Infinity;
+  let closedAt: number | undefined;
+  // Start of each read after the close and before the press, counted from the close.
+  const reads: number[] = [];
+  let pressed = false;
+  f.deps.dismissAndroidKeyboard = async (context) => {
+    context.authorize();
+    f.calls.push('helper');
+    closedAt = f.deps.now();
+    goneAt = closedAt + listedMs;
+    f.show(still);
+    return 'js';
+  };
+  const sleep = f.deps.sleep;
+  f.deps.sleep = async (ms) => {
+    await sleep(ms);
+    if (f.deps.now() >= goneAt) f.show(gone);
+  };
+  const capture = f.deps.captureScreen;
+  f.deps.captureScreen = async (options) => {
+    if (closedAt !== undefined && !pressed) {
+      reads.push(f.deps.now() - closedAt);
+      if (reads.length === 1) await sleep(firstReadMs);
+    }
+    return capture(options);
+  };
+  const press = f.deps.press;
+  f.deps.press = (ref, context, options) => {
+    pressed = true;
+    return press(ref, context, options);
+  };
+  return { ...f, reads, waited: () => f.deps.now() - closedAt! };
+}
+
+// Intent: a slow close is polled. 900 ms outlasts one poll, so reads at 500 and 1,000 ms tell polling
+// apart from one longer pause.
+test('a keyboard still listed at the first reading is read again, then the target is tapped once', async () => {
+  const gone = screen({ keyboard: false, rect: FOOTER });
+  const f = slowKeyboard(900, gone);
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.block.outcome, 'pass', seen(result));
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 0, presses: 1, backs: 0 });
+  assert.equal(result.rows.at(-1)?.keyboardCleared, 'js');
+  assert.deepEqual(f.reads, [500, 1000]);
+});
+
+// Intent: the limit of "Hide the keyboard" bounds the reads too, so a screen that clears late is not tapped.
+test('a read that ends past the Hide the keyboard wait refuses the tap with no picture', async () => {
+  const f = slowKeyboard(100, screen({ keyboard: false, rect: FOOTER }), {
+    firstReadMs: HIDE_SETTLE_MS - 300,
+  });
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+  assert.equal(result.failure?.screenshot, undefined);
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 0, presses: 0, backs: 0 });
+});
+
+// Intent: the target is judged only once Android no longer lists the keyboard.
+test('a target lost behind a keyboard that stays listed refuses as covered', async () => {
+  const f = slowKeyboard(Infinity, screen({ keyboard: false, rect: FOOTER }), {
+    still: screen({ rect: UNDER, target: false }),
+  });
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 0, presses: 0, backs: 0 });
+});
+
+test('a keyboard that stays listed refuses the tap within the Hide the keyboard wait', async () => {
+  const f = slowKeyboard(Infinity, screen({ keyboard: false, rect: FOOTER }));
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+  assert.match(seen(result), ANDROID_COVER_REFUSAL);
+  assert.ok(result.failure?.screenshot, 'a completed read keeps its picture');
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 0, presses: 0, backs: 0 });
+  assert.ok(f.waited() > HIDE_SETTLE_MS - 1000 && f.waited() <= HIDE_SETTLE_MS, `${f.waited()}`);
 });
 
 for (const shape of [
