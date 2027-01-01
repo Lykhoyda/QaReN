@@ -41,6 +41,10 @@ class QaHierarchyFixtureActivity : Activity() {
             launchPaintOrderFixture()
             return
         }
+        if (intent.hasExtra(OWN_TEXT)) {
+            launchOwnTextFixture()
+            return
+        }
         val clear = Button(this).apply { contentDescription = CLEAR_IDENTIFIER }
         clear.setOnLongClickListener {
             AlertDialog.Builder(this)
@@ -154,6 +158,31 @@ class QaHierarchyFixtureActivity : Activity() {
         if (intent.hasExtra(FULL_SCREEN) && Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.hide(WindowInsets.Type.statusBars())
         }
+    }
+
+    // Views that all report the class android.view.View: words a person reads, a name only a screen reader says, and
+    // a text field the app turned off, once with a value and once with its placeholder.
+    private fun launchOwnTextFixture() {
+        val words = TextView(this)
+        words.setText(OWN_TEXT_WORDS)
+        val named = View(this)
+        named.contentDescription = OWN_TEXT_NAME
+        val filled = EditText(this)
+        filled.setText(OWN_TEXT_VALUE)
+        filled.isEnabled = false
+        val empty = EditText(this)
+        empty.hint = OWN_TEXT_HINT
+        empty.isEnabled = false
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        for (view in arrayOf(words, named, filled, empty)) {
+            view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            view.accessibilityDelegate = PlainViewRole()
+            column.addView(view, LinearLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT))
+        }
+        val root = FrameLayout(this)
+        root.addView(column, rowParams(0, 4))
+        setContentView(root)
     }
 
     private fun sheetInput(): EditText {
@@ -297,6 +326,11 @@ class QaHierarchyFixtureActivity : Activity() {
         const val PASSWORD = "password"
         const val SECURE = "secure"
         const val FULL_SCREEN = "full-screen"
+        const val OWN_TEXT = "own-text"
+        const val OWN_TEXT_WORDS = "Read the terms"
+        const val OWN_TEXT_NAME = "Open the terms"
+        const val OWN_TEXT_VALUE = "Locked value"
+        const val OWN_TEXT_HINT = "Locked placeholder"
         const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
         const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"

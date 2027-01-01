@@ -90,6 +90,8 @@ object QaHierarchy {
         val sampledParent: Any? = null,
         // [bounds] shows the node's full size, not the strip a viewport left of it.
         val whole: Boolean = true,
+        // AccessibilityNodeInfo.inputType is set: a text field, also one that is disabled and so not [editable].
+        val textField: Boolean = false,
     )
 
     data class RawWindow(
@@ -133,6 +135,8 @@ object QaHierarchy {
         val textHandle: Boolean = false,
         // The view has no resource id, so [identifier] is its content description, which several views may share.
         val identifierIsLabel: Boolean = false,
+        // [label] is the view's own text: no content description, and no value or placeholder of a text field.
+        val ownText: Boolean = false,
     )
 
     sealed interface Front {
@@ -681,6 +685,7 @@ object QaHierarchy {
             scrollable = raw.scrollable,
             textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
             identifierIsLabel = resourceId.isBlank() && desc.isNotBlank(),
+            ownText = !raw.text.isNullOrBlank() && !raw.editable && !raw.textField && !raw.password,
         )
     }
 }

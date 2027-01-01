@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Base64
 import android.view.InputDevice
 import android.view.KeyCharacterMap
@@ -1236,6 +1237,7 @@ class CommandDispatcher(
             focused = node.isFocused,
             scrollable = node.isScrollable,
             whole = wholeOnScreen(node, bounds),
+            textField = node.inputType != InputType.TYPE_NULL,
         )
     }
 
@@ -1387,7 +1389,7 @@ class CommandDispatcher(
         if (node.focused) json.put("focused", true)
         if (node.textHandle) json.put("textHandle", true)
         if (node.identifierIsLabel) json.put("identifierIsLabel", true)
-        if (node.hasText && !node.editable) json.put("ownText", true)
+        if (node.ownText) json.put("ownText", true)
         node.drawingOrder?.let { json.put("drawingOrder", it) }
         return json
     }

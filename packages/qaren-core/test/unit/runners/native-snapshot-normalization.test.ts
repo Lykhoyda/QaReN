@@ -288,6 +288,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
             clickable: true,
             identifierIsLabel: true,
             drawingOrder: 2,
+            ownText: true,
             rect,
           },
           {
@@ -310,6 +311,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
             clickable: 'false',
             identifierIsLabel: 'false',
             drawingOrder: '3',
+            ownText: 'true',
             rect,
           },
         ],
@@ -337,6 +339,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
         clickable?: boolean;
         identifierIsLabel?: boolean;
         drawingOrder?: number;
+        ownText?: boolean;
       }[];
     }
   ).nodes;
@@ -358,6 +361,11 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
   assert.deepEqual(
     nodes.map((n) => n.drawingOrder),
     [undefined, 2, 0, undefined],
+  );
+  // Without this fact the words of a React Native link, which Android reports as a plain view, are not read as text.
+  assert.deepEqual(
+    nodes.map((n) => n.ownText),
+    [undefined, true, undefined, undefined],
   );
   assert.equal(Object.hasOwn(nodes[3], 'clickable'), false);
 });

@@ -1,7 +1,7 @@
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
-import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
+import { ancestorsOf, elementFrame, hasPlainViewWords, testIDIsLabel } from './screen.js';
 import {
   lineEdges,
   type ListedCause,
@@ -1698,7 +1698,7 @@ export class ObservedPrivacy {
         element.offscreen ||
         element.ref.startsWith('react:') ||
         element.kind === 'image' ||
-        (element.kind === 'other' && !this.codeElements.has(element))
+        (element.kind === 'other' && !this.codeElements.has(element) && !hasPlainViewWords(element))
       )
         continue;
       if (element.label) represented.add(element.label);

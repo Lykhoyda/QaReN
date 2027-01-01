@@ -26,6 +26,7 @@ test('an Android runner without DISPATCH_OCCLUSION_GUARD_V1 classifies for rebui
       'IDENTIFIER_IS_LABEL_V1',
       'FILL_CAUSE_V1',
       'QA_TEXT_PAINT_V1',
+      'OWN_TEXT_V1',
     ],
   };
   assert.deepEqual(classifyAndroidHealth(health), {

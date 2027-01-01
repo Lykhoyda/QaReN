@@ -292,6 +292,7 @@ const notScrollable = new WeakSet<Element>();
 const textHandles = new WeakSet<Element>();
 const labelIdentities = new WeakSet<Element>();
 const ownTexts = new WeakSet<Element>();
+const plainViewWords = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
@@ -559,6 +560,11 @@ export function literalLine(e: Element): string | undefined {
     : e.label;
 }
 
+/** Whether an Android view without a type of its own holds words as its text, as a React Native link does. */
+export function hasPlainViewWords(element: Element): boolean {
+  return plainViewWords.has(element);
+}
+
 export function isScrollContainer(element: Element): boolean {
   return scrollContainers.has(element);
 }
@@ -711,7 +717,7 @@ export interface NativeNode {
   identifierIsLabel?: boolean;
   // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
   drawingOrder?: number;
-  // Android only: the label is the node's own text, which it paints, and not an accessibility label or a typed value.
+  // Android only: the label is the node's own text, not an accessibility label or a text field's value.
   ownText?: boolean;
   // Android only, on a read that asked for it: whether the screen shows this node's own text.
   textPainted?: boolean;
@@ -945,6 +951,12 @@ export function kindOf(type: string | undefined): Kind {
 // Android header-role text arrives as an untyped View carrying the heading fact.
 function headingText(n: NativeNode): boolean {
   return n.heading === true && kindOf(n.type) === 'other';
+}
+
+// React Native reports a Text with a role such as link, tab or alert as this class. The element stays `other`, so its
+// words count as text while presses, covers and identities treat it as the plain view they always did.
+function wordsOfPlainView(n: NativeNode): boolean {
+  return n.ownText === true && n.type === 'android.view.View';
 }
 
 function kindOfRole(role: string): Kind {
@@ -2048,7 +2060,7 @@ export function join(
     if (duplicates.has(i) || e.kind === 'image' || e.visibilityEvidence === 'offscreen') continue;
     // A React role can re-kind a label-only native row; its label still came from accessibility.
     const merged = e.kind !== 'input' && mergedLabel(n, e, i);
-    if (e.kind === 'other' && !merged) continue;
+    if (e.kind === 'other' && !merged && !wordsOfPlainView(n)) continue;
     const line = literalLine(e);
     if (!line) continue;
     if (e.visibilityEvidence === 'unresolved') {
@@ -2133,6 +2145,7 @@ export function join(
     if (n.textHandle === true) textHandles.add(elements[i]);
     if (n.identifierIsLabel === true) labelIdentities.add(elements[i]);
     if (n.ownText === true) ownTexts.add(elements[i]);
+    if (wordsOfPlainView(n)) plainViewWords.add(elements[i]);
     // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
     if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
       drawingOrders.set(elements[i], n.drawingOrder);

@@ -5777,6 +5777,12 @@ share. A step still finds the view by it. The required `IDENTIFIER_IS_LABEL_V1`
 capability makes an older runner stale in the same way, because the rule for
 [secure values the run did not type](#secure-values-the-run-did-not-type) depends on it.
 
+An Android QA snapshot node carries `ownText` only when its label is the view's own text:
+not an `accessibilityLabel`, not a password, and not the value or placeholder of a text
+field, also one the app turned off. The required `OWN_TEXT_V1` capability makes an older
+runner stale in the same way. [Literal evidence](#plan-checks-and-screen-evidence) uses it
+to read the words of a link.
+
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
 one that advertises only the earlier `A11Y_PRESENCE_V1` rule, as stale. The runner
@@ -5996,8 +6002,18 @@ On Android API 28 and later, the runner exports `heading: true` when
 when its native class is `android.view.View`. Already typed controls keep their
 kind. For presses by a repeated heading label, see the
 [target-resolution rules](#check-a-plan). Earlier Android APIs omit the heading
-fact; other roles mapped to `android.view.View` receive no special treatment. This fact does not
-populate the heading evidence used by phrase checks.
+fact. This fact does not populate the heading evidence used by phrase checks.
+
+React Native also reports a `<Text>` with the role `link`, `tab`, `alert`, `summary`,
+`timer` or another role without an Android widget of its own as `android.view.View`. When
+the runner marks such a node's label as `ownText`, its words count as literal text, so a
+quoted check, Wait or scroll-until reads a list of links as it reads plain text, also in a
+release build, where no React role says what the view is. Without that role the node keeps
+its kind `other`: presses, cover checks and identities treat it as before. An
+`accessibilityLabel` alone on such a view is not text a person reads and still does not
+count. Stored text selectors count these words too, as they already do in a development
+build, so one that matches the same words once as plain text and once as a link refuses
+`TARGET_AMBIGUOUS`.
 
 A visible, hittable native `Other` element with
 a label and no accessibility text descendant contributes its merged label;
@@ -6082,9 +6098,10 @@ leaves the Wait on the rules above, which can end in `TARGET_REACT_ONLY`.
 When a literal check fails and a node's label contains the plan's literal, the
 failure can explain why that node did not count: `not-visible` means it was
 reported not visible to the user or was outside the viewport;
-`not-literal-kind` means its kind was `other`. If several nodes match, the
-explanation prefers hidden literal text, then a visible `other` node, then a
-hidden `other` node. The explanation repeats only the plan's literal, never
+`not-literal-kind` means its kind was `other` and its label was not the
+[own text of a plain Android view](#plan-checks-and-screen-evidence). If several
+nodes match, the explanation prefers hidden literal text, then a visible node of that
+other kind, then a hidden one. The explanation repeats only the plan's literal, never
 the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).

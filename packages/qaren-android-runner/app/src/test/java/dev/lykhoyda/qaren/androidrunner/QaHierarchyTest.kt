@@ -347,6 +347,21 @@ class QaHierarchyTest {
         assertFalse(out.nodes[0].heading)
     }
 
+    // A list whose words are all links could not be read as text: a link's words come in a plain view.
+    @Test fun onlyAViewsOwnWordsAreItsOwnText() {
+        val view = "android.view.View"
+        val words = mapOf(
+            "link" to node(view, text = "Row 4"),
+            "link with a spoken name" to node(view, text = "Row 4", desc = "Open row 4"),
+            "spoken name only" to node(view, text = "", desc = "Open row 4"),
+            "field" to node(view, text = "Ada").copy(editable = true),
+            "disabled field" to node(view, text = "Ada", enabled = false).copy(textField = true),
+            "password" to node(view, text = "Ada", password = true),
+        ).mapValues { (_, raw) -> QaHierarchy.node(raw)!!.ownText }
+
+        assertEquals(setOf("link", "link with a spoken name"), words.filterValues { it }.keys)
+    }
+
     // AI-489: the core reads input focus to type into an input the app keeps transparent.
     @Test fun aFocusedNodeKeepsItsFocusFactAndOtherNodesDoNot() {
         val tree = node(
