@@ -4,6 +4,9 @@
 // only. The manager is the one a run selects for the fixture, pnpm or npm. Ignored by default: it needs an installed Expo project (QAREN_METRO_SMOKE_APP) and an output folder
 // (QAREN_METRO_SMOKE_OUT). QAREN_METRO_SMOKE_SHAPE picks the start: ios (the default), android, or
 // ios-localhost-v6, an iOS start in a project whose Metro configuration resolves localhost to ::1 first.
+// QAREN_METRO_SMOKE_PNPM names the one pnpm release that may start Metro; the run then fails when another one
+// did, or when anything it started asked a package registry. CI's pnpm 12 step once passed with the release
+// Corepack had just downloaded instead.
 //
 // The test stops the Metro it started on every outcome it reaches, a caught SIGINT, SIGTERM or SIGHUP
 // and a panic of its own included. A test process that is killed before that stop leaves Metro running; nothing here covers
@@ -20,7 +23,8 @@ use qaren::package_manager::Manager;
 use qaren::runrecord::{
     capture_pid_identity, probe_pid_identity, MetroResource, Phase, PidLiveness, RunRecord,
 };
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -56,6 +60,8 @@ enum Seen {
     V6Only,
     NotLoopback,
     PinNotApplied,
+    OtherPnpm,
+    RegistryAsked(String),
     Blind(String),
     Exited,
     NotReady,
@@ -146,6 +152,63 @@ fn dir_from(name: &str) -> PathBuf {
     path
 }
 
+// The package registry of a run that may ask none: a listener that gives no answer. The kernel completes a connection
+// into its queue before it is accepted, so a request made between two looks is found by the next one.
+struct Registry {
+    listener: TcpListener,
+    asked: Option<String>,
+}
+
+impl Registry {
+    // Set for this whole process, so every command the run starts gets it. Corepack reads the first name, pnpm 11 and
+    // later the second, older pnpm and npm the third.
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+            .expect("METRO_SMOKE_SETUP: no port on 127.0.0.1 for the watched registry; next: re-run once");
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        for name in ["COREPACK_NPM_REGISTRY", "pnpm_config_registry", "npm_config_registry"] {
+            std::env::set_var(name, &url);
+        }
+        Registry { listener, asked: None }
+    }
+
+    // The first request of the run. A look that fails proves nothing about requests, so it counts as one.
+    fn asked(&mut self) -> Option<String> {
+        if self.asked.is_none() {
+            self.asked = match self.listener.accept() {
+                Ok((stream, _)) => Some(request_line(stream)),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+                Err(e) => Some(format!("something that could not be read: {e}")),
+            };
+        }
+        self.asked.clone()
+    }
+}
+
+fn request_line(stream: TcpStream) -> String {
+    let mut line = String::new();
+    // macOS hands the listener's nonblocking mode on to the connection.
+    let read = stream
+        .set_nonblocking(false)
+        .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
+        .and_then(|()| BufReader::new(stream.take(1024)).read_line(&mut line));
+    match read {
+        Ok(_) if !line.trim().is_empty() => line.trim().to_string(),
+        _ => "a connection without a request".to_string(),
+    }
+}
+
+// The release pnpm names to what it starts, from the environment of the process that listens: the pnpm that ran, not
+// the one a search path promises. Nothing else of that environment is kept or printed.
+fn pnpm_of(runner: &mut dyn Runner, pid: i32) -> Option<String> {
+    let pid = pid.to_string();
+    let spec = CmdSpec::new("metro-environment", "ps", &["eww", "-o", "command=", "-p", &pid], 10);
+    let read = runner.run_private(&spec, &[]);
+    let (_, rest) = read.stdout().rsplit_once(" npm_config_user_agent=pnpm/")?;
+    rest.split_whitespace().next().map(str::to_string)
+}
+
 fn observed(port: u16, seen: Option<&BindObservation>) -> String {
     match seen {
         Some(seen) => format!(
@@ -231,6 +294,8 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         "METRO_SMOKE_SETUP: {} has no installed expo; next: run {install} there",
         app.display()
     );
+    let wanted_pnpm = std::env::var("QAREN_METRO_SMOKE_PNPM").ok();
+    let mut registry = wanted_pnpm.is_some().then(Registry::start);
     // The local cancel row only; checked here, before anything can run.
     let hold_seconds = match std::env::var("QAREN_METRO_SMOKE_HOLD_SECONDS") {
         Err(_) => 0,
@@ -270,6 +335,8 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
     let mut port = 0;
     let mut group = 0;
     let mut command = String::new();
+    let mut started_by = String::from("nothing that could be read");
+    let mut used_pnpm = String::from("unread");
     let mut seconds = 0;
     let mut used_runs = runs.clone();
     let mut started_metro = false;
@@ -460,6 +527,9 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             log.display()
         ));
         let identity = capture_pid_identity(&mut runner, spawned.pid);
+        if let Some((program, _)) = identity.as_ref().and_then(|id| id.command.split_once(" --config.")) {
+            started_by = program.to_string();
+        }
         record.resources.metro = Some(MetroResource {
             port,
             endpoint: format!("http://127.0.0.1:{port}"),
@@ -483,9 +553,14 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         // bind observation. The budget is checked after each turn's observations, as there.
         let started = runner.monotonic_ms();
         let deadline = started + READY_SECONDS * 1000;
+        let mut metro_pid = 0;
         let seen = loop {
             if let Some(reason) = runner.cancellation() {
                 break Seen::Cancelled(reason);
+            }
+            // Before the liveness: a pnpm that asks gets no answer and ends, and that is the cause to name.
+            if let Some(request) = registry.as_mut().and_then(Registry::asked) {
+                break Seen::RegistryAsked(request);
             }
             if !identity
                 .as_ref()
@@ -518,6 +593,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
                 }
             };
             if let Some(owner) = owner {
+                metro_pid = owner;
                 waiting = format!("pid {owner} of this run's group owns port {port}");
                 let (mut observation, class) = metro::observe_bind(&mut runner, port, Some(owner));
                 // The listeners are read before the probes, and Expo CLI opens the port for an
@@ -570,6 +646,18 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         if !qaren::metro_listen_pin::applied(&dir) {
             return Seen::PinNotApplied;
         }
+        if let Some(wanted) = &wanted_pnpm {
+            if let Some(release) = pnpm_of(&mut runner, metro_pid) {
+                used_pnpm = release;
+            }
+            // A signal caught during that read made it fail: that is a cancellation.
+            if let Some(reason) = runner.cancellation() {
+                return Seen::Cancelled(reason);
+            }
+            if used_pnpm != *wanted {
+                return Seen::OtherPnpm;
+            }
+        }
         // The local cancel row only: keep the proven Metro up so a signal lands while it runs.
         if hold_seconds > 0 {
             say(&format!(
@@ -611,10 +699,23 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         (Seen::V4, Some(reason)) => Seen::Cancelled(reason),
         (seen, _) => seen,
     };
+    // The last look, after the stop: a request made at any time of the run is the verdict, also where it broke the start.
+    let request = registry.as_mut().and_then(Registry::asked);
+    let asked = match (&registry, &request) {
+        (None, _) => "unwatched",
+        (Some(_), None) => "unasked",
+        (Some(_), Some(request)) => request,
+    };
+    let seen = match (seen, request.clone()) {
+        (Seen::Cancelled(reason), _) => Seen::Cancelled(reason),
+        (_, Some(request)) => Seen::RegistryAsked(request),
+        (seen, None) => seen,
+    };
 
     let observed = observed(port, last.as_ref());
     let shape_name = shape.name();
     let upstream = "if this change touched neither the Metro start (packages/qaren-cli/src/adapters/metro.rs, src/metro_listen_pin.rs, src/exec.rs) nor the fixture, compare this job's Versions step with the last green run on develop (Node, the runner image) and the fixture's lockfile history";
+    let pnpm_first = "next: if that is Corepack's pnpm, this job's pnpm was not the first one QaReN found: QaReN looks in a folder named node_modules/.bin last (ordered in packages/qaren-cli/src/pnpm_start.rs), so the job must put its pnpm in a folder with another name";
     let (bind, verdict) = match &seen {
         Seen::V4 => ("127.0.0.1", None),
         Seen::V6Only => ("[::1]-only", Some(format!(
@@ -625,6 +726,13 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         ))),
         Seen::PinNotApplied => ("unpinned", Some(format!(
             "METRO_SMOKE_PIN_NOT_APPLIED: QaReN's {shape_name} Metro listened on 127.0.0.1 only but the listen pin left no marker in runs/{RUN_ID}, so it did not rewrite the listen (command: {command}); {observed}; next: check that the dev server received NODE_OPTIONS with the pin (pnpm workspace nodeOptions, a script that drops NODE_OPTIONS) and that packages/qaren-cli/src/metro_listen_pin.rs writes its marker; {upstream}"
+        ))),
+        Seen::OtherPnpm => ("other-pnpm", Some(format!(
+            "METRO_SMOKE_OTHER_PNPM: this run must start Metro with pnpm {}, and the pnpm release in Metro's own environment is {used_pnpm} (started as: {started_by}); {pnpm_first}",
+            wanted_pnpm.as_deref().unwrap_or_default()
+        ))),
+        Seen::RegistryAsked(request) => ("registry-asked", Some(format!(
+            "METRO_SMOKE_REGISTRY_ASKED: this run must ask no package registry, and it got: {request} (Metro started as: {started_by}); {pnpm_first}"
         ))),
         Seen::Blind(detail) => ("blind", Some(format!(
             "METRO_SMOKE_BLIND: on this host {detail}; the smoke proves the IPv4-first option only where these are ::1 and 127.0.0.1; next: return the smoke to its plan owner (AI-466 slice 4) with this line"
@@ -653,7 +761,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         .reduce(|all, next| format!("{all}; {next}"))
     .map(|failure| failure.replace(['\n', '\r'], " "));
     let evidence = format!(
-        "shape={shape_name}\nbind={bind}\nmarker={marker}\nobserved={observed}\nseconds={seconds}\nport={port}\ncleanup_metro={stopped}\ncommand={command}\nfailure={}\n",
+        "shape={shape_name}\nbind={bind}\nmarker={marker}\nobserved={observed}\nseconds={seconds}\nport={port}\ncleanup_metro={stopped}\npnpm={used_pnpm}\nregistry={asked}\ncommand={command}\nfailure={}\n",
         failure.as_deref().unwrap_or("")
     );
     // Inside the folder this run claimed, so nothing that was in the output folder is overwritten.

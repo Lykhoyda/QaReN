@@ -4,7 +4,7 @@
 // use, that there is no terminal, and that a plain start does move the command. It accepts the tests only when each one
 // ran, passed and used that pnpm.
 //
-//   node scripts/ci-newer-pnpm.mts <pnpm version> <folder of that install> <test command...>
+//   node scripts/ci-newer-pnpm.mts <pnpm version> <prefix of that global install> <test command...>
 import { spawnSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -55,8 +55,8 @@ function group(text: string): string {
   return last;
 }
 
-function run(version: string, install: string, command: string[], work: string): void {
-  const bin = join(resolve(install), 'node_modules', '.bin');
+function run(version: string, prefix: string, command: string[], work: string): void {
+  const bin = join(resolve(prefix), 'bin');
   const pnpm = join(bin, 'pnpm');
   const env = { ...process.env, QAREN_TEST_PNPM: pnpm, PATH: `${bin}:${process.env.PATH}` };
   writeFileSync(join(work, 'package.json'), '{"private":true}\n');
@@ -101,16 +101,16 @@ function run(version: string, install: string, command: string[], work: string):
   }
 }
 
-const [version, install, ...command] = process.argv.slice(2);
-if (!version || !install || command.length === 0) {
+const [version, prefix, ...command] = process.argv.slice(2);
+if (!version || !prefix || command.length === 0) {
   console.error(
-    'usage: node scripts/ci-newer-pnpm.mts <pnpm version> <folder of that install> <test command...>',
+    'usage: node scripts/ci-newer-pnpm.mts <pnpm version> <prefix of that global install> <test command...>',
   );
   process.exit(2);
 }
 const work = mkdtempSync(join(tmpdir(), 'ci-newer-pnpm-'));
 try {
-  run(version, install, command, work);
+  run(version, prefix, command, work);
 } catch (error) {
   if (!(error instanceof Refusal)) throw error;
   console.log(`::error title=Newer pnpm::${error.message}`);
