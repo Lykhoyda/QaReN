@@ -10185,15 +10185,28 @@ async function walkBlockScoped(
                   if (until - deps.now() <= WAIT_POLL_MS) throw new EvidenceExpired(true);
                   // Android lists the keyboard until its closing ends, which a busy computer stretches.
                   const settled = Math.min(until, deps.now() + HIDE_SETTLE_MS);
-                  do {
-                    await pause(WAIT_POLL_MS);
-                    before = await captureOnce(item, false, false, 'resolve', until);
-                  } while (
-                    before.screen.front === 'app' &&
-                    before.screen.keyboardVisible === true &&
-                    settled - deps.now() > WAIT_POLL_MS
-                  );
+                  try {
+                    do {
+                      await pause(WAIT_POLL_MS);
+                      before = await captureOnce(item, false, false, 'resolve', settled);
+                    } while (
+                      before.screen.front === 'app' &&
+                      before.screen.keyboardVisible === true &&
+                      settled - deps.now() > WAIT_POLL_MS
+                    );
+                  } catch (error) {
+                    // A read cut by this wait's own limit leaves the keyboard as last seen; an earlier
+                    // step or walk deadline stays an expiry.
+                    if (!(error instanceof CaptureDeadline) || settled >= until) throw error;
+                    outcome = await refuseKeyboard();
+                    break;
+                  }
                   const next = before.screen;
+                  // Behind a keyboard still listed the target is not judged.
+                  if (next.front === 'app' && next.keyboardVisible === true) {
+                    outcome = await refuseKeyboard();
+                    break;
+                  }
                   const matches = next.elements.filter((candidate) =>
                     sameIdentity(candidate, target),
                   );
