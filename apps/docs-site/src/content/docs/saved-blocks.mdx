@@ -7,7 +7,7 @@ Your agent runs the plan; QaReN saves each passing block and replays it on the n
 
 A block that passes is saved, unless one of the [conditions below](#when-a-block-is-not-saved)
 applies, so the next run can replay it by the exact identities
-it used instead of resolving each target again.
+it used instead of resolving each target again, or by [the words a line quotes](#replay-then-walk).
 
 ## Where blocks live
 
@@ -19,13 +19,13 @@ suffix.
 
 The file is a Maestro-shaped action: each plan line as a comment, followed by the commands
 with the exact `testID` the step used, or its label when it had no `testID`. The walk replays
-the file by those stored identities; the [rn-flow/1 dialect](../actions/rn-flow-1/) is the
+the file by those stored identities or a line's [quoted words](#replay-then-walk); the [rn-flow/1 dialect](../actions/rn-flow-1/) is the
 separate compile contract for saved actions.
 
 ## Replay, then walk
 
 On the next run, a block whose plan lines, platform, app and runtime input policy are unchanged
-is replayed by its stored identities. For [Jev](../jev/) requirements, including the optional interruption safety veto,
+is replayed by its stored identities or, as the table says, by quoted words. For [Jev](../jev/) requirements, including the optional interruption safety veto,
 see the [plan readiness contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence).
 
 Start declarations retain their plan target on replay; see the authoritative
@@ -35,8 +35,9 @@ for start waits and refusal behavior.
 | Situation                                                        | Outcome                                                         |
 | ---------------------------------------------------------------- | --------------------------------------------------------------- |
 | A stored identity resolves                                       | The step replays                                                |
-| A stored identity no longer resolves, before the step changed the app | The block is walked again from that line; earlier steps stay done |
-| A stored identity is ambiguous                                   | `TARGET_AMBIGUOUS`, without walking again                        |
+| A `Wait for` or scroll `until` line quotes words, not its stored `testID` | The words decide, as in a walk; quote the `testID` if they may change. On iOS, `Wait for "Save"` still passes by a saved `testID` `Save-pressable`, whatever it shows; `Wait until "Save" is visible` checks the words |
+| A stored identity that the line looks for no longer resolves, before the step changed the app | The block is walked again from that line; earlier steps stay done |
+| A stored identity that the line looks for is ambiguous           | `TARGET_AMBIGUOUS`, without walking again                        |
 | A check fails after any eligible recovery                        | FAIL; the block is never walked again or rewritten               |
 
 When a re-walked block passes, only the commands from the re-walked line on are rewritten,

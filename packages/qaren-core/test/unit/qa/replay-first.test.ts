@@ -19,6 +19,8 @@ import type { Block } from '../../../dist/qa/plan.js';
 import type { Element, Screen } from '../../../dist/qa/screen.js';
 import { join as joinScreen } from '../../../dist/qa/screen.js';
 import {
+  loginBlock,
+  replayBlock,
   runPlan,
   walkBlock,
   WAIT_BUDGET_MS,
@@ -876,11 +878,93 @@ for (const verb of ['Wait for "Ready"', 'Scroll down until "Ready"']) {
   });
 }
 
+async function replayWords(line: string, shown: (scrolls: number) => Element[]) {
+  const dir = root();
+  const plan = blocks(`### Ready\n1. ${line}`);
+  const file = () => readFileSync(join(dir, '.qaren/actions/ready.yaml'), 'utf8');
+  const go = async (elements: (scrolls: number) => Element[], saved?: BlockStore) => {
+    const fake = walker(
+      [],
+      scriptedJudge(() => assert.fail('a quoted line must not ask Jev')),
+    );
+    const { scroll } = fake.deps;
+    fake.deps.scroll = (direction, context) => {
+      context.authorize();
+      return scroll(direction, context);
+    };
+    fake.deps.captureScreen = async () => screen(elements(fake.actions.length));
+    return { result: ledger(await runPlan(plan, fake.deps, [], saved)), actions: fake.actions };
+  };
+  await go(() => [element('@ready', 'Ready', { testID: 'ready-id' })], store(dir));
+  const before = file();
+  assert.match(before, /visible: \{ id: "ready-id" \}|element: \{ id: "ready-id" \}/);
+  const replayed = await go(shown, store(dir));
+  assert.equal(replayed.result.path, 'replay', JSON.stringify(replayed.result.failure));
+  assert.equal(file(), before);
+  return { ...replayed, walked: await go(shown) };
+}
+const closed = element('@ready', 'Closed', { testID: 'ready-id' });
+
+test('a saved Scroll until ends on other words in its stored element as a walk does', async () => {
+  const { walked, ...saved } = await replayWords('Scroll down until "Ready"', () => [closed]);
+  assert.equal(saved.result.verdict, 'FAIL');
+  assert.deepEqual(saved.actions, Array(SCROLL_ATTEMPTS).fill('scroll down'));
+  assert.match(JSON.stringify(saved.result.failure), /did not come into view after 6 scrolls/);
+  assert.deepEqual([saved.result.failure, saved.actions], [walked.result.failure, walked.actions]);
+});
+
+test('a saved Scroll until finds its words on another row than the stored one', async () => {
+  const { result, actions } = await replayWords('Scroll down until "Ready"', (scrolls) =>
+    scrolls ? [closed, element('@moved', 'Ready', { testID: 'moved-id' })] : [closed],
+  );
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  assert.deepEqual(actions, ['scroll down']);
+  assert.deepEqual(result.steps.at(-1)!.selector, { id: 'ready-id' });
+});
+
+for (const verb of ['Wait for "Ready" to appear', 'Scroll down until "Ready"'])
+  test(`two elements with the stored testID do not refuse a saved line in words: ${verb}`, async () => {
+    const { result, actions } = await replayWords(verb, () => [
+      element('@first', 'Ready', { testID: 'ready-id' }),
+      element('@second', 'Closed', { testID: 'ready-id' }),
+    ]);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+    assert.deepEqual(actions, []);
+  });
+
+// To every line but an iOS Wait for presence, `<quote>-pressable` is a button's own testID, not a field's wrapper.
+for (const [platform, id, raw] of [
+  ['ios', 'ready-id', '1. Wait for "Ready" to appear'],
+  ['ios', 'ready-id', 'starts on: "Ready"'],
+  ['ios', 'ready-id', '1. swipe up until you spot "Ready"'], // Saved by 2.6.0; a plan refuses it now.
+  ['ios', 'ready-id', '1. wait for "Ready" within 20 s'], // Saved by 2.5.1; a plan refuses it now.
+  ['android', 'Ready-pressable', '1. Wait for "Ready" to appear'],
+  ['ios', 'Ready-pressable', '1. Wait until "Ready" is visible'],
+  ['ios', 'Ready-pressable', 'starts on: "Ready"'],
+  ['ios', 'Ready-pressable', '1. Scroll down until "Ready"'],
+  ['ios', 'Ready-pressable', '1. Scroll up until "Ready"'],
+] as const)
+  test(`a saved line fails on other words in its element: ${raw} (${platform}, ${id})`, async () => {
+    const direction = raw.includes('swipe') ? 'down' : /scroll (\w+)/i.exec(raw)?.[1];
+    const kind = direction ? 'scroll' : 'wait';
+    const step = { raw, kind, direction, selector: { id }, until: { id } };
+    const saved = { header: { plan: 'login', platform }, steps: [step] } as never;
+    const replays = [loginBlock('login', saved)];
+    if (/^1\. [WS]/.test(raw)) replays.push(replayBlock(blocks(`### Login\n${raw}`)[0], saved));
+    for (const replay of replays)
+      for (const words of ['Ready', 'Closed']) {
+        const judge = scriptedJudge(() => assert.fail('a quoted line must not ask Jev'));
+        const { deps } = walker([screen([element('@ready', words, { testID: id })])], judge);
+        const { block } = await walkBlock(replay, { ...deps, platform });
+        assert.equal(block.outcome, words === 'Ready' ? 'pass' : 'fail');
+      }
+  });
+
 for (const drift of [false, true]) {
   test(`stored-ID wait exhausts its budget before re-walking a ${drift ? 'renamed' : 'missing'} ID`, async () => {
     const dir = root();
     try {
-      const plan = blocks('### Ready\n1. Wait for "Ready"');
+      const plan = blocks('### Ready\n1. Wait for "ready-id"');
       const judge = scriptedJudge(() => assert.fail('stored-ID visibility must not ask Jev'));
       const seed = walker([screen([element('@ready', 'Ready', { testID: 'ready-id' })])], judge);
       assert.equal(ledger(await runPlan(plan, seed.deps, [], store(dir))).verdict, 'PASS');
@@ -890,7 +974,7 @@ for (const drift of [false, true]) {
         judge,
       );
       const result = ledger(await runPlan(plan, fake.deps, [], store(dir)));
-      assert.equal(result.verdict, drift ? 'PASS' : 'FAIL');
+      assert.equal(result.verdict, 'FAIL');
       assert.equal(result.path, `replay→walk@${plan[0].items[0].line}`);
       const [retry, completion] = result.steps;
       assert.equal(retry.outcome, 'retry');
@@ -899,16 +983,13 @@ for (const drift of [false, true]) {
         retry.reason,
         'REPLAY_SELECTOR: 0 identities match the stored id "ready-id"; re-walking from this line',
       );
-      assert.equal(completion.outcome, drift ? 'pass' : 'fail');
+      assert.equal(completion.outcome, 'fail');
       assert.equal(completion.operationId, retry.operationId);
       assert.deepEqual(fake.actions, []);
       assert.equal(judge.calls.length, 0);
-      if (drift) assert.deepEqual(completion.selector, { id: 'new-ready-id' });
-      else {
-        assert.match(completion.reason ?? '', /did not appear within 15s/);
-        assert.deepEqual(result.blocksWritten, []);
-        assert.equal(readFileSync(join(dir, '.qaren/actions/ready.yaml'), 'utf8'), saved);
-      }
+      assert.match(completion.reason ?? '', /did not appear within 15s/);
+      assert.deepEqual(result.blocksWritten, []);
+      assert.equal(readFileSync(join(dir, '.qaren/actions/ready.yaml'), 'utf8'), saved);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -953,22 +1034,17 @@ for (const budget of ['attempts', 'deadline']) {
 }
 
 for (const targetLine of ['3. Wait for "Welcome" to appear', '3. Scroll down until "Welcome"']) {
-  test(`${targetLine} re-walks target ID drift without repeating prior actions`, async () => {
+  test(`${targetLine} replays on its words after their ID was renamed`, async () => {
     const dir = root();
     const plan = literal.replace('3. Wait for "Welcome" to appear', targetLine);
     await run(plan, dir);
-    const line = blocks(plan)[0].items[2].line;
+    const saved = readFileSync(actionFile(dir), 'utf8');
+    assert.match(saved, /id: "home-title"/);
     const { result, fake } = await run(plan, dir, { welcomeId: 'welcome-title' });
     assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
-    assert.equal(result.path, `replay→walk@${line}`);
-    assert.deepEqual(fake.actions, [
-      'press @skip',
-      'press @done',
-      ...(targetLine.includes('Scroll') ? Array(SCROLL_ATTEMPTS).fill('scroll down') : []),
-      'press @tasks',
-    ]);
-    assert.equal(result.steps.find((row) => row.line === line)?.outcome, 'retry');
-    assert.match(readFileSync(actionFile(dir), 'utf8'), /id: "welcome-title"/);
+    assert.equal(result.path, 'replay');
+    assert.deepEqual(fake.actions, ['press @skip', 'press @done', 'press @tasks']);
+    assert.equal(readFileSync(actionFile(dir), 'utf8'), saved);
   });
 }
 

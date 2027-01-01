@@ -670,10 +670,10 @@ async function replayed(
   }
 }
 
-// The replay of a Wait looks for the testID the first run saved, also when the line quotes the label.
+// The replay of a Wait looks for what its line quotes, also when the first run saved a testID for a label.
 for (const [line, what] of [
   ['1. Wait for "tab-tasks" to appear', 'element'],
-  ['1. Wait for "Quick add" to appear', 'element'],
+  ['1. Wait for "Quick add" to appear', 'text'],
   ['✓ "Quick add"', 'text'],
 ] as const) {
   test(`iOS names the keyboard over the target of a saved plan: ${line}`, async () => {
@@ -907,7 +907,7 @@ for (const [line, platform, next] of [
   [
     '1. Wait for "Quick add" to appear',
     'ios',
-    'The keyboard covers this element. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.',
+    'The keyboard covers this text. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.',
   ],
   [
     '✓ "Quick add"',

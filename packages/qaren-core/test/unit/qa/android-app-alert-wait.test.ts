@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -527,11 +528,15 @@ test('P8 an exact lower-window match and visible alert text both keep their orig
   }
 });
 
-test('a stored alert selector still uses its saved slot inside the alert', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qaren-app-alert-wait-'));
-  const store: BlockStore = { appRoot: dir, platform: 'android', appId };
-  const plan = '### Alert copy\n1. Wait for "Keep editing" to appear';
-  try {
+// Android's alerts reuse button2, so the saved id alone would pass on any other alert.
+for (const [quote, passes] of [
+  ['button2', true],
+  ['Keep editing', false],
+] as const)
+  test(`a saved Wait for "${quote}" ${passes ? 'passes' : 'fails'} on another alert's button with the same id`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qaren-app-alert-wait-'));
+    const store: BlockStore = { appRoot: dir, platform: 'android', appId };
+    const plan = `### Alert copy\n1. Wait for "${quote}" to appear`;
     mkdirSync(join(dir, '.qaren'));
     const alert = await observe(3);
     const recorded = await run(plan, { read: () => alert, store });
@@ -544,14 +549,11 @@ test('a stored alert selector still uses its saved slot inside the alert', async
       nodes.map((node) => (node.ref === '@keep' ? { ...node, label: 'Proceed' } : node)),
     );
     const replayed = await run(plan, { read: () => replacement, store });
-    assert.ok(!replayed.result.failure);
+    assert.equal(!replayed.result.failure, passes);
     assert.deepEqual(replayed.actions, []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+  });
 
-test('a stored selector miss still falls back to the original live Wait', async () => {
+test('a saved Wait in words replays behind an alert after its testID changed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qaren-app-alert-wait-'));
   const store: BlockStore = { appRoot: dir, platform: 'android', appId };
   const plan = '### Replay fallback\n1. Wait for "Behind alert" to appear';
@@ -570,7 +572,7 @@ test('a stored selector miss still falls back to the original live Wait', async 
     const replayed = await run(plan, { read: () => marked, store });
     assert.ok(!replayed.result.failure);
     assert.ok('blocks' in replayed.result);
-    assert.equal(replayed.result.blocks[0].source, 'patched');
+    assert.equal(replayed.result.blocks[0].source, 'replayed');
     assert.deepEqual(replayed.actions, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -172,6 +172,15 @@ async function replayById(story: Story): Promise<Walked> {
 }
 const otherWords = (label: string) => toast({ label });
 
+test('G11: other words that stay in the saved element fail the replayed Wait as they fail a walk', async () => {
+  const story = { after: () => phone([list, otherWords('Reminder not saved')]) };
+  const [replayed, walked] = [await replayById(story), await walkAfterTap(story)];
+  failedAt(replayed, 2);
+  assert.match(JSON.stringify(replayed.ledger.failure!.seen), /did not appear within 15s/);
+  assert.deepEqual(replayed.ledger.failure, walked.ledger.failure);
+  assert.equal(replayed.ledger.path, 'replay');
+});
+
 test('G10: a brief message with other words in the saved element does not pass the replayed Wait', async () => {
   const failed = () => phone([list, otherWords('Reminder not saved')]);
   failedAt(await replayById({ after: then(screens.gone, failed) }), 2);

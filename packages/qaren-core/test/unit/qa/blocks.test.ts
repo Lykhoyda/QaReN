@@ -600,9 +600,9 @@ test('a login saved before link refusals still enforces its double tap and short
   assert.ok(tap.kind === 'press' && tap.double);
   assert.equal(tap.target.quoted, 'terms');
   assert.ok(wait.kind === 'wait');
-  assert.equal(wait.target.quoted, 'terms-header');
+  assert.equal(wait.target.quoted, 'https://example.com');
+  assert.deepEqual(wait.stored, { id: 'terms-header' });
   assert.equal(wait.timeoutMs, 8_000);
-  // The original Wait words still decide eligibility, not the selector used to find the screen.
   assert.equal(absenceAnchorOf([wait], 'terms'), wait);
   assert.equal(absenceAnchorOf([wait], 'example.com'), undefined);
   assert.ok('invalid' in readBlock(yaml.replace('doubleTapOn', 'tapOn')));

@@ -12,6 +12,7 @@ import {
   projectPlanLine,
 } from './privacy.js';
 import { NAVIGATION_ONLY_REPAIRS } from './interaction-policy.js';
+import type { Selector } from './ledger.js';
 import {
   LINK_REPAIRS,
   LINK_REPEATED,
@@ -97,11 +98,13 @@ export interface Check {
 }
 
 // declared: runtime only, set by replay; the plan's own target for a step replayed by its stored selector.
+// stored: runtime only, set by replay instead of declared; the stored selector of a line replayed by its own words.
 export type Item = (Step | Check) & {
   line: number;
   raw: string;
   source: 'grammar' | 'jev';
   declared?: Target;
+  stored?: Selector;
 };
 
 export interface Block {
@@ -786,7 +789,7 @@ const ABSENCE_CHECK = /^(?:"([^"]+)"|“([^”]+)”)\s+is\s+not\s+(?:on\s+(?:th
 // The line an absence check of `text` is scoped by: the nearest earlier quoted Wait (a block start included),
 // else the nearest earlier literal ✓ check. A line naming the target itself is passed over, since it cannot be on
 // screen while the target is gone. Without one, absence could be read on any screen and prove nothing.
-// Eligibility reads the plan's own words (`declared` on a replayed Wait), so a saved block whose stored testID
+// Eligibility reads the plan's own words (`declared` on a Wait replayed by id), so a saved block whose stored testID
 // overlaps the target keeps the line a fresh walk chose rather than falling back to an older one or none.
 export function absenceAnchorOf<T extends (Step | Check) & { declared?: Target }>(
   items: readonly T[],
@@ -906,13 +909,13 @@ function startsOnTarget(value: string): Target {
   return targetFrom(`"${quoted ? (quoted[1] ?? quoted[2]) : trimmed}"`);
 }
 
-// The target a stored Wait line names in the plan's own words: a numbered Wait or a block's starts on: line.
-export function authoredWaitTarget(body: string): Target | undefined {
+// What a stored Wait (starts on: too) or scroll until line looks for: its first quote, even if a new plan refuses it.
+export function authoredTarget(body: string): Target | undefined {
   const text = body.trim();
   const startsOn = STARTS_ON.exec(text);
   if (startsOn) return startsOnTarget(startsOn[1]);
-  const step = parseStepDeclaration(text);
-  return step && !('refuse' in step) && step.kind === 'wait' ? step.target : undefined;
+  const quoted = firstQuoted(text);
+  return quoted === undefined ? undefined : { quoted, phrase: quoted };
 }
 
 // Carry an open HTML comment across lines.
