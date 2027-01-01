@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BlockStore } from '../../../dist/qa/blocks.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Screen } from '../../../dist/qa/screen.js';
 import {
   iosDialog,
@@ -46,6 +47,7 @@ async function walk(story: Story, store?: BlockStore) {
           names.push(name);
           return name;
         };
+        story.setup?.(deps);
       },
     },
     store,
@@ -121,6 +123,20 @@ for (const [platform, android] of [
     assert.deepEqual(w.names, never.names);
     assert.deepEqual(w.captures, never.captures);
   });
+
+// The message is fixed text: nothing of the longer label may ride along with it.
+test('a protected rest of the longer text stays out of the message, the edits and the ledger', async () => {
+  const secret = 'zz-synthetic-7731';
+  const w = await walk({
+    after: () => phone([node('StaticText', `${PART} ${secret}`, save.rect!)]),
+    setup: (deps) => {
+      deps.privacy = new ObservedPrivacy([secret]);
+    },
+  });
+  assert.match(w.failure.seen, SAID);
+  assert.match(w.failure.suggestion!, /quote the whole text.*check line \(✓\)/);
+  assert.ok(!JSON.stringify([w.ledger, w.row(2)]).includes(secret), JSON.stringify(w.ledger));
+});
 
 test('words seen only while the Tap settled are named too', async () => {
   const w = await walk({ after: shownFor(1_700) });

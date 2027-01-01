@@ -6693,7 +6693,7 @@ removing it.
 
 A quoted Wait's text target passes on a whole text, not on part of a longer one, while a
 `✓` check with the same words passes on part of a text. When a Wait fails although a read
-showed its quoted words only inside a longer text, and no read showed them as a whole
+of the app, with no prompt or alert over it, showed its quoted words only inside a longer text, and no read showed them as a whole
 text or as a testID, `failure.seen` says so and `failure.suggestion` names the two edits: quote the whole
 text, or, when part of it varies, use a check line. The failure keeps the reason and code
 it would have had, and it says nothing of this when something else ended the Wait, such as a render

@@ -1986,3 +1986,19 @@ test('a whole text on the read that reports the failure drops the partial-text a
   assert.doesNotMatch(whole.failure.seen, PART_ONLY);
   assert.doesNotMatch(whole.failure.suggestion ?? '', /quote the whole text/);
 });
+
+// The prompt's words are the system's: the author is not told to quote them.
+test('words seen only in a dismissed system prompt earn no partial-text advice', async () => {
+  const f = app(titled('Allow Notifications?'));
+  f.deps.dialog = async () => {
+    f.actions.push('dialog dismiss');
+    f.show(home());
+    return { ok: true, proven: true, executed: true, dialog: DECLINED };
+  };
+  ticking(f);
+  const result = await runPlan(parsePlan('1. Wait for "Notifications" to appear').blocks!, f.deps);
+  assert.equal(result.verdict, 'FAIL');
+  assert.deepEqual(f.actions, ['dialog dismiss']);
+  assert.doesNotMatch(result.failure!.seen, PART_ONLY);
+  assert.doesNotMatch(result.failure!.suggestion ?? '', /quote the whole text/);
+});
