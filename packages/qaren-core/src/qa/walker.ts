@@ -944,8 +944,11 @@ class EvidenceExpired extends Error {
   }
 }
 
-const unresolvedText = (quoted: string) =>
-  new ResolutionError({
+// Words unresolved at an app's alert: recovery could dismiss the alert and pass the step on a retry.
+class UnresolvedAtAlertError extends ResolutionError {}
+
+const unresolvedText = (quoted: string, Refusal = ResolutionError) =>
+  new Refusal({
     refuse: 'VISIBILITY_UNSURE',
     reason: `"${quoted}" stayed unresolved: matching text has no trusted frame or the native snapshot is incomplete`,
   });
@@ -9193,7 +9196,11 @@ async function walkBlockScoped(
               if (cover) sequence.coverWaited = { operation: operationFor(item.line), by: cover };
               throw replayMiss;
             }
-            if (unsure && !cover) throw unresolvedText(item.until!.quoted!);
+            if (unsure && !cover)
+              throw unresolvedText(
+                item.until!.quoted!,
+                openAlert ? UnresolvedAtAlertError : undefined,
+              );
             usable(observation, item, deadline);
             const outcome = judged(
               failed(
@@ -9290,7 +9297,7 @@ async function walkBlockScoped(
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            // A drag that starts and ends on one button presses it. Where a finger lands in a still
+            // A drag that starts and ends on one button can press it. Where a finger lands in a still
             // area is not predicted, so only a drag in a scrolling area of the alert is sent.
             if (deps.platform === 'android' && appAlertProven(observation.screen)) {
               const area = sideways
@@ -9300,12 +9307,7 @@ async function walkBlockScoped(
                 typeof area === 'string' ? undefined : area,
                 observation.screen,
               );
-              // Awaited only for a stored selector's miss, which the catch re-walks. Unresolved text
-              // stays out of its recovery, which could dismiss what is in front and pass on a retry.
-              if (at !== 'scrolls') {
-                const stopped = unreached(APP_ALERT_SEEN, { openAlert: true });
-                return replayMiss ? await stopped : stopped;
-              }
+              if (at !== 'scrolls') return await unreached(APP_ALERT_SEEN, { openAlert: true });
             }
             const cover = look?.rule.blocks?.(observation.screen, lastDrag?.short);
             if (look && cover) {
@@ -10847,7 +10849,7 @@ async function walkBlockScoped(
                   ...receipt
                 } = plainBand;
                 scrollBands.set(item.line, receipt);
-                // A drag that starts and ends on one button of the app's own alert presses it. A still
+                // A drag that starts and ends on one button of the app's own alert can press it. A still
                 // area holding a button is refused whole; one without, such as the message, has none.
                 if (
                   deps.platform === 'android' &&
@@ -12276,6 +12278,7 @@ async function walkBlockScoped(
           !resumed &&
           error instanceof ResolutionError &&
           !UNRECOVERABLE.has(error.code) &&
+          !(error instanceof UnresolvedAtAlertError) &&
           !pressTerminal &&
           !promptPress &&
           !postActionTried &&

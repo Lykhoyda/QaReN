@@ -4120,6 +4120,8 @@ viewport fallbacks stay unchanged, as do iOS and captures without the report.
 A list with scrolling disabled also reports that it cannot scroll; when
 excluding it finds no replacement list or covered-list refusal, the original
 selection remains. Scroll-until and container clipping rules are unchanged.
+After the selection, an [app's own alert on Android](#app-owned-native-alerts-on-android)
+can still stop the step before its drag.
 For descendant-motion evidence on a selected list that does not report itself
 unable to scroll, a same-frame container that reports it cannot scroll is
 ignored rather than making the list's movement ambiguous.
@@ -4210,7 +4212,8 @@ QaReN drags only the list that holds the target: the nearest scroll container
 whose own content runs past its left or right edge and not past its top or
 bottom, or on Android a `HorizontalScrollView` or `ViewPager`. While the target
 is not in the native tree, it drags the only such list on screen; an ID known
-only to React has no position and names no list. Each drag runs along
+only to React has no position and names no list. An [app's own alert on Android](#app-owned-native-alerts-on-android)
+stops that drag unless the list lies in the alert and can scroll. Each drag runs along
 the widest part of that list's visible area that is large enough to take a drag
 and clear of front overlays, lists nested inside it that scroll sideways, the
 keyboard, and 24 points from each side edge of the screen, so it does not start
@@ -6367,7 +6370,8 @@ list, outside its subtree, including controls in other windows. Its largest
 remaining vertical span supplies the drag band; an exhausted span refuses
 `SCROLL_BAND_TOO_SMALL`. Padding uses four points, scaled by the captured Android
 display density when available. Without a scroll container, the centred window
-drag is retained, except under [a cover on iOS](#scroll-until-under-a-cover).
+drag is retained, except under [a cover on iOS](#scroll-until-under-a-cover)
+and at an [app's own alert on Android](#app-owned-native-alerts-on-android).
 
 <a id="scroll-until-overlay-policy"></a>
 

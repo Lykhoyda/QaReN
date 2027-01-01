@@ -1,5 +1,5 @@
 // Intent: on Android, neither Scroll until nor a plain Scroll presses a button of the app's own
-// open alert. A drag that starts and ends on one button presses it.
+// open alert. A drag that starts and ends on one button can press it.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -237,11 +237,37 @@ test('a message that scrolls does not let a drag over still buttons through', as
   const { appAlertWindowIndex: _mark, ...unmarked } = stillAreas(BUTTON_AREA);
   const sent = await run(line, [unmarked]);
   assert.deepEqual(sent.actions, Array(6).fill('scroll down'), JSON.stringify(sent.result));
+  assert.match(String(sent.result.failure?.seen), /did not come into view after 6 scrolls/);
   assertWithin(sent.drags, areaOf(long, BUTTON_AREA));
 });
 
+// The recorded page as one that scrolls, with a line listed below the screen.
+const longPage: Reply = {
+  ...page,
+  nodes: [
+    ...page.nodes.map((node: { type: string }) =>
+      node.type === 'android.widget.ScrollView' ? { ...node, scrollable: true } : node,
+    ),
+    {
+      ...page.nodes[52],
+      ref: `@e${page.nodes.length}`,
+      index: page.nodes.length,
+      parentIndex: 24,
+      identifier: '',
+      label: 'Listed further down',
+      rect: { x: 55, y: 2400, width: 970, height: 66 },
+      visibleToUser: false,
+    },
+  ],
+};
+
 test('words listed further down the page behind the alert get no drag', async () => {
-  const { result, actions } = await run('1. Scroll down until "Listed further down"', [over(page)]);
+  const line = '1. Scroll down until "Listed further down"';
+  const { appAlertWindowIndex: _mark, ...unmarked } = over(longPage);
+  const sent = await run(line, [unmarked]);
+  assert.equal(sent.actions[0], 'scroll down', JSON.stringify(sent.result));
+  assert.ok(sent.drags[0].height > alert.nodes[1].rect.height, JSON.stringify(sent.drags));
+  const { result, actions } = await run(line, [over(longPage)]);
   assert.deepEqual(actions, [], JSON.stringify(result));
   assertAlert(result);
 });
@@ -303,7 +329,8 @@ test('an unquoted Scroll until judged absent sends no drag and names the alert',
 
 test('a plain Scroll of the page behind the alert still drags the page', async () => {
   const { result, actions, drags } = await run('1. Scroll down', [over(page)]);
-  assert.equal(actions[0], 'scroll down', JSON.stringify(result));
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(actions, ['scroll down', 'scroll down']);
   assert.ok(drags[0].height > alert.nodes[1].rect.height, JSON.stringify(drags));
 });
 
@@ -359,15 +386,18 @@ const BUTTON_AREA = '16';
 
 // A plain Scroll drags the largest area: here the message, which holds no button to press.
 test('a plain Scroll over a message that cannot scroll is still sent', async () => {
-  const { actions, drags } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA, BUTTON_AREA)]);
-  assert.equal(actions[0], 'scroll down');
+  const still = stillAreas(MESSAGE_AREA, BUTTON_AREA);
+  const { result, actions, drags } = await run('1. Scroll down', [still]);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(actions, ['scroll down', 'scroll down']);
   assertWithin(drags, areaOf(long, MESSAGE_AREA));
 });
 
 // With only the buttons scrollable, the drag moves to their area.
 test("a plain Scroll over a scrollable button area of the app's alert is still sent", async () => {
-  const { actions, drags } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA)]);
-  assert.equal(actions[0], 'scroll down');
+  const { result, actions, drags } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA)]);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(actions, ['scroll down', 'scroll down']);
   assertWithin(drags, areaOf(long, BUTTON_AREA));
 });
 
@@ -505,9 +535,13 @@ test('unresolved words at an alert refuse without a recovery', async () => {
     if (reads === 1) return Object.assign(screen, { unresolvedText: ['Offer'] });
     return fixture.actions.length ? screen : Object.assign(screen, { front: 'dialog' as const });
   };
-  await assert.rejects(
-    runPlan(parsePlan('1. Scroll down until "Offer"').blocks!, fixture.deps),
-    /VISIBILITY_UNSURE/,
+  const result = await runPlan(parsePlan('1. Scroll down until "Offer"').blocks!, fixture.deps);
+  assert.deepEqual(
+    result.steps.map((row) => [row.line, row.outcome]),
+    [[1, 'fail']],
+    JSON.stringify(result),
   );
+  assert.match(String(result.failure?.seen), /^VISIBILITY_UNSURE/);
+  assert.equal(result.failure?.subreason, undefined);
   assert.deepEqual(fixture.actions, []);
 });
