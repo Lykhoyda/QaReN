@@ -3020,7 +3020,7 @@ interface AssertionQuestion {
   negativeUnknown: boolean;
 }
 
-const HEADING_REQUEST = /\b(?:headings?|titles?)\b/i;
+export const HEADING_REQUEST = /\b(?:headings?|titles?)\b/i;
 
 // Recognizable unsupported traits only; this is not a complete natural-language parser.
 const UNSUPPORTED_VISIBILITY_REQUIREMENTS = [

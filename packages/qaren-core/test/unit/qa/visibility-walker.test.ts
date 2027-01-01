@@ -583,6 +583,72 @@ test('an unestablished heading never authorizes scroll-until to scroll', async (
   assert.deepEqual(f.actions, []);
 });
 
+const QUOTED_FORM =
+  'Put the target\'s testID, or its exact text if that is not private, in quotes after until, such as until "Save". A quoted target needs no judgment.';
+const GAPS =
+  'VISIBILITY_UNSURE: the visibility check did not find the target, but it could not judge every part of the screen, so QaReN did not scroll further';
+const HEADING =
+  'VISIBILITY_UNSURE: QaReN found no matching text that it can prove to be a heading or title, so it did not scroll further';
+const UNSURE =
+  'VISIBILITY_UNSURE: QaReN could not tell whether the target is on screen, so it did not scroll further';
+const gapped = screen(text('Loading'), text('Private draft', 'unknown'));
+
+for (const platform of ['android', 'ios'] as const)
+  for (const c of [
+    { name: 'parts it cannot judge', screens: [gapped], noul: 0.1, says: GAPS, asked: 2 },
+    {
+      name: 'parts it cannot judge after a drag',
+      screens: [screen(text('Loading')), gapped],
+      noul: 0.1,
+      says: GAPS,
+      asked: 3,
+      drags: ['scroll down'],
+    },
+    {
+      name: 'a heading that no text proves',
+      until: 'the welcome heading',
+      screens: [screen(text('Welcome'))],
+      noul: 0.1,
+      says: HEADING,
+      asked: 0,
+    },
+    {
+      name: 'a heading that is not the one asked for',
+      until: 'the page title',
+      screens: [screen(heading('Loading'))],
+      noul: 0.1,
+      says: HEADING,
+      asked: 2,
+    },
+    { name: 'an unsure answer', screens: [gapped], noul: 0.5, says: UNSURE, asked: 2 },
+  ])
+    test(`a described Scroll names its limit and the quoted form on ${platform}: ${c.name}`, async () => {
+      const f = walker(c.screens, visibilityJudge(c.noul));
+      f.deps.platform = platform;
+      const result = await runPlan(
+        parsePlan(`1. Scroll down until ${c.until ?? 'the welcome text'}`).blocks!,
+        f.deps,
+      );
+      assert.equal(result.verdict, 'FAIL');
+      assert.equal(result.steps[0].reason, c.says);
+      assert.equal(result.failure?.suggestion, QUOTED_FORM);
+      assert.deepEqual(f.actions, c.drags ?? []);
+      assert.equal(result.jev.calls, c.asked);
+    });
+
+test('an unsure Wait and an unsure quoted Scroll are not told to put the target in quotes', async () => {
+  const unresolved = { ...screen(text('Loading')), unresolvedText: ['Welcome'] };
+  for (const [line, says] of [
+    ['Wait for the welcome text', /^VISIBILITY_UNSURE: visibility remained uncertain/],
+    ['Scroll down until "Welcome"', /^VISIBILITY_UNSURE: "Welcome" stayed unresolved/],
+  ] as const) {
+    const f = walker([unresolved], visibilityJudge(0.5));
+    const result = await runPlan(parsePlan(`1. ${line}`).blocks!, f.deps);
+    assert.match(result.steps[0].reason!, says);
+    assert.equal(result.failure?.suggestion, undefined, line);
+  }
+});
+
 test('a heading wait passes once the heading qualifies on a later capture', async () => {
   const f = walker(
     [screen(text('Welcome')), screen(text('Welcome')), screen(heading('Welcome'))],
