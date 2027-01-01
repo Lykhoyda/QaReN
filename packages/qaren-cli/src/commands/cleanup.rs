@@ -319,14 +319,20 @@ fn name_unclear_processes(
     if receipt.result == ReceiptResult::Cleaned {
         return;
     }
-    let recorded = match RunRecord::load(runs_root, run_id) {
-        Ok(record) => crate::runrecord::recorded_processes(&record),
-        Err(_) => lock_root
-            .map(|root| held_by(root, run_id))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(_, held)| held.identity)
-            .collect(),
+    // The removal is repeated only while it was not tried: a second try is refused, and without a readable record only
+    // the plain command frees the locks.
+    let untried = remove_app.filter(|_| !receipt.cleanup.contains_key("app_install"));
+    let (recorded, repeat): (Vec<_>, _) = match RunRecord::load(runs_root, run_id) {
+        Ok(record) => (crate::runrecord::recorded_processes(&record), untried),
+        Err(_) => (
+            lock_root
+                .map(|root| held_by(root, run_id))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(_, held)| held.identity)
+                .collect(),
+            None,
+        ),
     };
     let mut unclear: Vec<i32> = recorded
         .iter()
@@ -343,7 +349,7 @@ fn name_unclear_processes(
         .map(i32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let retry = cleanup_command(run_id, remove_app);
+    let retry = cleanup_command(run_id, repeat);
     let advice = format!(
         "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `{retry}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
     );
@@ -490,6 +496,7 @@ pub fn cleanup_with_policy(
 fn cleanup_command(run_id: &str, remove_app: Option<&str>) -> String {
     match remove_app {
         Some(confirmation) => {
+            let confirmation = super::doctor::sh(confirmation);
             format!("qaren cleanup {run_id} --remove-app --confirm-remove-app {confirmation}")
         }
         None => format!("qaren cleanup {run_id}"),

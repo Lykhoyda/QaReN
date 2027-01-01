@@ -388,6 +388,84 @@ fn a_refused_confirmed_removal_repeats_its_confirmation_in_the_next_step() {
     }
 }
 
+// Intent: following the next step passes on exactly what the caller confirmed. The emulator's serial in it comes from the
+// farm, so the shell must not read anything else in it.
+#[test]
+fn a_repeated_confirmation_stays_one_argument_whatever_the_farm_named_its_emulator() {
+    for serial in ["emulator-5554", "emulator-5554;echo", "emulator-$(echo)'5554"] {
+        let repo = common::temp_repo();
+        let mut record = owned_record(&repo);
+        record.resources.farm.as_mut().unwrap().remote_serial = serial.to_string();
+        record.save(&repo).unwrap();
+        let confirmation = format!("androidrun1/{serial}/{APP}");
+        let mut mock = MockRunner::new();
+        mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "ps: cannot fork"));
+
+        let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(&confirmation));
+
+        let (_, command) = receipt.next_action.split_once("then run ").unwrap();
+        let command = command.strip_suffix(" again").unwrap();
+        let script = format!("qaren() {{ printf '%s\\n' \"$@\"; }}; {command}");
+        let told = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert_eq!(
+            String::from_utf8(told.stdout).unwrap(),
+            format!("cleanup\nandroidrun1\n--remove-app\n--confirm-remove-app\n{confirmation}\n--json\n"),
+            "{command}"
+        );
+    }
+}
+
+// Intent: the next step asks for the removal again only where that can still work. A second try is refused, and without
+// a readable record there is none to remove, while the plain command still frees the run's locks.
+#[test]
+fn an_unclear_process_gets_the_plain_command_once_the_removal_was_tried_or_has_no_record() {
+    // Whole hours away from the recorded start: the run's own in another time zone, or another program.
+    let hours_away = || CmdOutput::success("Wed Aug 12 19:01:00 2026\n");
+
+    let after = common::temp_repo();
+    let mut record = owned_record(&after);
+    record.resources.tunnel = None;
+    record.save(&after).unwrap();
+    let mut after_the_try = MockRunner::new();
+    owner_gone(&mut after_the_try);
+    after_the_try.expect_run("ps -p 7100 -o lstart=", hours_away()); // the connection's server
+    after_the_try.expect_run("ps -p 7100 -o lstart=", hours_away()); // the server's own group
+    after_the_try.expect_run("lsof", free_port());
+    after_the_try.expect_run("~/bin/android-farm status", CmdOutput::success(FARM_FREE));
+    after_the_try.expect_run("ps -p 7100 -o lstart=", hours_away()); // what the advice is about
+
+    let no_record = common::temp_repo();
+    let lock = no_record.join("native-build-android");
+    std::fs::create_dir_all(&lock).unwrap();
+    let holder = qaren::buildplan::LockHolder {
+        holder: "qaren-androidrun1".into(),
+        run_id: "androidrun1".into(),
+        identity: Some(common::identity(7100, LSTART)),
+        at: "2026-08-12T16:00:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    std::fs::write(lock.join("holder.json"), serde_json::to_vec(&holder).unwrap()).unwrap();
+    let mut without_a_record = MockRunner::new();
+    without_a_record.expect_run("ps -p 7100 -o lstart=", hours_away());
+
+    for (repo, mut mock, tried) in [
+        (&after, after_the_try, true),
+        (&no_record, without_a_record, false),
+    ] {
+        let receipt =
+            cleanup_with_orphan_locks(&mut mock, repo, Some(repo.as_ref()), "androidrun1", Some(CONFIRM));
+
+        let next = receipt.next_action;
+        assert_eq!(receipt.cleanup.contains_key("app_install"), tried, "{:?}", receipt.cleanup);
+        assert!(next.contains("run `qaren cleanup androidrun1` in the time zone"), "{next}");
+        assert!(!next.contains("--remove-app"), "{next}");
+        assert_eq!(receipt.failure.unwrap().next_action, next);
+        assert_eq!(mock.remaining(), 0, "{next}");
+    }
+}
+
 #[test]
 fn repeat_after_proven_removal_never_readdresses_the_device() {
     let repo = common::temp_repo();
