@@ -65,6 +65,8 @@ interface Seen {
 interface Ending {
   name: string;
   said: boolean;
+  // How the Wait's own ledger rows on line 2 end, where a retry must be the Wait's and not the Tap's.
+  waitRows?: LedgerRow['outcome'][];
   // What the receipt says when the run got to this ending, so a case cannot pass by ending elsewhere.
   reached: RegExp;
   run(): Promise<Seen>;
@@ -147,7 +149,8 @@ async function onReportingRead(screen: () => Screen, story: Story = {}): Promise
   return at((await at(0)).captures.length);
 }
 
-// A field's whole line, `label: value`, which the keyboard covers, beside a longer text that stays in view.
+// A field's whole line, `label: value`, which the keyboard covers. A later read shows only a longer text, so
+// what the covered read held must be remembered.
 const LINE = 'Reminder: at nine';
 const covered = (): Screen =>
   phone([list, node('TextField', 'Reminder', LOW, { value: 'at nine' }), keyboard]);
@@ -176,6 +179,7 @@ const ENDINGS: Ending[] = [
   {
     name: 'a replay miss the re-walk passes',
     said: false,
+    waitRows: ['retry', 'pass'],
     reached: /"verdict":"PASS".*replay→walk/,
     run: () => replayed(whole, { after: (age) => (age < 15_500 ? partial() : whole()) }),
   },
@@ -246,6 +250,7 @@ const ENDINGS: Ending[] = [
   {
     name: 'a replay miss, then the re-walk times out',
     said: true,
+    waitRows: ['retry', 'fail'],
     reached: /replay→walk/,
     run: () => replayed(whole, { after: partial }),
   },
@@ -638,6 +643,11 @@ test('a failed quoted Wait says its words showed only inside a longer text', asy
       const { ledger, rows } = await ending.run();
       const receipt = JSON.stringify([ledger, rows]);
       assert.match(receipt, ending.reached);
+      if (ending.waitRows)
+        assert.deepEqual(
+          ledger.steps.filter((row) => row.line === 2).map((row) => row.outcome),
+          ending.waitRows,
+        );
       assert.doesNotMatch(JSON.stringify(rows), SAID);
       // A saved login numbers its own lines, so its rows must not borrow the plan's sighting.
       const support = ledger.steps.filter((row) => row.origin === 'support');
