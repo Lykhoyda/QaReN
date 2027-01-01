@@ -56,6 +56,22 @@ test('a look without the label from during the run does not withdraw its next at
   assert.deepEqual(seen(jobs), [['LE_1', 'dropped']]);
 });
 
+// No attempt used yet, as after a busy simulator: one that the station replaces by a newer label.
+test('a look from during the run leaves a queued job alone, whatever it shows', () => {
+  const jobs: Job[] = [];
+  const job = running(jobs);
+  enter(job, 'queued', ENDED);
+  arrive(jobs, [{ ...look('LE_2')[0]!, head: head('b'), fork: true }], at(9));
+  assert.deepEqual(seen(jobs), [['LE_1', 'queued']]);
+  assert.deepEqual([job.moved, job.fork], [false, false]);
+
+  arrive(jobs, look('LE_2'), at(11));
+  assert.deepEqual(seen(jobs), [
+    ['LE_1', 'dropped'],
+    ['LE_2', 'queued'],
+  ]);
+});
+
 test('a look is dated by when it was asked, not by when its answer came', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 });
   const stop = new AbortController();

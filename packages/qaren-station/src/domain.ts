@@ -173,8 +173,8 @@ export function reconcile(
     return askedAt <= since && since <= Date.parse(now);
   });
   for (const job of jobs) {
+    if (movedOn.includes(job)) continue;
     const request = requests.find((r) => r.pr === job.pr);
-    if (!request && movedOn.includes(job)) continue;
     refresh(job, request, now);
     if (request && job.stage === 'queued') job.fork = request.fork;
   }
