@@ -825,7 +825,8 @@ fn missing_lease_without_host_checkpoint_refuses_even_when_phase_is_cleaned() {
         RecoveryAction::RetainAndReport
     );
     assert!(lease.lock_dir.exists());
-    assert!(fake.mock.calls.is_empty());
+    let asked: Vec<_> = fake.mock.calls.iter().map(|spec| spec.label.as_str()).collect();
+    assert_eq!(asked, ["ps-lstart"], "only whether the run's qaren still runs");
     assert!(
         !RunRecord::load(&root, "orphan-run")
             .unwrap()

@@ -420,6 +420,11 @@ pub fn resources_at_start(mock: &MockRunner, pid: i32) -> qaren::runrecord::Reso
     serde_json::from_str::<RunRecord>(saved).unwrap().resources
 }
 
+// The run's own qaren, process 999 in base_record, is proven gone. Cleanup asks this before anything else.
+pub fn owner_gone(mock: &mut MockRunner) {
+    mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+}
+
 pub fn base_record(
     repo_root: &std::path::Path,
     yaml: &str,

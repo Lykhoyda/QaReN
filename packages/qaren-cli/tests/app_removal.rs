@@ -1,5 +1,6 @@
 mod common;
 
+use common::owner_gone;
 use qaren::buildplan::{ArtifactKind, CachedArtifact};
 use qaren::commands::cleanup::{cleanup, cleanup_with};
 use qaren::exec::{CmdOutput, CmdSpec, MockRunner, Spawned};
@@ -188,6 +189,7 @@ fn confirmed_removal_uninstalls_exact_package_before_disconnect_and_lease_releas
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -305,6 +307,7 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     assert_eq!(std::fs::read(&record_path).unwrap(), before);
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -325,6 +328,7 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     );
 
     let mut repeat_mock = MockRunner::new();
+    owner_gone(&mut repeat_mock);
     expect_teardown_dead(&mut repeat_mock);
     let repeated = cleanup_with(&mut repeat_mock, &runs_root, "androidrun1", Some(CONFIRM));
     assert_eq!(repeated.result, ReceiptResult::Cleaned);
@@ -367,6 +371,7 @@ fn repeat_after_proven_removal_never_readdresses_the_device() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_dead(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(
@@ -406,6 +411,7 @@ fn repeat_after_failed_removal_refuses_the_now_unowned_device() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_dead(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -450,6 +456,7 @@ fn interrupted_unresolved_removal_is_preserved_even_while_resources_are_owned() 
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -487,6 +494,7 @@ fn unsuccessful_removal_after_legacy_cleanup_clears_cleaned_phase() {
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut legacy = MockRunner::new();
+        owner_gone(&mut legacy);
         expect_teardown_alive(&mut legacy);
         assert_eq!(
             cleanup(&mut legacy, &repo, "androidrun1").result,
@@ -504,6 +512,7 @@ fn unsuccessful_removal_after_legacy_cleanup_clears_cleaned_phase() {
             ReceiptResult::Failed
         };
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         mock.expect_run("~/bin/android-farm status", farm_status);
         expect_teardown_dead(&mut mock);
         let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
@@ -530,6 +539,7 @@ fn legacy_cleanup_without_opt_in_never_touches_the_package() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup(&mut mock, &repo, "androidrun1");
     assert_eq!(
@@ -645,6 +655,7 @@ fn missing_install_provenance_refuses_removal_while_resources_still_clean_up() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(
@@ -677,6 +688,7 @@ fn provenance_bound_to_another_server_or_serial_is_refused_without_commands() {
     record.resources.app_install.as_mut().unwrap().server_port = 15038;
     record.save(&repo).unwrap();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert!(receipt
@@ -694,6 +706,7 @@ fn foreign_lease_refuses_removal_with_no_device_command() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run(
         "~/bin/android-farm status",
         CmdOutput::success("slot=1 avd=Pixel_10a serial=emulator-5554 adb_port=5555 lease=someone-else claimed_at=x state=device\n"),
@@ -745,6 +758,7 @@ fn slot_identity_drift_refuses_removal() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // Same holder, different emulator behind the slot.
     mock.expect_run(
         "~/bin/android-farm status",
@@ -767,6 +781,7 @@ fn foreign_adb_server_identity_refuses_removal() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("~/bin/android-farm status", CmdOutput::success(FARM_OURS));
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n"))); // tunnel ok
     mock.expect_run("ps", CmdOutput::success("S\n"));
@@ -820,6 +835,7 @@ fn installed_apk_hash_mismatch_refuses_removal() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     mock.expect_run(
         &format!("-s {SERIAL} shell pm path {APP}"),
@@ -859,6 +875,7 @@ fn installed_apk_hash_read_failure_is_unresolved_not_removed() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     mock.expect_run(
         &format!("-s {SERIAL} shell pm path {APP}"),
@@ -899,6 +916,7 @@ fn partial_installed_path_errors_never_authorize_hashing_or_uninstall() {
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         mock.expect_run(
             &format!("-s {SERIAL} shell pm path {APP}"),
@@ -945,6 +963,7 @@ fn split_or_unexpected_apk_paths_refuse_removal() {
         "package:/data/app/x/base.apk; rm -rf /\n".to_string(),
     ] {
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         mock.expect_run(
             &format!("-s {SERIAL} shell pm path {APP}"),
@@ -986,6 +1005,7 @@ fn uninstall_failure_leaves_a_durable_unresolved_outcome_and_still_cleans_resour
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1039,6 +1059,7 @@ fn package_still_present_after_a_reported_success_is_unresolved() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1066,6 +1087,7 @@ fn absence_probe_transport_errors_are_unknown_not_absent() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1109,6 +1131,7 @@ fn absence_probe_stderr_never_proves_absence_before_or_after_uninstall() {
                 let repo = common::temp_repo();
                 owned_record(&repo).save(&repo).unwrap();
                 let mut mock = MockRunner::new();
+                owner_gone(&mut mock);
                 expect_ownership_proof(&mut mock);
                 if after_uninstall {
                     expect_installed_matching(&mut mock);
@@ -1154,6 +1177,7 @@ fn an_app_gone_before_removal_is_absent_only_when_android_kept_none_of_its_data(
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), exit1_silent());
         mock.expect_run(
@@ -1203,6 +1227,7 @@ fn removal_save_failure_retains_lease_but_cleans_owned_local_resources() {
     std::fs::create_dir(&blocked_save).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1255,6 +1280,7 @@ fn removal_evidence_preserves_complete_streams_in_record_and_receipt() {
         })
         .collect();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     for (command, output) in [
@@ -1304,6 +1330,7 @@ fn sibling_package_in_list_does_not_hide_absence() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1331,6 +1358,7 @@ fn removal_evidence_redacts_dotenv_output_before_saving_the_record() {
     let repo = common::temp_repo();
     owned_record(&repo).save(&repo).unwrap();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     for command in [
@@ -1364,6 +1392,7 @@ fn uninstall_probe_evidence_withholds_a_key_split_across_streams() {
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         expect_installed_matching(&mut mock);
         mock.expect_run(

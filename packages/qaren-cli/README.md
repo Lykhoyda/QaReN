@@ -8851,12 +8851,15 @@ candidate immediately. After terminating an owned host, it polls a valid invento
 up to three times, 200 ms apart, to allow its exit to settle. An unanswered or malformed
 read never proves absence and retains the lease. When the pre-attach host
 probe cannot answer, the receipt records `runner_host_probe: unknown`.
-External cleanup refuses the whole run without teardown or saving when a recorded
-core, runner driver, device lease or native build lock has a proven live qaren owner,
-also when the run holds nothing else yet. An unknown or missing owner refuses core and
+External cleanup asks for the run's recorded qaren process before anything else. While
+that process is alive, or when the computer gives no clear answer about it, cleanup
+refuses the whole run without teardown or saving, whatever the run holds and also when
+it holds nothing yet; the next step names the process and says to wait for the run or
+to end it. Once the process is proven gone, cleanup reads the record again, so what the
+run saved last is freed as well. A record that names no qaren process refuses core and
 driver cleanup and keeps the lease and the build lock; other legs retain their own
-ownership gates. While the build lock is a dependency install's lock, an unknown or
-missing owner refuses the whole run too, so the installer is never signaled.
+ownership gates. While such a record's build lock is a dependency install's lock, the
+whole run is refused too, so the installer is never signaled.
 External cleanup of a leased
 borrowed iOS simulator refuses before producer mutation, lease release or saving unless
 the recorded qaren owner is proved gone, including restart-only and not-yet-armed runs.

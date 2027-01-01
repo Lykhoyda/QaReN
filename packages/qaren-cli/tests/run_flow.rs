@@ -4007,6 +4007,10 @@ fn checks_started_three_milliseconds_apart_claim_separate_runs() {
         let mut reader = qaren::exec::MockRunner::new();
         let status = qaren::commands::status::status(&mut reader, &runs_root, &receipt.run_id);
         assert_eq!(status.result, ReceiptResult::Cleaned);
+        reader.expect_run(
+            &format!("ps -p {} -o lstart=", record.prepare.as_ref().unwrap().pid),
+            qaren::exec::CmdOutput::success(""),
+        );
         let cleanup = qaren::commands::cleanup::cleanup(&mut reader, &runs_root, &receipt.run_id);
         assert_eq!(
             cleanup.result,
@@ -4014,6 +4018,7 @@ fn checks_started_three_milliseconds_apart_claim_separate_runs() {
             "{:?}",
             cleanup.failure
         );
+        assert_eq!(reader.remaining(), 0);
     }
 }
 
@@ -7634,14 +7639,11 @@ fn assert_a_repeat_cleanup_is_clean_and_silent(runs_root: &Path, run_id: &str) {
     assert_eq!(record.phase, Phase::Cleaned);
     assert!(record.resources.lease.is_none());
     let mut again = MockRunner::new();
-    // A phone record makes cleanup prove its owner gone first; an emulator record no longer needs to.
-    if record.resources.android_device.is_some() {
-        let owner_pid = record.prepare.as_ref().unwrap().pid;
-        again.expect_run(
-            &format!("ps -p {owner_pid} -o lstart="),
-            CmdOutput::success(""),
-        );
-    }
+    let owner_pid = record.prepare.as_ref().unwrap().pid;
+    again.expect_run(
+        &format!("ps -p {owner_pid} -o lstart="),
+        CmdOutput::success(""),
+    );
 
     let receipt = qaren::commands::cleanup::cleanup(&mut again, runs_root, run_id);
 
@@ -17116,7 +17118,6 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
 
         if external_release {
             runner.inner.expect_run("lstart=", CmdOutput::success(""));
-            runner.inner.expect_run("lstart=", CmdOutput::success(""));
             runner
                 .inner
                 .expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
@@ -17147,7 +17148,6 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
             assert_eq!(runner.inner.remaining(), 0);
         }
         let before = adb_calls(&runner.inner).len();
-        runner.inner.expect_run("lstart=", CmdOutput::success(""));
         runner.inner.expect_run("lstart=", CmdOutput::success(""));
         runner.inner.expect_run("du -sk", CmdOutput::success("4\n"));
         runner

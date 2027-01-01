@@ -1388,27 +1388,15 @@ fn run_cleanup_drops_only_its_markers_and_stage_and_refuses_live_or_unknown_owne
         assert_eq!(entry.join(".readers/owned").exists(), live);
         assert_eq!(stage.exists(), live);
         assert!(entry.join(".readers/other").exists());
-        // A live owner refuses the whole run; an unknown one refuses each leg that needs it proven gone.
-        assert_eq!(
-            receipt.cleanup.get("device_lease").map(String::as_str),
-            match state {
-                "live" => None,
-                "unknown" => Some("refused: the run's qaren process is alive or unproven gone"),
-                _ => Some("absent"),
-            }
-        );
-        assert_eq!(
-            receipt.cleanup[if state == "live" {
-                "core"
-            } else {
-                "deps_cache"
-            }],
-            if live {
-                "refused: the run's qaren process is alive or unproven gone"
-            } else {
-                "removed"
-            }
-        );
+        // An owner that is alive or unreadable refuses the whole run.
+        let refusal = "refused: the run's qaren process is alive or unproven gone";
+        let expected: &[(&str, &str)] = if live {
+            &[("core", refusal)]
+        } else {
+            &[("deps_cache", "removed"), ("device_lease", "absent")]
+        };
+        let expected = expected.iter().map(|(leg, outcome)| (leg.to_string(), outcome.to_string()));
+        assert_eq!(receipt.cleanup, expected.collect(), "{state}");
         assert_eq!(runner.remaining(), 0);
     }
 }
