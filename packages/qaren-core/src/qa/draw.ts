@@ -83,7 +83,7 @@ export const DRAW_MESSAGES = {
   proofUnavailable:
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
   contentsMoved:
-    'a prompt or other contents of the drawing area moved or came into view inside the pictured part after the strokes, so the pictures cannot tell ink from that change',
+    'the keyboard, a prompt or other contents of the drawing area moved or came into view inside the pictured part after the strokes, so the pictures cannot tell ink from that change',
   unsettled:
     'the drawing area kept changing before the first stroke, so QaReN cannot tell ink from its own changes; nothing was sent',
   notProvenBefore:
@@ -233,6 +233,20 @@ function drawingKeyboard(screen: Screen, platform: DrawLinePort['platform']) {
   return (e: Element) =>
     views.has(e) ||
     (platform === 'ios' && (nativeKeyboard(e) || ancestorsOf(e).some(nativeKeyboard)));
+}
+
+// Where iOS draws its open keyboard, with its own bar or an app's docked on it: from above the frame it reports, as the
+// views around the keyboard tell. Without them, all that strokes keep clear of counts; unplaced, it may be anywhere.
+function keyboardDrawn(screen: Screen, anywhere: Rect): Rect[] {
+  const place = keyboardPlace(screen, 'ios');
+  if (!place) return [];
+  if (place === 'unplaced') return [anywhere];
+  const top = applicationFrame(screen)?.y ?? 0;
+  const around = [...keyboardViews(screen)]
+    .map((e) => elementFrame(e))
+    .filter((r): r is Rect => !!r && r.y > top);
+  const inset = around.length ? 0 : KEYBOARD_EDGE_INSET * unitsPerPoint(screen);
+  return [{ ...place, y: place.y - inset, height: place.height + inset }, ...around];
 }
 
 // Elements a stroke must not touch: hittable controls in front of the surface or inside it, the
@@ -655,14 +669,17 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   const shownHoldsInk = (screen: Screen): boolean =>
     within(box.box, shownPart(screen, surface, frame));
   // What the read shows of the pad's prompts and drawn contents (text, images, controls, anything
-  // labelled) inside the ink picture. A prompt moving there or a hint coming into view changes the
-  // picture with no ink, so the pictures prove ink only when these places are the baseline's.
+  // labelled) inside the ink picture, and of the iOS keyboard. A prompt moving there, a hint coming
+  // into view or the keyboard's edge changes the picture with no ink, so the pictures prove ink only
+  // when these places are the baseline's.
   const cropPlaces = (screen: Screen): Rect[] => {
     const { contents, prompts } = padMembers(screen, surface, frame, port.target);
-    return [...prompts, ...contents]
+    const members = [...prompts, ...contents]
       .filter((e) => e.kind !== 'other' || !!e.label || !!e.value)
       .filter((e) => !(reportedNotVisibleToUser(e) && e.offscreen))
-      .map((e) => clip(clip(elementFrame(e)!, elementViewport(e)), box.box))
+      .map((e) => clip(elementFrame(e)!, elementViewport(e)));
+    return [...members, ...(port.platform === 'ios' ? keyboardDrawn(screen, frame) : [])]
+      .map((r) => clip(r, box.box))
       .filter((r) => r.width > 0 && r.height > 0)
       .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height);
   };

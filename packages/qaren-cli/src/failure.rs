@@ -1447,7 +1447,7 @@ impl Failure {
                 "QaReN could not read from React what lies over the drawing area, so it sent no more strokes; the app is not the cause. Re-run once; if it repeats, report the code with the run id.",
             ),
             ("DRAW_PROOF_UNAVAILABLE", "contents-moved") => Some(
-                "A prompt or other contents of the drawing area moved or came into view over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the area to settle before the line, then re-run.",
+                "The keyboard, a prompt or other contents of the drawing area moved or came into view over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the area to settle before the line, or name an area the keyboard does not cover, then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard") if hide_runs => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",

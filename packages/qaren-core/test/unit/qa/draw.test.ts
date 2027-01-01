@@ -1308,15 +1308,15 @@ test('a full-screen pad cannot answer by losing the app window when the keyboard
 });
 
 // iOS can list the keyboard directly under its window, with no view around it to identify its children.
+const BARE_KEYBOARD: ProjectedNode[] = [
+  ...IPHONE_17_KEYS.slice(0, 2),
+  { ...IPHONE_17_KEYS.find((row) => row.type === 'Keyboard')!, parentIndex: 1 },
+];
 test('a key or button under the bare Keyboard stops the drawing as the keyboard alone', async () => {
   // The second drag crosses the f key, so its blocker name matters too.
   const key = IPHONE_17_KEYS.find((row) => row.label === 'f')!;
   for (const child of [key, { ...key, type: 'Button', identifier: 'undo' }]) {
-    const keys = [
-      ...IPHONE_17_KEYS.slice(0, 2),
-      { ...IPHONE_17_KEYS.find((row) => row.type === 'Keyboard')!, parentIndex: 1 },
-      { ...child, parentIndex: 2 },
-    ];
+    const keys = [...BARE_KEYBOARD, { ...child, parentIndex: 2 }];
     const opened = await openAfterStroke([21, 625, 360, 198], keys, 'Draw on "flat-pad"');
     assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1]);
     assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard');
@@ -1338,20 +1338,21 @@ test('a docked app bar cannot prove a stroke and keeps its own blocker name', as
 
 // The README permits a pad to answer after one stroke. Neither the opening keyboard nor an app's choice
 // of an iOS layer name for its own view takes that answer away.
+const padWithControl = (area: Recorded['app'], keys: ProjectedNode[], id?: string) =>
+  underKeys(area, keys, (page, pad) => {
+    // Keep the page in its app window: a small button alone in another window is a dev overlay.
+    page.rows[2]![0] = 1;
+    if (!id) return;
+    const frame: Recorded['app'] = [300, area[1] + 10, 70, 40];
+    // Insert beside the pad, before it so pageOf keeps the pad's label unchanged.
+    page.rows.splice(pad, 0, [page.rows[pad]![0], 'Button', id, frame]);
+    later(page, [contentOf(page), 'RCTView', id, frame, { order: 3 }]);
+  });
 test('a new pad control in the app window still proves the stroke when the keyboard opens', async () => {
-  const app = (keys: ProjectedNode[], id?: string) =>
-    underKeys([21, 625, 360, 198], keys, (page, pad) => {
-      // Keep the page in its app window: a small button alone in another window is a dev overlay.
-      page.rows[2]![0] = 1;
-      if (!id) return;
-      const frame: Recorded['app'] = [300, 635, 70, 40];
-      // Insert beside the pad, before it so pageOf keeps the pad's label unchanged.
-      page.rows.splice(pad, 0, [page.rows[pad]![0], 'Button', id, frame]);
-      later(page, [contentOf(page), 'RCTView', id, frame, { order: 3 }]);
-    });
-  const before = await app(IPHONE_17_KEYS.slice(0, 1));
+  const area: Recorded['app'] = [21, 625, 360, 198];
+  const before = await padWithControl(area, IPHONE_17_KEYS.slice(0, 1));
   for (const id of ['clear', 'undo', 'inputView', 'SystemInputAssistantView']) {
-    const after = await app(IPHONE_17_KEYS, id);
+    const after = await padWithControl(area, IPHONE_17_KEYS, id);
     assert.equal(after.screen.front, 'app', id);
     const opened = await drawOn([before, before, after], { text: 'Sign "flat-pad"' });
     assert.equal(opened.sent.length, 1, id);
@@ -1403,6 +1404,84 @@ test('a late key in the ink picture invalidates picture proof without proving a 
   assert.equal(f.sent.length, 4);
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
   assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+});
+
+// Intent (a bug this fixes): a keyboard that opened only after the last stroke changed the pictures of a pad that had
+// ignored every stroke, and passed as ink. No whole key lies inside these pads. iOS draws the keyboard, its Passwords
+// bar and an app's docked bar from above the frame it reports for the keyboard.
+const LATE_EDGES: [string, ProjectedNode[], Recorded['app']][] = [
+  ...keyboardCases.map(([phone, keys, , crossed]): (typeof LATE_EDGES)[number] => [
+    phone,
+    keys,
+    crossed,
+  ]),
+  ['iPhone 17, only the strip above the reported frame', IPHONE_17_KEYS, [16, 480, 370, 100]],
+  ["iPhone SE, only an app's docked bar", SE_BAR, [16, 330, 343, 80]],
+  // The same strip, where iOS lists no view around the keyboard that tells its height.
+  ['iPhone 17, only the strip above a bare Keyboard', BARE_KEYBOARD, [16, 480, 370, 100]],
+];
+const STROKES = [
+  ['Sign', 8],
+  ['Draw on', 4],
+] as const;
+// One read binds the pad, one goes before each stroke, one follows the last stroke and one follows the pictures.
+const readsUntil = (strokes: number, arrival: 'before' | 'during') =>
+  1 + strokes + (arrival === 'during' ? 1 : 0);
+
+for (const [phone, keys, area] of LATE_EDGES)
+  test(`${phone}: a keyboard over part of the pad after the last stroke is no ink`, async () => {
+    const closed = await underKeys(area, keys.slice(0, 1));
+    const open = await underKeys(area, keys);
+    for (const [line, strokes] of STROKES)
+      for (const arrival of ['before', 'during'] as const) {
+        const which = `${line}, ${arrival} the pictures`;
+        const pages = Array<Page>(readsUntil(strokes, arrival)).fill(closed);
+        const late = await drawOn([...pages, open], { text: `${line} "flat-pad"` });
+        assert.equal(late.proof, undefined, which);
+        assert.deepEqual(
+          late.refused,
+          ['DRAW_PROOF_UNAVAILABLE', 'contents-moved', strokes],
+          which,
+        );
+        assert.match(late.message, /^the keyboard, /, which);
+        assert.equal(late.sent.length, strokes, which);
+      }
+  });
+
+test('an unplaced keyboard after the last stroke is no ink', async () => {
+  for (const read of ['open-right', 'open-left', 'tip'] as const)
+    for (const [line, strokes] of STROKES)
+      for (const arrival of ['before', 'during'] as const) {
+        const which = `${read}: ${line}, ${arrival} the pictures`;
+        const last = readsUntil(strokes, arrival);
+        const f = fake((n) => landscape(n < last ? 'parked-right' : read), {
+          text: `${line} "Lab pad"`,
+          pixels: ink(),
+        });
+        const result = await runDrawLine(f.port);
+        assert.equal(f.sent.length, strokes, which);
+        assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved', which);
+      }
+});
+
+// The other half of that intent: real ink, or the pad's own answer, still passes beside a late keyboard.
+test('a keyboard that opens after the last stroke takes no proof from a pad it does not cover or that answers', async () => {
+  // iOS draws the recorded keyboard from y 566, where the first pad ends.
+  const above: Recorded['app'] = [16, 466, 370, 100];
+  const closed = await underKeys(above, IPHONE_17_KEYS.slice(0, 1));
+  const open = await underKeys(above, IPHONE_17_KEYS);
+  const over: Recorded['app'] = [16, 500, 370, 100];
+  const unanswered = await padWithControl(over, IPHONE_17_KEYS.slice(0, 1));
+  const answered = await padWithControl(over, IPHONE_17_KEYS, 'clear');
+  for (const [line, strokes] of STROKES) {
+    const text = `${line} "flat-pad"`;
+    const before = (page: Page) => Array<Page>(readsUntil(strokes, 'before')).fill(page);
+    const inked = await drawOn([...before(closed), open], { text });
+    assert.equal(inked.proof, 'ink', `${line}: ${inked.message}`);
+    const replied = await drawOn([...before(unanswered), answered], { text });
+    assert.equal(replied.proof, 'surface', `${line}: ${replied.message}`);
+    assert.deepEqual([inked.sent.length, replied.sent.length], [strokes, strokes]);
+  }
 });
 
 // The README promises the keyboard reason whenever the keyboard alone leaves no room, and a refusal that
