@@ -8,14 +8,23 @@ import { reading, recorded } from './paint-cover-fixtures.ts';
 import { bannerReads, hostOf, place, unlist, type Shown } from './raised-cover-fixtures.ts';
 
 // The testID of the raised view that takes a tap on [target], in the recorded screen with a banner over its button.
-async function coverOf(edit?: (shown: Shown) => void, target = 'pay-now') {
+async function coverOf(
+  edit?: (shown: Shown) => void,
+  target = 'pay-now',
+  recheck?: Parameters<typeof raisedCover>[4],
+) {
   const { ordinary, layout } = await bannerReads(edit);
   const found = ordinary.elements.filter(({ testID }) => testID === target);
   assert.equal(found.length, 1);
-  const cover = raisedCover(found[0], ordinary, layout);
-  return typeof cover === 'object' ? cover.owner.testID : cover;
+  const cover = raisedCover(found[0], ordinary, layout, undefined, recheck);
+  return typeof cover === 'object' && 'owner' in cover ? cover.owner.testID : cover;
 }
 const banner = (shown: Shown) => shown.hosts[hostOf(shown, 'offer-cover')];
+// The view of a device run: it took the touch, but React knows no press action for it.
+const touchOnly = (shown: Shown) => {
+  banner(shown).capabilities = {};
+  delete banner(shown).testID;
+};
 const holderAt = (shown: Shown, testID: string) =>
   shown.layout[hostOf(shown, testID)].parentHostIndex!;
 const holder = (shown: Shown) => shown.hosts[holderAt(shown, 'offer-cover')];
@@ -71,19 +80,51 @@ test('an unlisted child can take the tap for a button outside the point, but not
 });
 
 test('an unlisted button on a sibling page holds the tap only on a later stack screen', async () => {
-  const beside = (type: string, page: string) =>
-    coverOf((shown) => {
-      place(shown, 'offer-cover', [82, 157, 240, 40]);
-      unlist(shown, 'offer-cover');
-      const field = shown.layout[holderAt(shown, 'lab-field')];
-      const other = shown.layout[holderAt(shown, 'pay-now')];
-      assert.equal(field.parentHostIndex, other.parentHostIndex);
-      shown.layout[field.parentHostIndex!].hostType = type;
-      field.hostType = page;
-      other.hostType = page;
-    }, 'lab-field');
+  const beside = (type: string, page: string, cut = false) =>
+    coverOf(
+      (shown) => {
+        place(shown, 'offer-cover', [82, 157, 240, 40]);
+        unlist(shown, 'offer-cover');
+        if (cut) touchOnly(shown);
+        const field = shown.layout[holderAt(shown, 'lab-field')];
+        const other = shown.layout[holderAt(shown, 'pay-now')];
+        assert.equal(field.parentHostIndex, other.parentHostIndex);
+        shown.layout[field.parentHostIndex!].hostType = type;
+        field.hostType = page;
+        other.hostType = page;
+      },
+      'lab-field',
+      cut ? 'unread' : undefined,
+    );
   assert.equal(await beside('RNSTabsHostIOS', 'RNSTabsScreenIOS'), 'clear');
   assert.equal(await beside('RNSScreenStack', 'RNSScreen'), 'unlisted');
+  // The same view without a testID or a press action, where iOS cut the list of every view short.
+  const unread = { x: 82, y: 157, width: 240, height: 40 };
+  assert.equal(await beside('RNSTabsHostIOS', 'RNSTabsScreenIOS', true), 'clear');
+  assert.deepEqual(await beside('RNSScreenStack', 'RNSScreen', true), { unread });
+});
+
+// The bug: on a page with more views than iOS lists, a view without a testID took a tap and the step passed. Nothing but
+// React's layout can tell there, so the rule must hold for a view with no known press action, and for no view that React
+// shows as gone.
+test('a list that iOS cut short leaves a raised view without a testID over the tap, unless it faded', async () => {
+  const cut = (edit?: (shown: Shown) => void) =>
+    coverOf(
+      (shown) => {
+        unlist(shown, 'offer-cover');
+        edit?.(shown);
+        touchOnly(shown);
+      },
+      'pay-now',
+      'unread',
+    );
+  const unread = { x: 16, y: 529, width: 220, height: 40 };
+  assert.deepEqual(await cut(), { unread });
+  for (const fade of ['out', 'unknown'] as const) {
+    assert.equal(await cut((shown) => (banner(shown).fade = fade)), 'clear');
+    assert.equal(await cut((shown) => (holder(shown).fade = fade)), 'clear');
+  }
+  assert.equal(await cut((shown) => (banner(shown).pointerEvents = 'none')), 'clear');
 });
 
 test('a listed banner keeps its owner, and an uncertain sibling cannot clear another button', async () => {

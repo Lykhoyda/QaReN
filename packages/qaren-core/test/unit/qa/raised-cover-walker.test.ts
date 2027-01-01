@@ -363,15 +363,23 @@ test('a press or a fill goes out once when the raised view lies beside the targe
 test('a press goes out once when a read of the check fails, as before the check', async () => {
   const noLayout = { ...(await bannerReads()), layout: undefined };
   assert.equal((await run(TAP, noLayout)).actions.length, 1);
-  const { actions, looks } = await run(TAP, unreadable(await bannerReads(unnamed)));
-  assert.equal(looks, 1);
-  assert.equal(actions.length, 1);
+  // A reading that is late, or incomplete for another reason than too many views, says nothing about the page.
+  for (const error of [
+    new CaptureDeadline(),
+    new NativeSnapshotIncomplete(40, ['read=ordinary', 'unattested']),
+  ]) {
+    const { actions, looks } = await run(TAP, unreadable(await bannerReads(unnamed), error));
+    assert.deepEqual([looks, actions.length], [1, 1], error.name);
+  }
 });
+
+// What the runner answers on a page with more views than it lists.
+const CUT = new NativeSnapshotIncomplete(600, ['read=ordinary', 'truncated']);
 
 // The bug: after that reading came back cut short, the run still took pictures, though nothing showed that no private
 // input was on screen.
-test('a reading of every view cut short lets the press out and withholds the later pictures', async () => {
-  const shown = await bannerReads(unnamed);
+test('a press that goes out after a reading of every view cut short has no later picture', async () => {
+  const shown = await bannerReads(faded);
   const pictures = async (error: Error) => {
     const shots: string[] = [];
     const { outcome, actions, looks } = await run(
@@ -391,10 +399,73 @@ test('a reading of every view cut short lets the press out and withholds the lat
   };
   // One of the Tap, one of the Wait.
   assert.equal(await pictures(new CaptureDeadline()), 2);
-  assert.equal(
-    await pictures(new NativeSnapshotIncomplete(600, ['read=ordinary', 'truncated'])),
-    0,
-  );
+  assert.equal(await pictures(CUT), 0);
+});
+
+// The view of a device run: it took the touch, but React knows no press action for it.
+const touchOnly = (shown: Shown) => {
+  shown.hosts[hostOf(shown, 'offer-cover')].capabilities = {};
+  unnamed(shown);
+};
+// The bug: on a page with more views than iOS lists, a Tap passed although such a view took its touch.
+for (const [line, view, edit] of [
+  [TAP, 'touch-only', touchOnly],
+  [TAP, 'pressable', unnamed],
+  [
+    FILL,
+    'touch-only',
+    (shown: Shown) => {
+      overField(shown);
+      touchOnly(shown);
+    },
+  ],
+  [
+    '1. Fill "note" with "Milk"',
+    'touch-only',
+    (shown: Shown) => {
+      wrapped(shown);
+      touchOnly(shown);
+    },
+  ],
+] as const)
+  test(`${line} sends nothing under an unnamed ${view} view when iOS cuts the list short`, async () => {
+    const shots: string[] = [];
+    const { outcome, reason, cover, actions, looks } = await run(
+      line,
+      unreadable(await bannerReads(edit), CUT),
+      () => ({
+        videoPolicy: 'non-strict',
+        screenshot: async (name) => {
+          shots.push(name);
+          return name;
+        },
+      }),
+    );
+    assert.deepEqual([outcome, looks, actions, shots], ['fail', 1, [], []]);
+    assert.match(
+      reason,
+      /FOCUS_TARGET_OCCLUDED: .* without a testID at (16,529,220|82,157,240),40, and iOS listed only part of this page, so QaReN could not check .*; give it a testID/,
+    );
+    assert.equal(cover, undefined);
+  });
+
+test('a cut list holds a field tap until the unnamed view is gone, and passes a field that has its text', async () => {
+  const covered = await bannerReads((shown) => {
+    overField(shown);
+    touchOnly(shown);
+  });
+  const clear = await bannerReads((shown) => {
+    overField(shown);
+    faded(shown);
+  });
+  const then = (next: Screens) => (_: number, looks: number) =>
+    looks ? next : unreadable(covered, CUT);
+  const lost = await run(FILL, then(cutShort(covered)));
+  assert.deepEqual([lost.outcome, lost.actions], ['fail', []]);
+  const already = await run('1. Fill "lab-field" with "quiet"', then(covered));
+  assert.deepEqual([already.outcome, already.actions], ['pass', []], already.reason);
+  const open = await run(FILL, then(clear));
+  assert.deepEqual(open.actions, [`fill ${ref(clear, 'lab-field')} Milk`], open.reason);
 });
 
 test('a target in a list is scrolled out from under an unnamed raised view, then pressed once', async () => {

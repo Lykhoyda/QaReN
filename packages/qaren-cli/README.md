@@ -4681,11 +4681,21 @@ tap. During a running or looping native animation, React can still place an anon
 at its old position or miss a fade by React Native's `Animated` with the native driver.
 QaReN can then refuse a tap that would have reached the target.
 
-These can still get the tap: an unlisted view without a known press action, a cover that no
-`zIndex` raises, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
-view that is itself the raised one, and every cover in an installed release build, where React
-reports nothing. With no cover already found, a tap goes out as before when the layout cannot
-be read within a second or the reading of every view fails. After an incomplete reading, later
+One iOS reading lists at most 600 views. On a page with more, the reading of every view is cut
+short and cannot show a raised view that has neither a testID nor words. React's layout alone
+then decides: where it places such a view over the middle, QaReN withholds the tap, also when
+React knows no press action for the view. The failure says where the view lies and that it
+could not be checked, and QaReN does not scroll. Give the view a testID, or run the step with
+fewer views on the page. The exceptions above for a faded view and for another mounted tab
+apply, and so does the limit of a native animation. A field that already holds the text can
+still pass.
+
+Apart from that, these can still get the tap: an unlisted view without a known press action, a
+cover that no `zIndex` raises, one that reaches the point only by its `hitSlop`, an SVG or a
+navigator's own view that is itself the raised one, and every cover in an installed release
+build, where React reports nothing. With no cover already found, a tap goes out as before when
+the layout cannot be read within a second, or when the reading of every view fails for another
+reason than the number of views, such as its time. After an incomplete reading, later
 [screenshots and the video are withheld](#why-were-my-screenshots-withheld).
 
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
@@ -6879,7 +6889,8 @@ if a complete read recovers but the quoted target stays absent, the Wait retains
 incomplete. The one presence capture before a scroll is optional: when it is
 incomplete, the step decides on a complete ordinary read. So are the cover check of a
 refused iOS Tap or Fill, or of an iOS Tap just above the open keyboard, and an iOS reading
-of every view: the step goes on without them.
+of every view: the step goes on without them, except that a Tap or Fill fails under a
+[raised view that a reading cut short could not check](#ios-raised-covers).
 [Later screenshots and the video are withheld](#why-were-my-screenshots-withheld) after
 any of these. Other steps refuse
 incomplete native evidence after any eligible capture retries described below.
@@ -10231,7 +10242,8 @@ views are skipped and box-none views pass the touch to their children. The step
 row's `coveredBy` then records that view's ref, kind and frame, with a label only from
 QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>". When that
 read names no view, a tap withheld for a [raised view](#ios-raised-covers) names that one
-if iOS lists it. An unlisted pressable view leaves `coveredBy` absent.
+if iOS lists it. An unlisted pressable view, or a raised view that a reading cut short
+could not check, leaves `coveredBy` absent.
 The cover remains through clearance until a new target observation replaces it.
 When the evidence cannot prove a cover, or the touch reaches the target's own
 lineage, covered-target refusals add "no cover named (<gap>)", including native

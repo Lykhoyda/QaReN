@@ -208,6 +208,7 @@ import {
   type Point,
   raisedCover,
   type RaisedCover,
+  type UnreadCover,
   inKeyboardMarginOnly,
   inferredOverlayCoverage,
   overlayProbeCoverage,
@@ -802,7 +803,11 @@ const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
 // About ten times the 85 to 97 ms the read took on the Test App.
 const COVER_LAYOUT_MS = 1_000;
-type RaisedHold = RaisedCover | 'unlisted';
+type RaisedHold = RaisedCover | UnreadCover | 'unlisted';
+const namedHold = (hold: RaisedHold | 'looked' | undefined): RaisedCover | undefined =>
+  typeof hold === 'object' && 'owner' in hold ? hold : undefined;
+const unreadHold = (hold: RaisedHold | undefined): UnreadCover | undefined =>
+  typeof hold === 'object' && 'unread' in hold ? hold : undefined;
 const UNDER_RAISED =
   'a raised view lies over the middle of the target and may take its touch, so this tap was withheld';
 // The answer to a tap that a raised view would take in place of its target: the runner cannot refuse it, since iOS calls
@@ -2271,16 +2276,18 @@ async function walkBlockScoped(
     const listed = await listEveryView(until);
     return listed && everyViewMayShow(target, listed.screen) ? listed : undefined;
   };
-  // The step goes on without an optional read that came late or incomplete.
+  // The step goes on without an optional read that came late or incomplete. [seen] tells a list that iOS cut short.
   const optionalRead = async (
     item: Exclude<Item, { kind: 'check' }> | undefined,
     purpose: 'every-view' | 'provenance',
     until?: number,
+    seen?: { cut?: boolean },
   ): Promise<Observation | undefined> => {
     try {
       return await captureOnce(item, false, false, purpose, until);
     } catch (error) {
       if (error instanceof NativeSnapshotIncomplete) {
+        if (seen) seen.cut = error.causes.includes('truncated');
         // Nothing proves a private input was not on screen.
         sequence.captureUnknown = true;
         return undefined;
@@ -2294,8 +2301,8 @@ async function walkBlockScoped(
     }
   };
   // No item: a wait's own capture would read an incomplete list again and again until its deadline.
-  const listEveryView = (until?: number): Promise<Observation | undefined> =>
-    optionalRead(undefined, 'every-view', until);
+  const listEveryView = (until?: number, seen?: { cut?: boolean }) =>
+    optionalRead(undefined, 'every-view', until, seen);
   // The one bounded platform-presence recapture before a scroll, for evidence an ordinary capture cannot
   // carry; a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
   const presenceRecapture = (
@@ -3865,10 +3872,9 @@ async function walkBlockScoped(
     until?: number,
   ): Promise<Observation | undefined> => {
     const proven = await presenceCover(item, until);
-    const raised = raisedCovers.get(item.line);
+    const raised = namedHold(raisedCovers.get(item.line));
     const gap = coverGaps.get(item.line);
-    if (raised && raised !== 'unlisted' && gap && gap !== 'none' && gap !== 'reaches-target')
-      recordCover(item.line, raised);
+    if (raised && gap && gap !== 'none' && gap !== 'reaches-target') recordCover(item.line, raised);
     return proven;
   };
   const presenceCover = async (
@@ -4186,8 +4192,11 @@ async function walkBlockScoped(
     const cover = targetRows.get(line)?.coveredBy;
     if (cover) return coveredText(cover.kind, cover.frame);
     const gap = coverGaps.get(line);
-    const risk =
-      raisedCovers.get(line) === 'unlisted'
+    const hold = raisedCovers.get(line);
+    const unread = unreadHold(hold);
+    const risk = unread
+      ? `; React places a view without a testID at ${frameText(unread.unread)}, and iOS listed only part of this page, so QaReN could not check whether that view takes the touch; give it a testID, or run this step with fewer views on the page`
+      : hold === 'unlisted'
         ? '; React shows a pressable view that iOS does not list'
         : '';
     return gap ? `${risk}; no cover named (${gap})` : '';
@@ -5018,7 +5027,8 @@ async function walkBlockScoped(
   // The raised view that would take an iOS tap in place of its target, by a read of React alone and, where that cannot
   // tell and [mayLook] allows it, one reading of every view. `looked` means no hold stands after that reading: its
   // references replaced the ones in hand, so the tap needs a new read, and may not look again there. [found], the view
-  // named just before over the same place, holds until a read shows it gone.
+  // named just before over the same place, holds until a read shows it gone. Where iOS cuts that reading short, as it
+  // would again on the same page, React's layout alone holds the tap. A reading that is only late holds nothing.
   const raisedOver = async (
     item: Exclude<Item, { kind: 'check' }>,
     { screen }: Observation,
@@ -5036,23 +5046,32 @@ async function walkBlockScoped(
       return undefined;
     const layout = await layoutRead(reads);
     // Only a Tap is judged on a bar docked on the keyboard: how a Fill reaches a field there is not proven yet.
-    const coverIn = (target: Element, shown: Screen, read?: ReactHostEvidence) =>
+    const coverIn = (
+      target: Element,
+      shown: Screen,
+      read?: ReactHostEvidence,
+      recheck?: 'unlisted' | 'unread',
+    ) =>
       item.kind === 'fill' && dockedBarOf(target)
         ? undefined
-        : raisedCover(target, shown, read, undefined, found === 'unlisted');
-    let over = layout && coverIn(element, screen, layout);
-    const held = found ?? (over === 'look-held' ? 'unlisted' : undefined);
+        : raisedCover(target, shown, read, undefined, recheck);
+    const recheck = found === 'unlisted' ? found : unreadHold(found) && 'unread';
+    let over = layout && coverIn(element, screen, layout, recheck);
+    let held = found ?? (over === 'look-held' ? 'unlisted' : undefined);
     const look = mayLook && (over === 'look' || over === 'look-held');
     if (look) {
       const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
-      const every = await listEveryView(Number.isFinite(until) ? until : undefined);
+      const seen: { cut?: boolean } = {};
+      const every = await listEveryView(Number.isFinite(until) ? until : undefined, seen);
       const same = every?.screen.elements.filter((e) => sameIdentity(e, element)) ?? [];
       const told = every?.screen.front === 'app' && same.length === 1;
       over = told ? coverIn(same[0], every.screen) : undefined;
+      const unread = seen.cut && !namedHold(held) && coverIn(element, screen, layout, 'unread');
+      if (typeof unread === 'object') held = unread;
     }
     const cover = over === undefined || over === 'look' || over === 'look-held' ? held : over;
     if (cover && cover !== 'clear') {
-      if (cover === 'unlisted') recordCover(item.line, { gap: 'unassociated-host' });
+      if (!namedHold(cover)) recordCover(item.line, { gap: 'unassociated-host' });
       raisedCovers.set(item.line, cover);
       return cover;
     }
@@ -5831,7 +5850,8 @@ async function walkBlockScoped(
       const over = await raisedOver(item, observation, element, mayLook);
       if (over === 'looked') return over;
       if (over) {
-        if (over !== 'unlisted') recordCover(item.line, over);
+        const named = namedHold(over);
+        if (named) recordCover(item.line, named);
         return RAISED_OVER;
       }
       return mutate(item, observation, 'press', (context) =>
@@ -10435,7 +10455,7 @@ async function walkBlockScoped(
               if (over) lookedAfter = undefined;
               // The runner's own strict tap may pick any point it calls hittable, so the tap of this Fill names one.
               const layout =
-                over && over !== 'unlisted' && looksFirst && strictFillFocus && deps.coverReads
+                namedHold(over) && looksFirst && strictFillFocus && deps.coverReads
                   ? await layoutRead(deps.coverReads)
                   : undefined;
               const openAt = layout && element && openPoint(element, before.screen, layout);
@@ -11059,13 +11079,13 @@ async function walkBlockScoped(
                   outcome = await marginScrollRefusal();
                   break;
                 }
-                if (over === 'unlisted' || scrolled || withheldDrag) {
-                  const after =
-                    over === 'unlisted'
-                      ? 'no scroll was attempted for this view'
-                      : withheldDrag
-                        ? stayedCovered(item.target.phrase, withheldDrag)
-                        : `"${item.target.phrase}" stayed off screen after one scroll`;
+                const unnamed = over && !namedHold(over);
+                if (unnamed || scrolled || withheldDrag) {
+                  const after = unnamed
+                    ? 'no scroll was attempted for this view'
+                    : withheldDrag
+                      ? stayedCovered(item.target.phrase, withheldDrag)
+                      : `"${item.target.phrase}" stayed off screen after one scroll`;
                   outcome = failed(
                     item,
                     attempt,

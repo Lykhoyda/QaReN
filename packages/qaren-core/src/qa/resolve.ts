@@ -1647,18 +1647,24 @@ export interface RaisedCover {
   frame: Rect;
 }
 
+/** Where React places a raised view without a testID that no list of every view could confirm. */
+export interface UnreadCover {
+  unread: Rect;
+}
+
 /**
  * A raised view over the tap point on iOS. Only a listed owner can be used for clearance. `unlisted` holds the
  * tap without naming an owner. `look` asks for a reading of every view. `look-held` also asks, but an independent
- * hold stands if the reading fails. When rebinding a field already held, check its fresh layout without asking again.
+ * hold stands if the reading fails. [recheck] asks for no reading: `unlisted` checks the fresh layout of a field
+ * already held, and `unread` trusts React alone about a view without a testID, as iOS cuts the list that would tell.
  */
 export function raisedCover(
   element: Element,
   screen: Screen,
   layout?: ReactHostEvidence,
   at?: Point,
-  recheckUnlisted = false,
-): RaisedCover | 'unlisted' | 'look' | 'look-held' | 'clear' | undefined {
+  recheck?: 'unlisted' | 'unread',
+): RaisedCover | UnreadCover | 'unlisted' | 'look' | 'look-held' | 'clear' | undefined {
   const evidence = layout ?? screen.reactHostEvidence;
   const typography = evidence?.typography;
   const app = applicationFrame(screen);
@@ -1721,10 +1727,15 @@ export function raisedCover(
   // An ordinary reading leaves out the views that have neither a name nor words.
   const anonymous = ({ host }: LaterView) =>
     hosts[host].testID === undefined && !hosts[host].hidden;
-  const look = layout && !recheckUnlisted && covers.some(anonymous);
+  const look = layout && !recheck && covers.some(anonymous);
+  const beside = pagesBeside(around, typography, drawn.place);
+  // iOS also omits a faded view. A style running on the device can hide it without telling React.
+  const gone = (host: number) =>
+    lineage(host).some((i) => !around.has(i) && (hosts[i].fade || beside.has(i)));
+  const unread = covers.filter((view) => anonymous(view) && !gone(view.host)).at(-1);
+  if (recheck === 'unread' && unread) return { unread: unread.frame };
   if (drawn.unplaced || (screen.captureCoverage?.native ?? screen.coverage?.native) !== 'complete')
     return look ? 'look' : undefined;
-  const beside = pagesBeside(around, typography, drawn.place);
   const moved = (host: number) => {
     const id = hosts[host].testID;
     if (id === undefined) return false;
@@ -1737,8 +1748,7 @@ export function raisedCover(
     const { host } = view;
     const press = presserOf(host);
     if (press === undefined || around.has(press) || moved(host) || moved(press)) continue;
-    // iOS also omits a faded button. A style running on the device can hide it without telling React.
-    if (lineage(host).some((i) => !around.has(i) && (hosts[i].fade || beside.has(i)))) continue;
+    if (gone(host)) continue;
     return look ? 'look-held' : 'unlisted';
   }
   return look ? 'look' : 'clear';
