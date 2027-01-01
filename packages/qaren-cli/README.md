@@ -4161,18 +4161,23 @@ metadata and preserve existing guidance and repeat behavior.
 
 <a id="described-scroll-targets"></a>
 A target without quotes, such as `Scroll down until the end of the form`, is a
-description that Jev judges on each screen. On iOS and Android the step goes on
-scrolling only while Jev answers that the target is not visible and QaReN can judge
-every part of that screen. If a part cannot be judged, the target may be there, so
-after one second look the step stops without another drag and fails (exit 1) with
-`VISIBILITY_UNSURE`. It stops the same way when the answer is neither yes nor no, and
-when the description asks for a heading or title and QaReN finds no matching text that
-it can prove to be one. The failure says which of the three happened but not which
-part could not be judged, because that part can be private. Its next action names the
-way round: put the target's testID or exact text in quotes, as in
-`Scroll down until "Save"`. A quoted target needs no Jev answer, and the step scrolls
-on, for up to six drags, until the target is in view. Quotes prove that the text shows,
-not that it is a heading.
+description that Jev judges. The step passes when Jev answers that the target is
+visible, and scrolls on when Jev answers that it is not and QaReN could judge every part
+of that screen. On iOS and Android it can also stay undecided:
+
+- Jev answers that the target is not visible, but QaReN could not judge every part of the
+  screen, so the target may be there.
+- The description asks for a heading or title, and QaReN finds no matching text that it
+  can prove to be one. When the screen has no proven heading at all, Jev is not asked.
+- There is no clear answer, neither yes nor no.
+
+QaReN then looks once more, at most once per step. If the new look does not settle it,
+the step stops without another drag and fails (exit 1) with `VISIBILITY_UNSURE`. The
+failure says which of the three happened but not which part could not be judged, because
+that part can be private. Its next action names the way round: put the target's testID
+or exact text in quotes, as in `Scroll down until "Save"`. A quoted target needs no Jev
+answer, and the step scrolls on, for up to six drags, until the target is in view. Quotes
+prove that the text shows, not that it is a heading.
 
 To reach content in a list that scrolls sideways, such as a row of chips or a
 carousel, write `Scroll right until "<target>"` or `Swipe left until "<target>"`.

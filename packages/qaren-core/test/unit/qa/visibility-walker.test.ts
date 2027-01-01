@@ -583,7 +583,6 @@ test('an unestablished heading never authorizes scroll-until to scroll', async (
   assert.deepEqual(f.actions, []);
 });
 
-// From the change request: a described Scroll that stops undecided says which limit it met and names the quoted form.
 const QUOTED_FORM =
   'Put the target\'s testID, or its exact text if that is not private, in quotes after until, such as until "Save". A quoted target needs no judgment.';
 const GAPS =
