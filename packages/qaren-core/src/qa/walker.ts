@@ -10139,7 +10139,8 @@ async function walkBlockScoped(
                     requestedDirection: scrollDirection,
                     targetCentreChanged: centreChanged(element),
                   });
-                  const refuseKeyboard = async () => {
+                  // A read cut before it returned says nothing about what is on screen now, so no picture is taken.
+                  const refuseKeyboard = async (readCut = false) => {
                     const failure = failed(
                       item,
                       attempt,
@@ -10147,7 +10148,7 @@ async function walkBlockScoped(
                         ? keyboardAfterScroll(item.target.phrase)
                         : `"${item.target.phrase}" was not pressed; covered by keyboard`,
                       before.screen,
-                      await shoot(item),
+                      readCut ? undefined : await shoot(item),
                       ref,
                       false,
                       'TARGET_NOT_FOUND',
@@ -10198,7 +10199,7 @@ async function walkBlockScoped(
                     // A read cut by this wait's own limit leaves the keyboard as last seen; an earlier
                     // step or walk deadline stays an expiry.
                     if (!(error instanceof CaptureDeadline) || settled >= until) throw error;
-                    outcome = await refuseKeyboard();
+                    outcome = await refuseKeyboard(true);
                     break;
                   }
                   const next = before.screen;

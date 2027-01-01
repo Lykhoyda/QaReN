@@ -1398,12 +1398,13 @@ test('a keyboard still listed at the first reading is read again, then the targe
 });
 
 // Intent: the limit of "Hide the keyboard" bounds the reads too, so a screen that clears late is not tapped.
-test('a read that ends past the Hide the keyboard wait refuses the tap', async () => {
+test('a read that ends past the Hide the keyboard wait refuses the tap with no picture', async () => {
   const f = slowKeyboard(100, screen({ keyboard: false, rect: FOOTER }), {
     firstReadMs: HIDE_SETTLE_MS - 300,
   });
   const result = await walkBlock(tap(), f.deps);
   assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+  assert.equal(result.failure?.screenshot, undefined);
   assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 0, presses: 0, backs: 0 });
 });
 
@@ -1422,6 +1423,7 @@ test('a keyboard that stays listed refuses the tap within the Hide the keyboard 
   const result = await walkBlock(tap(), f.deps);
   assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
   assert.match(seen(result), ANDROID_COVER_REFUSAL);
+  assert.ok(result.failure?.screenshot, 'a completed read keeps its picture');
   assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 0, presses: 0, backs: 0 });
   assert.ok(f.waited() > HIDE_SETTLE_MS - 1000 && f.waited() <= HIDE_SETTLE_MS, `${f.waited()}`);
 });
