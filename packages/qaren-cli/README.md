@@ -1379,6 +1379,15 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
+A `Scroll ... until` line sends no drag while such an alert is in front, because
+a drag there can press one of its buttons. It fails with the same subreason and
+`failure.seen`, and suggests answering the alert in a step before it. The one
+exception is a list inside the alert that can scroll: when that is the area the
+drag would use, it is scrolled. A plain `Scroll down` or `Scroll up` stops the
+same way when the area it would drag lies in the alert, cannot scroll and holds
+a button. A custom dialog or a `Modal` is not recognised
+as such an alert.
+
 ### App-owned native alerts on iOS
 
 An app's own alert or action sheet on iOS is modal. While one is open, a quoted

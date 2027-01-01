@@ -238,6 +238,8 @@ import {
   type PlainScrollBand,
   scrollUntilEvidence,
   scrollTargetCovered,
+  areaAtAlert,
+  holdsControl,
   scrollUntilContainer,
   foreignOnBand,
   foreignNodesOnBand,
@@ -838,6 +840,8 @@ const RAISED_OVER: ActResult = {
 const APP_ALERT_SEEN = 'a native alert from the app is in front';
 const APP_ALERT_NEXT =
   'QaReN can retry the Wait once the app closes its alert and the target is visible.';
+const APP_ALERT_SCROLL_NEXT =
+  'Answer the alert in a step before this Scroll, such as a Tap on one of its buttons.';
 // navigation-only mode and a phone answer no dialog, so a plan has no step to add there.
 const startCoveredNext = (line: number, answerable: boolean): string =>
   `A system dialog covers the app, so QaReN could not look for the start text of line ${line}. Answer or close that dialog on the device, then run again.${
@@ -4696,9 +4700,11 @@ async function walkBlockScoped(
       drawnText?: 'cut';
       // A view hides the list: nothing tells whether the target is in it.
       listCovered?: boolean;
+      // The step stopped at the app's own alert.
+      openAlert?: true;
     },
   ): WalkOutcome => {
-    const appAlertMiss =
+    const waitAlertMiss =
       options?.nameAppAlert &&
       !opts.login &&
       item.kind === 'wait' &&
@@ -4710,6 +4716,7 @@ async function walkBlockScoped(
         ? appAlertProven(lineRead.screen)
         : deps.platform === 'ios' && appAlertInFront(lineRead.screen)) &&
       observationUsable(lineRead.timing, deps.now());
+    const appAlertMiss = options?.openAlert || waitAlertMiss;
     const lineScreen = lineRead?.screen;
     const notes = [
       ...new Set(
@@ -5017,7 +5024,12 @@ async function walkBlockScoped(
             ],
         ...(screenshot ? { screenshot } : {}),
         ...lastScreen,
-        ...(appAlertMiss ? { subreason: 'app-alert-in-front', suggestion: APP_ALERT_NEXT } : {}),
+        ...(appAlertMiss
+          ? {
+              subreason: 'app-alert-in-front',
+              suggestion: options?.openAlert ? APP_ALERT_SCROLL_NEXT : APP_ALERT_NEXT,
+            }
+          : {}),
       },
     };
     const operationId = operations.get(item.line);
@@ -9173,8 +9185,16 @@ async function walkBlockScoped(
           // Before blaming the app: a stored selector's miss re-walks, and unresolved text or an
           // expired capture refuses with its own cause, as the loop's end does. A cover is the better cause than
           // a miss of a line that is not walked again, or than unresolved text, whose recovery could press the cover.
-          const unreached = async (reason: string, cover?: ListCover): Promise<WalkOutcome> => {
-            if (replayMiss && (!cover || (replay && !mutationStarted))) {
+          const unreached = async (
+            reason: string,
+            { cover, openAlert }: { cover?: ListCover; openAlert?: true } = {},
+          ): Promise<WalkOutcome> => {
+            // After a sent drag a walk cannot start over, so the alert is the cause, not the stored selector.
+            if (
+              replayMiss &&
+              !(openAlert && attempts > 0) &&
+              (!cover || (replay && !mutationStarted))
+            ) {
               if (cover) sequence.coverWaited = { operation: operationFor(item.line), by: cover };
               throw replayMiss;
             }
@@ -9193,7 +9213,7 @@ async function walkBlockScoped(
                 undefined,
                 false,
                 false,
-                { listCovered: cover !== undefined },
+                { listCovered: cover !== undefined, openAlert },
               ),
               observation.screen,
             );
@@ -9275,6 +9295,17 @@ async function walkBlockScoped(
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
+            // A drag outside the alert's scrolling area lands as a press on whatever the alert has there.
+            if (deps.platform === 'android' && appAlertProven(observation.screen)) {
+              const area = sideways
+                ? ownerNow(observation.screen)
+                : scrollUntilContainer(item.until, observation.screen);
+              const at = areaAtAlert(
+                typeof area === 'string' ? undefined : area,
+                observation.screen,
+              );
+              if (at !== 'scrolls') return await unreached(APP_ALERT_SEEN, { openAlert: true });
+            }
             const cover = look?.rule.blocks?.(observation.screen, lastDrag?.short);
             if (look && cover) {
               if (coverWaitMs < WAIT_BUDGET_MS) {
@@ -9315,7 +9346,7 @@ async function walkBlockScoped(
               if (deps.now() + WAIT_POLL_MS >= until) {
                 scrollBands.set(item.line, { status: 'unreachable' });
                 // Without the await, a miss that unreached throws would skip the catch that re-walks the line.
-                return await unreached(coveredReason(covered.by, attempts), covered.by);
+                return await unreached(coveredReason(covered.by, attempts), { cover: covered.by });
               }
               ({ owner } = unsent);
               await pause(WAIT_POLL_MS);
@@ -9329,7 +9360,8 @@ async function walkBlockScoped(
               continue;
             }
             next ??= await nextDrag(cover);
-            if (typeof next === 'string') return unreached(next);
+            // Without the await, a miss that unreached throws would skip the catch that re-walks the line.
+            if (typeof next === 'string') return await unreached(next);
             const { direction, distance, within, short } = next;
             const row = sideways && next.list;
             let endAtRest: EndAtRest = distance !== undefined;
@@ -10812,6 +10844,31 @@ async function walkBlockScoped(
                   ...receipt
                 } = plainBand;
                 scrollBands.set(item.line, receipt);
+                // A drag in a still area of the app's own alert presses the button it starts on.
+                // An area without a button, such as the message, has none to press.
+                if (
+                  deps.platform === 'android' &&
+                  plainBand.container &&
+                  appAlertProven(before.screen) &&
+                  areaAtAlert(plainBand.container, before.screen) === 'still' &&
+                  holdsControl(plainBand.container, before.screen)
+                ) {
+                  outcome = failed(
+                    item,
+                    attempt,
+                    APP_ALERT_SEEN,
+                    before.screen,
+                    await shoot(item),
+                    undefined,
+                    false,
+                    undefined,
+                    undefined,
+                    false,
+                    false,
+                    { openAlert: true },
+                  );
+                  break;
+                }
                 if (plainBand.status === 'unreachable') {
                   outcome = withCause(
                     failed(

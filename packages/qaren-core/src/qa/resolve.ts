@@ -2353,6 +2353,22 @@ export function scrollUntilContainer(target: Target, read: Screen): Element | un
   return holding && !coveredWithin(last, holding, screen) ? holding : last;
 }
 
+// Where a drag in `area` lands while the app's own Android alert, the last window of the read, is in front.
+export function areaAtAlert(
+  area: Element | undefined,
+  screen: Screen,
+): 'behind' | 'still' | 'scrolls' {
+  const alert = screen.elements.filter(isWindow).at(-1);
+  if (!area || !alert || !ancestorsOf(area).includes(alert)) return 'behind';
+  return reportsNotScrollable(area) ? 'still' : 'scrolls';
+}
+
+export function holdsControl(area: Element, screen: Screen): boolean {
+  return screen.elements.some(
+    (element) => nativeClickability(element) === true && ancestorsOf(element).includes(area),
+  );
+}
+
 // The read that decides a scroll-until drag. A sheet or picker can have a long list of its own over a page whose list
 // Android names last. The drag on the page's list then lands on the sheet's and scrolls it, and only that brings an
 // option Android does not name yet. So the picture takes no room from such a drag, except in two cases where the page's
