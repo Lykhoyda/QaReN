@@ -6202,9 +6202,13 @@ not over the element lies under it or is its own content, so it is no cover.
 Neither are the shapes the element's own SVG icon draws, which iOS lists under the
 icon in frames React does not report. So a view that only iOS lists and that has
 exactly the frame of that icon is no cover either, nor is what it holds. An own
-SVG icon that lets touches through still counts as a cover there. On a page sheet an
-element in the margin, such as a button or one with its own SVG icon, can stay
-covered with nothing over it. A view that lets
+SVG icon that lets touches through still counts as a cover there. On a page sheet, a
+navigator's or one of React Native's own `Modal`, a Wait can fail for an element in full
+view, such as a button or one with its own SVG icon, when its middle is in the margin
+above the drawn keyboard, a strip about 31 pt high; in one test the same button passed
+14 pt higher. There, bring the element above the strip before the Wait with
+`Scroll down until "…"` if it is in a list that scrolls, or close the keyboard first with
+a control in the app. A view that lets
 touches through, or a native one that React does not list, can hide the element and
 the line still passes, when that view spans the app's whole area above the keyboard,
 or when it holds the element whole and iOS lists it before the element. iOS lists the
