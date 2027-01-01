@@ -108,7 +108,8 @@ export type AndroidToast =
     }
   | {
       state: 'unreadable';
-      reason: 'custom' | 'probe-unavailable';
+      // 'late': the look did not wait for it, and a later one brings it.
+      reason: 'custom' | 'probe-unavailable' | 'late';
     };
 
 export function validateAndroidToast(raw: unknown): AndroidToast {
@@ -132,7 +133,7 @@ export function validateAndroidToast(raw: unknown): AndroidToast {
       ...(raw.queuedUnreadable === true ? { queuedUnreadable: true } : {}),
     };
   }
-  if (raw.state === 'unreadable' && (raw.reason === 'custom' || raw.reason === 'probe-unavailable'))
+  if (raw.state === 'unreadable' && (raw.reason === 'custom' || raw.reason === 'late'))
     return { state: 'unreadable', reason: raw.reason };
   return { state: 'unreadable', reason: 'probe-unavailable' };
 }

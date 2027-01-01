@@ -20281,7 +20281,7 @@ fn a_recorded_check_with_a_private_list_names_what_kept_the_clip_back() {
         ),
         (
             r#"{"line":1,"reason":"listed-unread"}"#,
-            "a screen read did not finish at line 1, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead",
+            "a screen or toast read did not finish at line 1, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time, or an Android toast QaReN cannot read, mostly ends the same way, so look at what the run folder holds instead",
         ),
         (r#"{"line":1,"reason":"secure-field"}"#, general),
     ] {
@@ -24025,7 +24025,7 @@ fn a_core_that_does_not_confirm_the_private_list_is_refused_on_the_first_call() 
 }
 
 // Source: AI-799. A pull request run with a list: the core gets it on stdin alone, the plan's public title is masked,
-// and the run remembers that its failing picture must stay out.
+// and a sighting from before the plan is enough for the run to remember that its failing picture must stay out.
 #[test]
 fn a_pr_run_masks_a_listed_text_in_its_title_and_holds_the_failing_picture() {
     let (pr, runner) = pr_run_with_listed_robin("Greet Robin", &[]);
@@ -24086,7 +24086,7 @@ fn pr_run_with_listed_robin(
     script_host_probe(mock, UDID, hosts_absent());
     let stdout = pr_pass_stdout().replace(
         r#""recoveries":0,"#,
-        r#""recoveries":0,"videoPublication":"eligible","nonStrictPublication":"eligible","listed":{"texts":1,"unread":{"line":1}},"#,
+        r#""recoveries":0,"videoPublication":"eligible","nonStrictPublication":"eligible","listed":{"texts":1,"before":true},"#,
     );
     mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
     script_core_identity(mock);

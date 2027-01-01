@@ -8,6 +8,7 @@ import {
   listedSpans,
   type ListedSummary,
   ListedTexts,
+  type ToastAnswer,
 } from './listed-private.js';
 
 export const WITHHOLD_CAUSES = [
@@ -1169,8 +1170,8 @@ export class ObservedPrivacy {
 
   // The project's list of private texts. It joins the masking set; what the screens show of it is kept apart, for the
   // publish decision alone.
-  listTexts(texts: readonly string[]): void {
-    this.listed = texts.length ? new ListedTexts(texts) : undefined;
+  listTexts(texts: readonly string[], now?: () => number): void {
+    this.listed = texts.length ? new ListedTexts(texts, now) : undefined;
   }
 
   get hasListed(): boolean {
@@ -1187,8 +1188,21 @@ export class ObservedPrivacy {
   }
 
   // Every snapshot the runner answered, also one that no read keeps.
-  watchSnapshot(nodes: readonly unknown[], line: number): void {
+  watchSnapshot(nodes: readonly unknown[], line?: number): void {
     this.listed?.snapshot(nodes, line);
+  }
+
+  watchToasts(answer: ToastAnswer, line?: number): void {
+    this.listed?.toasts(answer, line);
+  }
+
+  // Whether a look was answered before its toast was read, and no later answer has brought that toast.
+  get toastReadOut(): boolean {
+    return this.listed?.toastReadOut === true;
+  }
+
+  watchFirstLine(line: number, clipStart: number): void {
+    this.listed?.firstLine(line, clipStart);
   }
 
   listedCause(scope: 'run' | 'window'): ListedCause | undefined {

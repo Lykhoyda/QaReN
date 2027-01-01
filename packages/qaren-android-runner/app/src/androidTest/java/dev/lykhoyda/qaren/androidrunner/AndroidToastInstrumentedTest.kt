@@ -6,6 +6,7 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -27,6 +28,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 // ANDROID_TOAST_V1: verifies HTTP qaReadOnly toast snapshots, real Android pipes, and ICU regex parsing on device.
 @LargeTest
@@ -38,6 +41,7 @@ class AndroidToastInstrumentedTest {
     private lateinit var dispatcher: CommandDispatcher
     private lateinit var server: CommandServer
     private var commandSeq = 0
+    private var looks = 0
 
     @Before
     fun serveTheFixture() {
@@ -71,7 +75,17 @@ class AndroidToastInstrumentedTest {
         sendFixtureCommand(TOAST_ACTION_TEXT, markedWords)
         val shown = awaitToastState("shown", 5_000L)
         assertEquals(markedWords, shown.optString("text"))
-        assertFalse(JSONObject(snapshotOverHttp(includeToast = false)).getJSONObject("data").has("toast"))
+        // A run with a private list asks this way, also on the plain snapshot that hiding the dev menu takes. A read that is
+        // late for its look comes with a later one: here an absence check, which leaves no late read to the next test.
+        for ((id, qa) in listOf("qa-look" to true, "plain-look" to false)) {
+            var toast = JSONObject(snapshotOverHttp("toastBeside", qaReadOnly = qa, id = id)).getJSONObject("data").getString("toast")
+            repeat(50) {
+                if ("late" in toast) toast = JSONObject(snapshotOverHttp("toastBeside", "includeToast"))
+                    .getJSONObject("data").optJSONObject("earlierToasts")?.optString(id, toast) ?: toast
+            }
+            assertEquals(shown.toString(), toast)
+        }
+        assertFalse(JSONObject(snapshotOverHttp()).getJSONObject("data").has("toast"))
 
         sendFixtureCommand(TOAST_ACTION_CANCEL)
         awaitToastState("absent", 6_000L)
@@ -82,6 +96,137 @@ class AndroidToastInstrumentedTest {
 
         sendFixtureCommand(TOAST_ACTION_CANCEL)
         awaitToastState("absent", 6_000L)
+    }
+
+    // Source: the README's promises that only a list asks for the toast on every screen read, that it makes no step wait
+    // for one, that a later screen read can bring one that was late, and that a clip without a listed text goes in.
+    @Test
+    fun aSnapshotAnswersWhileTheToastReadBesideItHangsAndOnAQuietScreenNoReadFails() {
+        val opened = AtomicInteger()
+        val androidsDump = dispatcher.toastDump
+        val dump = {
+            opened.incrementAndGet()
+            androidsDump()
+        }
+        dispatcher.toastDump = dump
+        val brought = HashMap<String, String>()
+        fun look(vararg ask: String, qaReadOnly: Boolean = true, id: String = newLook()): JSONObject {
+            val data = JSONObject(snapshotOverHttp(*ask, qaReadOnly = qaReadOnly, id = id)).getJSONObject("data")
+            data.optJSONObject("earlierToasts")?.let { earlier ->
+                for (late in earlier.keys()) {
+                    assertNull("$late was brought twice", brought.put(late, earlier.getJSONObject(late).toString()))
+                }
+            }
+            return data
+        }
+        fun lateLook(id: String, qaReadOnly: Boolean, openedAfterMs: Long) {
+            val released = CountDownLatch(1)
+            dispatcher.toastDump = {
+                released.await()
+                dump()
+            }
+            val started = SystemClock.uptimeMillis()
+            try {
+                val data = look("toastBeside", qaReadOnly = qaReadOnly, id = id)
+                assertTrue(data.getJSONArray("nodes").length() > 0)
+                assertEquals("late", data.getJSONObject("toast").optString("reason"))
+                SystemClock.sleep(maxOf(0L, started + openedAfterMs - SystemClock.uptimeMillis()))
+            } finally {
+                released.countDown()
+                dispatcher.toastDump = dump
+            }
+        }
+        // A read beside the look can open the queue after the answer, but its thread runs by then.
+        fun opensSince(before: Int): Int {
+            val deadline = SystemClock.uptimeMillis() + 5_000L
+            while (Thread.getAllStackTraces().keys.any { it.name.startsWith("qaren-toast") }) {
+                assertTrue("A toast read is still out", SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(1L)
+            }
+            return opened.get() - before
+        }
+        for (qaReadOnly in listOf(true, false)) {
+            val before = opened.get()
+            assertFalse(look(qaReadOnly = qaReadOnly).has("toast"))
+            assertEquals(0, opensSince(before))
+            // The count does see a read that no answer shows.
+            ToastProbe.beside("extra", testPackage, dispatcher.toastDump)
+            assertFalse(look(qaReadOnly = qaReadOnly).has("toast"))
+            assertEquals(1, opensSince(before))
+        }
+        val beforeLate = opened.get()
+        lateLook("opened-soon", qaReadOnly = true, openedAfterMs = 0L)
+        // A short toast of this look would be gone by then, so the empty queue says nothing about the look.
+        lateLook("opened-after-a-toast", qaReadOnly = false, openedAfterMs = 2_000L)
+        assertEquals(2, opensSince(beforeLate))
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        // An absence check asks for both and is answered with the toast it waited for.
+        while (brought.size < 2 && SystemClock.uptimeMillis() < deadline) {
+            val before = opened.get()
+            val data = look("toastBeside", "includeToast")
+            assertEquals("absent", data.getJSONObject("toast").optString("state"))
+            assertFalse(data.has("toastStale"))
+            assertEquals(1, opensSince(before))
+        }
+        assertEquals(
+            mapOf(
+                "opened-soon" to """{"state":"absent"}""",
+                "opened-after-a-toast" to """{"state":"unreadable","reason":"probe-unavailable"}""",
+            ),
+            brought,
+        )
+
+        val absent = """{"state":"absent"}"""
+        val late = """{"state":"unreadable","reason":"late"}"""
+        // What was found but an empty queue. A late result may come with a look up to 5 s later, and is null without one.
+        fun notAbsent(answers: Map<String, String>): Map<String, String?> {
+            val until = SystemClock.uptimeMillis() + 5_000L
+            return answers.mapValues { (id, toast) ->
+                while (toast == late && id !in brought && SystemClock.uptimeMillis() < until) look("toastBeside", "includeToast")
+                if (toast == late) brought[id] else toast
+            }.filterValues { it != absent }
+        }
+        val quiet = List(QUIET_LOOKS) { newLook() }.associateWith { look("toastBeside", id = it).getString("toast") }
+        val lateReads = "${quiet.values.count { it == late }} of $QUIET_LOOKS"
+        instrumentation.sendStatus(0, Bundle().apply { putString("late toast reads", lateReads) })
+        assertEquals(emptyMap<String, String?>(), notAbsent(quiet))
+        // An unreadable late result and one that never comes do show.
+        val control = listOf("opened-soon", "opened-after-a-toast", "never-brought").associateWith { late }
+        assertEquals(setOf("opened-after-a-toast", "never-brought"), notAbsent(control).keys)
+    }
+
+    // Source: the README's promises that a queue which comes more than 1.5 s after its screen read began counts as unread,
+    // and that the list changes no verdict.
+    @Test
+    fun anAbsenceCheckIsAnsweredWithTheSameToastAndToldOnlyWithAListThatTheQueueCameTooLate() {
+        val dump = dispatcher.toastDump
+        val getChild = dispatcher.childGetter
+        fun answer(vararg ask: String): Pair<String, Boolean> =
+            JSONObject(snapshotOverHttp(*ask)).getJSONObject("data").run { getString("toast") to has("toastStale") }
+        val absent = """{"state":"absent"}"""
+        assertEquals(absent to false, answer("includeToast", "toastBeside"))
+        val slow = mapOf(
+            "queue" to { dispatcher.toastDump = { SystemClock.sleep(2_000L); dump() } },
+            "screen" to {
+                val waits = AtomicInteger()
+                dispatcher.childGetter = { parent, index ->
+                    if (waits.getAndIncrement() == 0) SystemClock.sleep(2_000L)
+                    getChild(parent, index)
+                }
+            },
+        )
+        for ((what, slowDown) in slow) {
+            for (list in listOf(true, false)) {
+                slowDown()
+                try {
+                    val ask = if (list) arrayOf("includeToast", "toastBeside") else arrayOf("includeToast")
+                    assertEquals("A slow $what", absent to list, answer(*ask))
+                } finally {
+                    dispatcher.toastDump = dump
+                    dispatcher.childGetter = getChild
+                }
+            }
+        }
     }
 
     @Test
@@ -156,7 +301,7 @@ class AndroidToastInstrumentedTest {
         val deadline = SystemClock.uptimeMillis() + budgetMs
         var last = JSONObject()
         while (SystemClock.uptimeMillis() < deadline) {
-            last = JSONObject(snapshotOverHttp()).getJSONObject("data").getJSONObject("toast")
+            last = JSONObject(snapshotOverHttp("includeToast")).getJSONObject("data").getJSONObject("toast")
             if (last.optString("state") == expected) return last
             SystemClock.sleep(100)
         }
@@ -164,12 +309,16 @@ class AndroidToastInstrumentedTest {
         return last
     }
 
-    private fun snapshotOverHttp(includeToast: Boolean = true): String {
+    private fun newLook() = "look-${++looks}"
+
+    // `ask`: the fields that ask for the toast.
+    private fun snapshotOverHttp(vararg ask: String, qaReadOnly: Boolean = true, id: String = newLook()): String {
         val body = JSONObject()
             .put("command", "snapshot")
+            .put("commandId", id)
             .put("appBundleId", testPackage)
-            .put("qaReadOnly", true)
-            .apply { if (includeToast) put("includeToast", true) }
+            .put("qaReadOnly", qaReadOnly)
+            .apply { ask.forEach { put(it, true) } }
             .toString().toByteArray(Charsets.UTF_8)
         val head = "POST /command HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json; charset=UTF-8\r\n" +
             "Authorization: Bearer $CAPABILITY\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
@@ -189,5 +338,6 @@ class AndroidToastInstrumentedTest {
 
     private companion object {
         const val CAPABILITY = "android-toast-test"
+        const val QUIET_LOOKS = 300
     }
 }

@@ -1,5 +1,5 @@
 import { readerFetch, recordDecoded } from './reader-fetch.js';
-import { noteSnapshotReply } from './snapshot-observer.js';
+import { nextMoment, noteSnapshotReply, snapshotsObserved } from './snapshot-observer.js';
 import { prepareReader } from '../qa/fixture/keys.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
@@ -2263,12 +2263,13 @@ interface KeyboardSend {
 
 async function sendCommandOnce(
   hostPort: number,
-  body: { command?: unknown; commandId?: string },
+  body: { command?: unknown; commandId?: string; toastBeside?: unknown },
   timeoutMs: number,
   qaContext?: QaDispatchContext,
   keyboard?: KeyboardSend,
   resend = false,
 ): Promise<RunnerResponse> {
+  const asked = body.toastBeside === true ? nextMoment() : undefined;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let resp: Response;
@@ -2327,7 +2328,7 @@ async function sendCommandOnce(
     clearTimeout(timer);
   }
   recordDecoded(body, parsed);
-  noteSnapshotReply(parsed);
+  noteSnapshotReply(parsed, asked, body.commandId);
   // GH #383: mirror the iOS /command v-stamp check — a runner hot-swapped to an
   // incompatible wire protocol mid-session is caught here (the reuse gate only
   // runs at start). runAndroid's catch maps this BEFORE isAndroidConnectionFailure.
@@ -2381,15 +2382,18 @@ export function withSingleNativeRead<T>(operation: () => Promise<T>): Promise<T>
 }
 
 async function postCommandWithRecovery(
-  body: {
-    command?: unknown;
-    keyboardWaitMs?: unknown;
-  },
+  requested: { command?: unknown; keyboardWaitMs?: unknown; labelProvenance?: unknown },
   qaContext?: QaDispatchContext,
   resend = false,
 ): Promise<{ resp: RunnerResponse; recovery?: TransportRecovery }> {
   const state = runnerState;
   if (!state) throw new Error('qaren-android-runner not started');
+  // A run with a private list reads the toast with every snapshot, whoever takes it. Its caller gets a toast only when it
+  // asked for one itself, and the snapshot waits for none that it did not ask for, so the list changes no check. Where a
+  // caller asked, the reader reads no second one and only adds what it found late for older looks.
+  const listed =
+    requested.command === 'snapshot' && !requested.labelProvenance && snapshotsObserved();
+  const body = listed ? { ...requested, toastBeside: true } : requested;
   const commandId = generateCommandId();
   const timeoutMs = commandTimeoutMs(body);
   try {
@@ -2405,6 +2409,8 @@ async function postCommandWithRecovery(
     };
   } catch (err) {
     throwIfCancelled();
+    // The runner's journal keeps no snapshot, so the toast of a lost reply is gone.
+    if (listed) noteSnapshotReply(undefined, nextMoment());
     if (err instanceof QaDispatchError) throw err;
     const message = err instanceof Error ? err.message : String(err);
     if (!isAmbiguousTransportFailure(message)) throw err;
@@ -3626,7 +3632,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }
             : {}),
-          ...(qaReadOnly && Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
+          ...(qaReadOnly && args.includeToast === true && Object.hasOwn(data, 'toast')
+            ? { toast: data.toast }
+            : {}),
         },
         { meta: { snapshotVerdict, ...recoveryMeta } },
       );

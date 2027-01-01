@@ -826,7 +826,7 @@ refuses a file that carries one with the general refusal of that release:
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
 | `installedApp` (`screenContent`, `interaction`, `navigationTargets`) | 2.7.0 |
 | `keepBlocksLocal` | 2.7.0 |
-| `privateOnScreen` (`texts`) | 2.7.0 |
+| `privateOnScreen` (`texts`) | 2.8.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -2949,8 +2949,9 @@ has no pull request record. A recorded check can leave these files in the run di
   a login replay before the first plan step passes, no earlier than the first frame
   recorded after that replay) and ending at the last row, or one second later when
   `video_end_picture` applies. After such a replay it lasts at least one second,
-  and it can be a plan line's own screenshot, as `video_frame_not_held` says. This is
-  the only file the receipt names.
+  and it can be a plan line's own screenshot, as `video_frame_not_held` says. A
+  [listed text](#private-texts-on-screen) seen before the plan has the same effect as
+  such a replay, with admission as its end. This is the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
 - `media/raw.mov` (iOS) or `media/raw.mp4` (Android): the raw capture, kept
@@ -2979,8 +2980,9 @@ The receipt's `outcomes` gains these keys:
   window. When the recording ended before the copy's start, the whole copy shows the
   last recorded frame, held still, and this line says where the recording ended and
   where the copy starts, both measured from the recording's start. That frame can be
-  from before admission, but never from before the end of a login replay. After such a
-  replay, a copy whose window is shorter than one second holds its last frame until it
+  from before admission, but never from before the end of a login replay, and never when
+  a listed text showed before the plan. After such a
+  replay or text, a copy whose window is shorter than one second holds its last frame until it
   is one second long, and this line says how short the window was.
 - `video_end_picture` (iOS): only when the trimmed copy's last frame was not
   proven to show the last plan line's screen. The simulator's recorder can drop
@@ -2988,25 +2990,31 @@ The receipt's `outcomes` gains these keys:
   own screenshot, and this line names the plan line, or says that QaReN could not
   add the picture. The two pictures are compared by brightness; the Dynamic Island
   is left out, because only the video shows it. A line without a kept screenshot,
-  because it was withheld or never taken, is not compared, and no earlier line's
-  screenshot is used instead; so a receipt without `video_end_picture` does not
+  because it was withheld or never taken, is not compared, and neither is a failing
+  line whose picture a [listed text](#private-texts-on-screen) keeps back. No earlier
+  line's screenshot is used instead; so a receipt without `video_end_picture` does not
   prove how the copy ends.
-- `video_late_start`: only after such a login replay. The recorder wrote no frame
-  between the end of the replay and the trimmed copy's usual start, so the copy
+- `video_late_start`: only after such a login replay, or a listed text from before the
+  plan; for that text, read admission for the end of the replay here and in the next
+  entry. The recorder wrote no frame between the end of the replay and the trimmed
+  copy's usual start, so the copy
   starts at the first later frame. A frame from before the end can still show the
-  login screen, so it is never shown, and a screen that stayed still after the
-  login is missing from the copy until its first change. This line gives both
+  login screen or the listed text, so it is never shown, and a screen that stayed still
+  after that is missing from the copy until its first change. This line gives both
   moments, measured from the recording's start, and appears only when there is a copy.
-- `video_frame_not_held`: such a login replay came first and QaReN found no frame
+- `video_frame_not_held`: such a login replay or text came first and QaReN found no frame
   recorded between its end and the last row, as when the plan only checks a
   still screen. The same holds when the last row ended sooner after the replay than
   the recorder took to start: a later frame can then come from after that row, and
-  this line says so. The last recorded frame can still show the login screen, so it is
-  not shown. The copy is then one second of the first plan line's own screenshot
+  this line says so. The last recorded frame can still show the login screen or the
+  listed text, so it is not shown. The copy is then one second of the first plan line's
+  own screenshot
   that was taken wholly after the replay, and this line names the plan line. A
   screenshot is used only when the run's [video verdict](#video-publication) is
-  eligible and the row's timing proves when it was taken. Without one, the status is
-  `unavailable` with `videoReason` `no-frame-after-login`. When QaReN could not read
+  eligible, the row's timing proves when it was taken and no listed text keeps it back.
+  Without one, the status is
+  `unavailable` with `videoReason` `no-frame-after-login`, or `no-admitted-frame` for a
+  listed text. When QaReN could not read
   the recording's frame times, this line says so, no screenshot is used and the reason
   is `trim-failed`, as it is when the screenshot could not be made into a clip.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
@@ -5435,12 +5443,13 @@ response adds after the check passed is outside what one check can prove.
 On Android, a native toast (`Toast` / `ToastAndroid`, unlike a banner or snackbar
 drawn inside the app's own window) uses a non-touchable window that Android omits
 from the accessibility window list, so a literal `✓ "…"` check and a `Wait for "…"`
-do not read it. For `✓ "…" is not on screen` (and only on those absence-check
-reads; taps, waits, scrolls and other steps do not read toasts), the Android
-runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads
-Android's notification toast queue for the app under test. On Android 11 and
-newer, when the app targets Android 11 (API 30) or higher and its front text
-toast carries the
+do not see it. Only an absence check, `✓ "…" is not on screen`, judges a toast: for it
+the Android runner (`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also
+reads Android's notification toast queue for the app under test. The verdict of a tap,
+a wait, a scroll or any other step never depends on a toast. With a
+[private list](#private-texts-on-screen) set, QaReN reads that queue on every step, and
+what it finds there decides only what is published. On Android 11 and newer, when the
+app targets Android 11 (API 30) or higher and its front text toast carries the
 quoted words in its first two lines (with unseen characters dropped as above), the
 target counts as present (`in a toast`): the check never passes while that toast
 remains active, and fails with
@@ -6853,8 +6862,8 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 | `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
-| `listed-private` | A text from the project's `privateOnScreen` list was on a screen of the clip. Pictures of steps are still taken. | Publish without a clip, or show test data on that screen; see [Private texts on screen](#private-texts-on-screen). |
-| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish, so a listed text may have been missed. | Run the check again. When a Wait or a block's start ran out its time there, that mostly ends the same way: look at what the run folder holds instead. See [Private texts on screen](#private-texts-on-screen). |
+| `listed-private` | A text from the project's `privateOnScreen` list was on a screen of the clip, or in an Android toast of the app. Pictures of steps are still taken. | Publish without a clip, or show test data on that screen; see [Private texts on screen](#private-texts-on-screen). |
+| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish or an Android toast could not be read, so a listed text may have been missed. | Run the check again. When a Wait or a block's start ran out its time there, or the app showed a toast QaReN cannot read, that mostly ends the same way: look at what the run folder holds instead. See [Private texts on screen](#private-texts-on-screen). |
 | `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
@@ -11369,7 +11378,9 @@ is one second of the first plan line's screenshot taken after that boundary, as
 [`video_frame_not_held`](#record-a-check) says, and without such a screenshot there is no
 copy. A copy after a login replay lasts at least one second. Nothing before admission is published either, with one exception:
 when the recording ended before the copy starts, the copy shows the last recorded
-frame, which can be from before admission.
+frame, which can be from before admission. That exception ends when a
+[listed text](#private-texts-on-screen) showed before the plan: the rules for a login
+replay then apply, with admission as the boundary.
 Sensitive observations from admission onwards withhold it. The uploaded copy
 ends at the conservative last-row offset, which can precede that row's recorded
 frame by the recorder-start delay, so device session closing after the walk never
@@ -11506,11 +11517,27 @@ What a listed text does in a run:
 - Seen on a screen QaReN reads during the clip, it keeps the clip out of the pull
   request (`listed-private`). A screen read that does not finish during the clip does
   the same (`listed-unread`). A snapshot that QaReN takes again, or takes while it hides the
-  dev menu or closes a keyboard, counts when it shows a listed text. Of the snapshots
-  from before the plan's first line only the newest counts, at that line: the clip can start
-  on that screen.
-- Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
-  failing step out of the pull request too.
+  dev menu or closes a keyboard, counts when it shows a listed text. A snapshot from before
+  the plan's first line counts at that line if QaReN took it after the app was admitted, or
+  if it is the newest one: the clip can show that screen.
+- Seen only earlier than that, on a screen or in a toast, it does not keep the clip back by
+  itself, but the recording can still hold a frame of it. So the clip then shows only frames
+  recorded after the app was admitted. If the recorder wrote none, the clip is one second of
+  a plan line's own picture, or there is no clip. A toast QaReN could not read before the
+  plan does the same.
+- On Android, a text in a toast of the app counts like a text on the screen. With a list set,
+  QaReN reads the app's toasts with every snapshot it takes, also while it hides the dev menu.
+  A toast that waits behind another one counts too, and so do words that Android cuts off at
+  the end of a long toast. A toast QaReN cannot read counts as a read that did not finish: a
+  toast with a custom view, any toast on Android 10 or older or in an app that targets API 29
+  or lower, a toast queue that could not be read, and a snapshot whose answer was lost or
+  refused, also when QaReN takes it again.
+- Android stops reporting a toast before it has faded out. So a toast from before the plan's
+  first line, or from before a saved login ended, still counts when the clip starts within
+  half a second after QaReN's first read without it.
+- Seen anywhere in the run or before the plan, or with any unfinished read, it keeps the
+  picture of the failing step out of the pull request too. The clip does not show that
+  picture either.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
   the questions sent to Jev. When a word or value around it is also private because of a
   runtime input or a typed password, that word or value is masked whole.
@@ -11519,8 +11546,9 @@ What a listed text does in a run:
   "Robin" loses that word.
 - The verdict, the pictures of steps in the run folder, the proof of a Tap and what a
   check finds stay the same. `✓ "Welcome, Robin"` still passes on that screen.
-- `ledger.json` keeps the number of listed texts and the plan lines where one was first
-  seen or a read first failed, never a text. During a saved login that is the plan line the
+- `ledger.json` keeps the number of listed texts, whether one or an unreadable toast came
+  before the plan, and the plan lines where one was first seen or a read first failed,
+  never a text. During a saved login that is the plan line the
   login interrupted.
 
 A text matches in any letter case, and any run of spaces counts as one space. `Weiß`
@@ -11563,7 +11591,8 @@ What stays unprotected:
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
   than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s. With
   `check --pace`, a listed text that shows and goes only while QaReN holds a screen can be
-  in the clip unseen.
+  in the clip unseen. That includes a toast, which QaReN reads once for each screen read: a
+  short one stays for about 2 s.
 - On iOS, a name that is drawn but missing from the phone's accessibility information: a Text
   with a different accessibility label, inside a parent with its own label, or hidden from
   accessibility. In check runs on Android 16, QaReN saw the name in each of these cases and
@@ -11573,10 +11602,10 @@ What stays unprotected:
 - A name in the missing part of a snapshot that came back unfinished and was taken again.
 - A name inside a picture.
 - A name split over several views, such as one view per letter.
-- System banners, other apps, keyboard suggestions, and web pages whose text the phone does
-  not report. On Android also a text that shows dimmed behind the app's own open modal. On
-  iOS and Android, a text that shows dimmed behind a system dialog, such as a permission
-  prompt.
+- System banners, other apps and their toasts, keyboard suggestions, and web pages whose text
+  the phone does not report. On Android also a text that shows dimmed behind the app's own
+  open modal. On iOS and Android, a text that shows dimmed behind a system dialog, such as a
+  permission prompt.
 - Recordings and pictures in the run folder on your computer: the list stops publishing,
   not recording.
 - The config file, the plan file and the app's own logs.
@@ -11593,7 +11622,14 @@ What the list costs:
 - A listed word that only a screen reader speaks, such as the name of a tab bar, also keeps
   the clip back.
 - One screen read that does not finish keeps the clip back, even when no listed text was
-  on screen.
+  on screen. On Android, so does one toast that QaReN cannot read, whatever it says.
+- On Android, QaReN reads the toasts while it reads the screen, and the list makes no step wait
+  for them. Android's toast queue often takes longer to read than a small screen, and then a
+  later screen read can bring the toast. When one is still missing after the last step, QaReN
+  looks once more, for 2 s at most. It leaves that look out when `QAREN_WALK_SECONDS` or
+  `QAREN_STEP_SECONDS` leaves the run less than 32 s, and the clip then stays back. A toast
+  that no read brings counts as unread, and so does a queue that comes more than 1.5 s after
+  that screen read began.
 - A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
   cuts off. With a list set, the clip, the saved blocks and the picture of the failing step
   of such a run mostly stay out of the pull request, even when no listed text was shown. The

@@ -239,7 +239,7 @@ impl WithholdCause {
             Self::RequestFixture => "the run answers app requests from fixture files",
             Self::ListedPrivate => "a text from this project's private list was on screen",
             Self::ListedUnread => {
-                "a screen read did not finish, so QaReN cannot rule out a listed text"
+                "a screen or toast read did not finish, so QaReN cannot rule out a listed text"
             }
         }
     }
@@ -341,10 +341,21 @@ pub struct MediaWithheld {
 #[serde(deny_unknown_fields)]
 pub struct ListedReads {
     pub texts: usize,
+    // A listed text or an unreadable toast showed before the plan began, so a frame from before admission can still show it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<ListedSeen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<ListedUnread>,
+}
+
+impl ListedReads {
+    // The failing step's picture is taken after its last read, so one sighting or one unfinished read anywhere in the
+    // run or its setup keeps it out of the pull request.
+    pub fn holds_failing_picture(&self) -> bool {
+        self.before || self.seen.is_some() || self.unread.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2072,13 +2083,11 @@ impl Ledger {
         }
     }
 
-    // The failing step's picture is taken after its last read, so one sighting or one unfinished read anywhere in the
-    // run keeps it out of the pull request.
     pub fn holds_failing_picture(&self, texts: usize) -> bool {
         texts > 0
             && self
                 .applied_list(texts)
-                .is_none_or(|listed| listed.seen.is_some() || listed.unread.is_some())
+                .is_none_or(ListedReads::holds_failing_picture)
     }
 
     pub fn refused_step(&self) -> Option<u64> {

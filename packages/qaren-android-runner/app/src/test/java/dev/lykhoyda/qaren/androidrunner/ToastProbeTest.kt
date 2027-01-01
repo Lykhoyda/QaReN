@@ -8,8 +8,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.SequenceInputStream
 import java.nio.channels.Channels
 import java.nio.channels.Pipe
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -105,6 +111,137 @@ class ToastProbeTest {
             ToastProbe.State.Pending("Tulip total"),
             ToastProbe.evaluate(app, ToastProbe.parseToastQueue(queuedBehindOther)),
         )
+    }
+
+    private val head = "Current Notification Manager state:\n"
+    private val tulip = "$head  Toast Queue:\n    TextToastRecord{abc 1:$app/u0a1 isSystemToast=false token=b@1 " +
+        "text=Tulip total duration=1}\n  \n  Notification List:\n"
+    private val shown = ToastProbe.State.Shown("Tulip total")
+    private val late = ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.LATE)
+    private val refused = ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.PROBE_UNAVAILABLE)
+
+    // Thread.getAllStackTraces leaves out a thread that ends during the call and the one it has just started, so it can
+    // say that no read is out while one is.
+    private fun reads(name: String = "qaren-toast"): Int {
+        val threads = arrayOfNulls<Thread>(64)
+        Thread.enumerate(threads)
+        return threads.count { it?.name?.startsWith(name) == true }
+    }
+
+    private fun awaitNoReads(name: String = "qaren-toast") {
+        while (reads(name) > 0) Thread.sleep(1L)
+    }
+
+    // Source: the README's promises that the list makes no step wait for a toast, and that a later screen read brings one
+    // that was late. At most four reads are out at once.
+    @Test(timeout = 20_000L)
+    fun readsBesideTheLooksNeverMakeOneWaitNorPileUpAndTellTheNextLookOnceWhatTheyFoundLate() {
+        // A dump that hangs before its first byte, or after the toasts.
+        for (hangsFirst in listOf(true, false)) {
+            val released = CountDownLatch(1)
+            val opened = AtomicInteger()
+            val started = System.nanoTime()
+            val looks = List(12) { look ->
+                ToastProbe.beside("$look", app) {
+                    opened.incrementAndGet()
+                    val hang = object : InputStream() {
+                        override fun read(): Int = -1.also { released.await() }
+                    }
+                    if (hangsFirst) SequenceInputStream(hang, tulip.byteInputStream())
+                    else SequenceInputStream(tulip.byteInputStream(), hang)
+                }.also { if (!hangsFirst) awaitNoReads("qaren-toast-beside") }
+            }
+            val answers = looks.map { it() }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertTrue("The looks waited ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue("${reads()} threads for ${looks.size} looks", reads() <= 8)
+            released.countDown()
+            awaitNoReads()
+            val inTime = if (hangsFirst) late else shown
+            assertEquals(List(4) { inTime } + List(8) { refused }, answers)
+            assertEquals(4, opened.get())
+
+            val found = if (hangsFirst) listOf("0", "1", "2", "3").associateWith { shown } else emptyMap()
+            assertEquals(found, ToastProbe.foundLate())
+            assertEquals(emptyMap<String, ToastProbe.State>(), ToastProbe.foundLate())
+            val next = ToastProbe.beside("next", app) { head.byteInputStream() }
+            awaitNoReads()
+            assertEquals(ToastProbe.State.Absent, next())
+        }
+    }
+
+    // Source: a read that did not finish counts as unread. A short toast is gone after two seconds, so a queue that opens
+    // that late says nothing about the look. The dump is still read to its end, or Android 9 and older break.
+    @Test(timeout = 20_000L)
+    fun aQueueThatOpensAfterTheToastOfItsLookCanBeGoneIsUnreadHoweverItsResultArrives() {
+        val ended = AtomicInteger()
+        val slow = {
+            Thread.sleep(2_000L)
+            object : FilterInputStream(head.byteInputStream()) {
+                override fun close() {
+                    if (read() < 0) ended.incrementAndGet()
+                    super.close()
+                }
+            }
+        }
+        val asked = ToastProbe.beside("asked-early", app, slow)
+        val direct = ToastProbe.beside("asked-late", app, slow)
+        assertEquals(late, asked())
+        awaitNoReads()
+        assertEquals(refused, direct())
+        assertEquals(mapOf("asked-early" to refused), ToastProbe.foundLate())
+        assertEquals(2, ended.get())
+    }
+
+    // Source: the README's promises that a queue which comes more than 1.5 s after its screen read began counts as unread,
+    // and that the list changes no verdict: the check judges by the same toast, with a list and without one.
+    @Test(timeout = 20_000L)
+    fun anAbsenceCheckKeepsTheToastItWaitedForAndTellsWhenItsQueueCameTooLateForTheLook() {
+        fun waited(listedSince: Long?, dump: String = head, opensAfterMs: Long = 0L) =
+            ToastProbe.waited(app, listedSince) { Thread.sleep(opensAfterMs); dump.byteInputStream() }
+        val none = ToastProbe.State.Absent
+        assertEquals(ToastProbe.Waited(none, stale = false), waited(System.nanoTime()))
+        assertEquals(ToastProbe.Waited(none, stale = true), waited(System.nanoTime(), opensAfterMs = 2_000L))
+        // The queue opens at once, after a screen that took two seconds.
+        val slowScreen = System.nanoTime() - 2_000_000_000L
+        assertEquals(ToastProbe.Waited(none, stale = true), waited(slowScreen))
+        assertEquals(ToastProbe.Waited(shown, stale = true), waited(slowScreen, tulip))
+        assertEquals(ToastProbe.Waited(none, stale = false), waited(null))
+    }
+
+    // Source: at most four reads are out at once, and each late one is told once, also when looks come together.
+    @Test(timeout = 60_000L)
+    fun looksThatComeTogetherTakeFourPlacesAndTellEachLateToastOnce() {
+        val callers = Executors.newFixedThreadPool(8)
+        // They spin at the gate: a CyclicBarrier wakes one after another, too far apart to meet in the short lock.
+        fun <T> together(call: (Int) -> T): List<T> {
+            val arrived = AtomicInteger()
+            fun await() {
+                arrived.incrementAndGet()
+                while (arrived.get() < 8) Thread.onSpinWait()
+            }
+            return List(8) { callers.submit(Callable { await(); call(it) }) }.map { it.get() }
+        }
+        try {
+            repeat(ROUNDS) { round ->
+                val released = CountDownLatch(1)
+                val answers = together { look ->
+                    ToastProbe.beside("$look", app) {
+                        released.await()
+                        tulip.byteInputStream()
+                    }()
+                }
+                released.countDown()
+                awaitNoReads()
+                assertEquals("round $round", 4, answers.count { it == late })
+                assertEquals("round $round", 4, answers.count { it == refused })
+                val told = together { ToastProbe.foundLate() }.flatMap { it.entries }.map { it.key to it.value }
+                val expected = answers.indices.filter { answers[it] == late }.map { "$it" to shown }
+                assertEquals("round $round", expected, told.sortedBy { it.first })
+            }
+        } finally {
+            callers.shutdownNow()
+        }
     }
 
     @Test
@@ -219,5 +356,9 @@ class ToastProbeTest {
             ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.PROBE_UNAVAILABLE),
             ToastProbe.evaluate(app, ToastProbe.parseToastQueue(malformed)),
         )
+    }
+
+    private companion object {
+        const val ROUNDS = 200
     }
 }

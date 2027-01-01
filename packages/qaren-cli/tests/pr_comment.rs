@@ -936,12 +936,12 @@ fn a_held_clip_and_picture_say_why_by_cause_and_line() {
         (
             VideoPublication::WithheldPrivacy,
             serde_json::json!({"reason": "listed-unread", "line": 2}),
-            "a screen read did not finish at line 2, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead.",
+            "a screen or toast read did not finish at line 2, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time, or an Android toast QaReN cannot read, mostly ends the same way, so look at what the run folder holds instead.",
         ),
         (
             VideoPublication::Unknown,
             serde_json::json!({"reason": "listed-unread", "line": 3}),
-            "a screen read did not finish at line 3, so QaReN cannot rule out a listed text (listed-unread).",
+            "a screen or toast read did not finish at line 3, so QaReN cannot rule out a listed text (listed-unread).",
         ),
     ] {
         let mut ledger = failing_ledger();

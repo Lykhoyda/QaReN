@@ -32,6 +32,7 @@ import androidx.test.uiautomator.Until
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.max
@@ -180,6 +181,13 @@ class CommandDispatcher(
                 return error("INVALID_ARGUMENT", "platformPresence needs a QA snapshot with a positive integer presenceBudgetMs")
             }
         }
+        // A run with a private list asks for the toast this way. Waiting for it would take the time of the caller's step.
+        // An absence check waits for a toast of its own, so there is no second read beside it.
+        val listed = command == "snapshot" && cmd.optBoolean("toastBeside", false)
+        val listedSince = if (listed) System.nanoTime() else null
+        val toastBeside = appPackage
+            ?.takeIf { listed && !cmd.optBoolean("includeToast", false) }
+            ?.let { ToastProbe.beside(cmd.optString("commandId"), it, toastDump) }
         if (cmd.optBoolean("qaReadOnly", false)) {
             val front = appPackage
                 ?.takeIf {
@@ -231,6 +239,7 @@ class CommandDispatcher(
                         appPackage!!,
                         if (cmd.has("platformPresence")) cmd.getInt("presenceBudgetMs") else null,
                         includeToast = cmd.optBoolean("includeToast", false),
+                        listedSince = listedSince,
                     )
                 }
             } else {
@@ -274,6 +283,11 @@ class CommandDispatcher(
             // The runner exposes `findText` only as an opt-in fast-path for existence checks.
             else -> return error("UNSUPPORTED_COMMAND", "Unsupported Android runner command: $command")
         } }
+        if (listed) {
+            val earlier = ToastProbe.foundLate()
+            if (earlier.isNotEmpty()) data.put("earlierToasts", JSONObject(earlier.mapValues { toastJson(it.value) }))
+            toastBeside?.let { data.put("toast", toastJson(it())) }
+        }
 
         return JSONObject().put("ok", true).put("data", data)
     }
@@ -747,6 +761,7 @@ class CommandDispatcher(
         appPackage: String,
         presenceBudgetMs: Int?,
         includeToast: Boolean = false,
+        listedSince: Long? = null,
     ): JSONObject {
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
@@ -792,7 +807,11 @@ class CommandDispatcher(
                 .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
-                    if (includeToast) put("toast", toastJson(readToast(appPackage)))
+                    if (includeToast) {
+                        val waited = ToastProbe.waited(appPackage, listedSince, toastDump)
+                        put("toast", toastJson(waited.toast))
+                        if (waited.stale) put("toastStale", true)
+                    }
                     QaHierarchy.statusBarBottom(windows, appPackage, displayBounds())?.let { put("statusBarBottom", it) }
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
@@ -826,17 +845,9 @@ class CommandDispatcher(
     internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
     internal var beforeQaReadStage: ((String) -> Unit)? = null
     internal var sampleNanoTime: () -> Long = System::nanoTime
-    private fun readToast(appPackage: String): ToastProbe.State {
-        val queue = try {
-            val fd = instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP)
-            ToastProbe.readNotificationHeader(
-                ParcelFileDescriptor.AutoCloseInputStream(fd),
-                ToastProbe.READ_BUDGET_MS,
-            )?.let(ToastProbe::parseToastQueue)
-        } catch (_: Exception) {
-            null
-        }
-        return ToastProbe.evaluate(appPackage, queue)
+    // Instrumented tests replace it to count the reads and to hold one open.
+    internal var toastDump: () -> InputStream = {
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP))
     }
 
     private fun toastJson(state: ToastProbe.State): JSONObject = when (state) {
