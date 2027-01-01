@@ -468,6 +468,66 @@ test('a cut list holds a field tap until the unnamed view is gone, and passes a 
   assert.deepEqual(open.actions, [`fill ${ref(clear, 'lab-field')} Milk`], open.reason);
 });
 
+// The bug: a view that had faded when iOS cut the list short held nothing, and the read before the touch then showed it
+// taking touches, but the tap went out. That read must hold the tap too, without another reading of every view.
+const CUT_THEN: Record<string, { line: string; on?: (shown: Shown) => void; open?: true }> = {
+  'a Tap': { line: TAP },
+  'the tap of a Fill': { line: FILL, on: overField },
+  'the tap on the button around a field': {
+    line: '1. Fill "note" with "Milk"',
+    on: (shown) => wrapped(shown),
+  },
+  'the second tap on that button': {
+    line: '1. Fill "note" with "Milk"',
+    on: (shown) => wrapped(shown),
+    open: true,
+  },
+};
+for (const [tap, { line, on, open }] of Object.entries(CUT_THEN))
+  test(`${tap} stays unsent when a view comes back after iOS cut the list short, and goes out when it stays away`, async () => {
+    const shown = (edit: (shown: Shown) => void) =>
+      bannerReads((screen) => {
+        on?.(screen);
+        edit(screen);
+      });
+    const [away, back, beside] = [
+      await shown(faded),
+      await shown(touchOnly),
+      await shown((screen) => place(screen, 'offer-cover', [16, 480, 220, 40])),
+    ];
+    const after = (next: Screens) =>
+      run(line, (sent, looks) => (open && !sent ? beside : looks ? next : unreadable(away, CUT)));
+    const held = await after(back);
+    assert.deepEqual([held.outcome, held.looks], ['fail', 1]);
+    assert.equal(held.actions.length, open ? 1 : 0, held.actions.join());
+    assert.match(
+      held.reason,
+      /without a testID at (16,529,220|82,157,240),40, and iOS listed only part of this page/,
+    );
+    const gone = await after(unreadable(away, CUT));
+    assert.ok(gone.actions.length > held.actions.length, gone.reason);
+  });
+
+// The same bug for a Fill that an unlisted button already held: once that button was gone, the view beside it was not
+// looked for.
+test('a field tap held for an unlisted button stays unsent when only an unnamed view is left on a cut list', async () => {
+  const button = (shown: Shown) => shown.hosts[hostOf(shown, 'offer-cover')];
+  const reads = (edit: (shown: Shown) => void) =>
+    bannerReads((shown) => {
+      overField(shown);
+      unlist(shown, 'offer-cover');
+      unlistedChild(shown);
+      edit(shown);
+    });
+  const held = await reads((shown) => (shown.hosts.at(-1)!.fade = 'out'));
+  const left = await reads((shown) => (button(shown).capabilities = {}));
+  const { outcome, reason, actions, looks } = await run(FILL, (_, taken) =>
+    taken ? left : unreadable(held, CUT),
+  );
+  assert.deepEqual([outcome, looks, actions], ['fail', 1, []]);
+  assert.match(reason, /without a testID at 82,157,240,40, and iOS listed only part of this page/);
+});
+
 test('a target in a list is scrolled out from under an unnamed raised view, then pressed once', async () => {
   const [covered, clear] = [
     await listReads(0, { unnamed: true }),

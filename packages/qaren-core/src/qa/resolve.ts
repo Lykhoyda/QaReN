@@ -1732,8 +1732,9 @@ export function raisedCover(
   // iOS also omits a faded view. A style running on the device can hide it without telling React.
   const gone = (host: number) =>
     lineage(host).some((i) => !around.has(i) && (hosts[i].fade || beside.has(i)));
-  const unread = covers.filter((view) => anonymous(view) && !gone(view.host)).at(-1);
-  if (recheck === 'unread' && unread) return { unread: unread.frame };
+  const unread =
+    recheck === 'unread' && covers.filter((view) => anonymous(view) && !gone(view.host)).at(-1);
+  if (unread) return { unread: unread.frame };
   if (drawn.unplaced || (screen.captureCoverage?.native ?? screen.coverage?.native) !== 'complete')
     return look ? 'look' : undefined;
   const moved = (host: number) => {

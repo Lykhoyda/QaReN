@@ -3829,6 +3829,8 @@ async function walkBlockScoped(
   const coverTargets = new Map<number, Element>();
   // A listed raised view can name the cover when a presence read cannot. An unlisted one never can.
   const raisedCovers = new Map<number, RaisedHold>();
+  // Whether iOS cut short the last reading of every view that raisedOver asked for.
+  let everyViewCut = false;
   // Not a Double tap: its first touch can take the bar away, and the second, which the runner does not check again,
   // would land on the page behind it.
   const tapsDockedBar = (item: Item, element: Element, screen: Screen): boolean =>
@@ -5028,7 +5030,8 @@ async function walkBlockScoped(
   // tell and [mayLook] allows it, one reading of every view. `looked` means no hold stands after that reading: its
   // references replaced the ones in hand, so the tap needs a new read, and may not look again there. [found], the view
   // named just before over the same place, holds until a read shows it gone. Where iOS cuts that reading short, as it
-  // would again on the same page, React's layout alone holds the tap. A reading that is only late holds nothing.
+  // would again on the same page, React's layout alone holds the tap, also in the new read before it. A reading that is
+  // only late holds nothing.
   const raisedOver = async (
     item: Exclude<Item, { kind: 'check' }>,
     { screen }: Observation,
@@ -5055,7 +5058,8 @@ async function walkBlockScoped(
       item.kind === 'fill' && dockedBarOf(target)
         ? undefined
         : raisedCover(target, shown, read, undefined, recheck);
-    const recheck = found === 'unlisted' ? found : unreadHold(found) && 'unread';
+    const again = found ? !namedHold(found) : !mayLook;
+    const recheck = again ? (everyViewCut ? 'unread' : found && 'unlisted') : undefined;
     let over = layout && coverIn(element, screen, layout, recheck);
     let held = found ?? (over === 'look-held' ? 'unlisted' : undefined);
     const look = mayLook && (over === 'look' || over === 'look-held');
@@ -5066,7 +5070,8 @@ async function walkBlockScoped(
       const same = every?.screen.elements.filter((e) => sameIdentity(e, element)) ?? [];
       const told = every?.screen.front === 'app' && same.length === 1;
       over = told ? coverIn(same[0], every.screen) : undefined;
-      const unread = seen.cut && !namedHold(held) && coverIn(element, screen, layout, 'unread');
+      everyViewCut = !!seen.cut;
+      const unread = everyViewCut && !namedHold(held) && coverIn(element, screen, layout, 'unread');
       if (typeof unread === 'object') held = unread;
     }
     const cover = over === undefined || over === 'look' || over === 'look-held' ? held : over;
