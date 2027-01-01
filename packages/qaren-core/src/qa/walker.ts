@@ -426,6 +426,7 @@ import {
   appAlertProven,
   AppProcessGoneError,
   CaptureDeadline,
+  boundedCapture,
   emitCaptureDiagnostics,
   emitQuotedTargetDiagnostic,
   NativeCaptureError,
@@ -608,6 +609,8 @@ export interface WalkerDeps {
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
+  // iOS only: waits for the reader to finish a read that a deadline cut. True when there was one.
+  finishCutRead?(timing?: TimingObserver): Promise<boolean>;
   // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
   // whose presence read failed, a quoted Scroll until, and a drawing under an empty Toolbar. No other step judges by
   // either read.
@@ -2069,6 +2072,13 @@ async function walkBlockScoped(
     await deps.sleep(ms);
     assertActive();
   };
+  // The reader answers only after a read that a deadline cut. That wait comes before the next read's clock starts:
+  // counted in it, a slow screen would be refused as too old.
+  const finishCutRead = async (until?: number): Promise<boolean> =>
+    deps.finishCutRead !== undefined &&
+    (await boundedCapture(until === undefined ? undefined : Math.max(0, until - deps.now()), () =>
+      deps.finishCutRead!(deps.timing && ((e) => observeTiming(deps.timing, { ...e, line }))),
+    ));
   const captureOnce = async (
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
@@ -2133,7 +2143,8 @@ async function walkBlockScoped(
           if (incomplete && deadline !== undefined && deps.now() >= deadline)
             throw incomplete.withReads(reads, deps.now() - startedAt);
           try {
-            if (reads++ > 0) readStartedAt = deps.now();
+            const waited = await finishCutRead(until);
+            if (reads++ > 0 || waited) readStartedAt = deps.now();
             startPressGuardRead?.();
             history?.deadline('read', until, {
               observation: id,
@@ -6907,6 +6918,9 @@ async function walkBlockScoped(
     recovered.set(item, null);
     loginReplayed = false;
     let fresh: Observation;
+    // `until` allows one whole read, so the wait for a cut one comes on top of it.
+    const cutFrom = deps.now();
+    if (until !== undefined && (await finishCutRead())) until += deps.now() - cutFrom;
     const captureDeadline = latest.front === 'dev-redbox' ? itemDeadline : until;
     try {
       fresh =

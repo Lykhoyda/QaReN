@@ -326,9 +326,9 @@ function cancelStartingRunner(child: ChildProcess): void {
 // caller can tell a READY-timeout apart from a failure before the launch step.
 let runnerLaunchCount = 0;
 let runnerState: FastRunnerState | null = null;
-// The newest command still without a reply, kept when a caller's deadline drops it: the runner serves one request at
+// The newest command still without a reply, kept when a caller's deadline cuts it: the runner serves one request at
 // a time and finishes that command first, so /health waits behind it. It is set at the send because the next probe
-// can start before the dropped call has unwound.
+// can start before the cut call has unwound.
 let unanswered: { runner: FastRunnerState | null; sentAt: number } | undefined;
 let runnerPoisoned = false;
 let poisonReap: Promise<RunnerPostMortem> | null = null;
@@ -1602,7 +1602,7 @@ export interface LivenessProbeDeps {
   httpProbe?: (port: number, timeoutMs: number) => Promise<HttpProbeResult>;
   /** Called when probe discovers 'dead' state. Defaults to the real teardown. */
   clearState?: () => void;
-  /** HTTP probe timeout in ms. Default 2000 (matches existing fastHealthCheck). */
+  /** HTTP probe timeout in ms. Default 2000, or what is left of 22 s since a cut command was sent. */
   timeoutMs?: number;
   /** GH #383: injected plugin version for hermetic tests; undefined → getPluginVersion(). */
   pluginVersion?: string | null;
@@ -1868,9 +1868,9 @@ export async function probeFastRunnerLivenessDetailed(
 
   const state = getState();
   if (!state) return { liveness: 'dead' };
-  // No screen older than CAPTURE_BUDGET_MS is usable, so a runner that needs longer counts as not answering.
-  const busyMs =
-    unanswered?.runner === state ? unanswered.sentAt + CAPTURE_BUDGET_MS - performance.now() : 0;
+  // A read that takes CAPTURE_BUDGET_MS is refused as evidence, so a command out for longer is not waited for.
+  const held = unanswered?.runner === state ? unanswered : undefined;
+  const busyMs = held ? held.sentAt + CAPTURE_BUDGET_MS - performance.now() : 0;
   const timeoutMs = deps.timeoutMs ?? Math.max(2000, busyMs);
 
   if (!processAlive(state.pid)) {
@@ -1933,6 +1933,7 @@ export async function probeFastRunnerLivenessDetailed(
     if (typeof res.protocolVersion === 'number') {
       state.protocolVersion = res.protocolVersion;
     }
+    if (unanswered === held) unanswered = undefined;
     return {
       liveness: 'alive',
       ...(res.protocolVersion !== undefined ? { runnerProtocolVersion: res.protocolVersion } : {}),
@@ -2922,6 +2923,17 @@ async function probeQaReadiness(
       at: qaTiming.now(),
     });
   return readiness;
+}
+
+// Waits for the runner to finish a command that a caller's deadline cut, before the next read starts its own clock.
+// True when there was one.
+export async function finishCutCommand(qaTiming?: TimingContext): Promise<boolean> {
+  const held = unanswered;
+  if (!held || held.runner !== runnerState) return false;
+  await probeQaReadiness(qaTiming, 1);
+  // It answered, is gone or used up its time, so no later probe waits for that command again.
+  if (unanswered === held) unanswered = undefined;
+  return true;
 }
 
 function runnerHostPostMortem(): Partial<TimingEvent> {

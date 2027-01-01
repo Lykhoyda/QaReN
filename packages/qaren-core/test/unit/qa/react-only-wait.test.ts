@@ -424,12 +424,27 @@ test('an ordinary poll cut off at the deadline names the stage it was in', async
 // A React-only target can sit behind an interruption, so recovery gets its own bounded capture
 // instead of whatever is left of the wait.
 test('recovery after a React-only refusal gets its own bounded capture', async () => {
+  await recoversWithin(0);
+});
+
+test('a read still to finish takes nothing from that recovery capture', async () => {
+  await recoversWithin(11_000);
+});
+
+async function recoversWithin(cutReadMs: number) {
   const f = walker(
     [],
     scriptedJudge(() => assert.fail('model-free')),
   );
   f.deps.hideDevMenu = async () => ({ ok: true, proven: true });
   const presence: (number | undefined)[] = [];
+  let left = cutReadMs;
+  f.deps.finishCutRead = async () => {
+    if (presence.length !== 1 || left === 0) return false;
+    await f.deps.sleep(left);
+    left = 0;
+    return true;
+  };
   f.deps.captureScreen = async (options) => {
     if (!options?.platformPresence) return form(false);
     presence.push(options.budgetMs);
@@ -442,9 +457,9 @@ test('recovery after a React-only refusal gets its own bounded capture', async (
   const r = await runPlan(parsePlan('1. Wait for "name-field" to appear').blocks!, f.deps);
   assert.match(r.failure?.seen ?? '', /^TARGET_REACT_ONLY: "name-field" is mounted in React /);
   assert.deepEqual(presence, [WAIT_BUDGET_MS - 2 * WAIT_POLL_MS, CAPTURE_BUDGET_MS]);
-  assert.equal(f.deps.now(), 2 * WAIT_POLL_MS + CAPTURE_BUDGET_MS);
+  assert.equal(f.deps.now(), 2 * WAIT_POLL_MS + cutReadMs + CAPTURE_BUDGET_MS);
   assert.deepEqual(f.actions, []);
-});
+}
 
 test('an incomplete recovery read preserves both React-only Wait miss paths', async () => {
   for (const accessible of [false, true]) {

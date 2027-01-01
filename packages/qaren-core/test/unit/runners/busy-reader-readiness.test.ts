@@ -19,9 +19,11 @@ import { CAPTURE_BUDGET_MS, WAIT_BUDGET_MS } from '../../../dist/qa/timing.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import {
   _setFastRunnerStateForTest,
+  finishCutCommand,
   getFastRunnerState,
   probeFastRunnerLivenessDetailed,
   recoverDownFastRunner,
+  type LivenessProbeDeps,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
 import {
   getPluginVersion,
@@ -119,12 +121,13 @@ async function cutReading() {
   );
 }
 
-async function healthLimit(timeoutMs?: number): Promise<number> {
-  let asked = NaN;
+async function healthLimit(deps: LivenessProbeDeps = {}) {
+  const asked = { ms: NaN, endsAt: NaN };
   await probeFastRunnerLivenessDetailed({
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...deps,
     httpProbe: async (_port, ms) => {
-      asked = ms;
+      asked.ms = ms;
+      asked.endsAt = performance.now() + ms;
       return { ok: false, status: 503 };
     },
   });
@@ -143,21 +146,27 @@ test('a read after a reading cut 1 s in waits for the 4 s the reader still needs
   assert.equal(getFastRunnerState(), runner);
 });
 
-test('only a reading the caller dropped lengthens the health limit, and only for its own reader', async (t) => {
+test('after a cut reading the health limit ends 22 s after its send, until its own reader answers', async (t) => {
   let ms = 0;
   await serialReader(t, () => ({ ms }));
   await read();
-  assert.equal(await healthLimit(), ORDINARY_HEALTH_MS, 'an answered reading adds nothing');
+  assert.equal((await healthLimit()).ms, ORDINARY_HEALTH_MS, 'an answered reading adds nothing');
 
   ms = CUT_AFTER_MS + WORK_LEFT_MS;
+  const from = performance.now();
   await cutReading();
-  const busy = await healthLimit();
-  assert.ok(busy > WORK_LEFT_MS && busy < CAPTURE_BUDGET_MS, `${busy} ms`);
-  assert.equal(await healthLimit(500), 500, 'an explicit limit stands');
-  assert.equal(await recoverDownFastRunner(deviceId, appId, true), 'alive', 'it is not restarted');
+  const first = await healthLimit();
+  const sentAt = first.endsAt - CAPTURE_BUDGET_MS;
+  assert.ok(sentAt >= from && sentAt <= from + CUT_AFTER_MS, `sent ${sentAt - from} ms in`);
+  await delay(500);
+  const later = await healthLimit();
+  assert.ok(Math.abs(later.endsAt - first.endsAt) < 100, 'a later question ends at the same time');
+  assert.equal((await healthLimit({ timeoutMs: 500 })).ms, 500, 'an explicit limit stands');
 
-  _setFastRunnerStateForTest({ ...getFastRunnerState()! });
-  assert.equal(await healthLimit(), ORDINARY_HEALTH_MS, 'a new reader owes nothing');
+  const other = { ...getFastRunnerState()! };
+  assert.equal((await healthLimit({ getState: () => other })).ms, ORDINARY_HEALTH_MS);
+  assert.equal(await recoverDownFastRunner(deviceId, appId, true), 'alive', 'it is not restarted');
+  assert.equal((await healthLimit()).ms, ORDINARY_HEALTH_MS, 'its answer ends the longer limit');
 });
 
 function assertRefused(ledger: Ledger, code: string) {
@@ -165,17 +174,31 @@ function assertRefused(ledger: Ledger, code: string) {
   if (ledger.verdict === 'REFUSED') assert.equal(ledger.code, code);
 }
 
-// The Wait's clock skips its pauses, so only the reading that its limit cuts takes real time.
-async function endWait(t: TestContext, phone: boolean, readerDies = false) {
+// The Wait's clock skips its pauses and `nextReadMs`, so only the reading that its limit cuts takes real time.
+async function endWait(
+  t: TestContext,
+  { phone = false, nextReadMs = 0, readerDies = false } = {},
+): Promise<{ ledger: Ledger; sinceDeathMs: number }> {
   let skipped = 0;
   const now = () => performance.now() + skipped;
   const started = now();
   let cut = false;
+  let diedAt = NaN;
   const reader = await serialReader(t, () => {
-    if (cut || now() - started < WAIT_BUDGET_MS - CUT_AFTER_MS)
-      return { ms: 0, prompt: cut && phone };
+    if (cut) {
+      skipped += nextReadMs;
+      return { ms: 0, prompt: phone };
+    }
+    if (now() - started < WAIT_BUDGET_MS - CUT_AFTER_MS) return { ms: 0 };
     cut = true;
-    if (readerDies) setTimeout(reader.stop, CUT_AFTER_MS + WORK_LEFT_MS / 2);
+    if (readerDies)
+      setTimeout(
+        () => {
+          diedAt = performance.now();
+          reader.stop();
+        },
+        CUT_AFTER_MS + WORK_LEFT_MS / 2,
+      );
     return { ms: CUT_AFTER_MS + WORK_LEFT_MS };
   });
   const { deps } = walker(
@@ -191,6 +214,7 @@ async function endWait(t: TestContext, phone: boolean, readerDies = false) {
     },
     hideDevMenu: async () => ({ ok: false, proven: false, executed: false }),
     ...(phone ? { readOnly: true as const } : {}),
+    finishCutRead: () => finishCutCommand(),
     captureScreen: (options) =>
       boundedCapture(options?.budgetMs, () =>
         captureScreen({
@@ -208,19 +232,23 @@ async function endWait(t: TestContext, phone: boolean, readerDies = false) {
   });
   assert.ok(cut, 'the limit cut a reading');
   assert.equal(getFastRunnerState(), runner);
-  return ledger;
+  return { ledger, sinceDeathMs: performance.now() - diedAt };
 }
 
 test('a Wait whose limit cut a slow reading ends with its own failure', async (t) => {
-  const ledger = await endWait(t, false);
+  const { ledger } = await endWait(t);
   assert.equal(ledger.verdict, 'FAIL', JSON.stringify(ledger));
   assert.match(ledger.failure!.seen, /^"Settings" did not appear within 15s/);
 });
 
-test('a Wait whose limit cut a slow reading names the question open on a phone', async (t) => {
-  assertRefused(await endWait(t, true), 'IOS_OWNER_PROMPT_PRESENT');
+test('a question open on a phone is named although the cut and the next reading take over 22 s', async (t) => {
+  const nextReadMs = CAPTURE_BUDGET_MS - WORK_LEFT_MS + CUT_AFTER_MS;
+  const { ledger } = await endWait(t, { phone: true, nextReadMs });
+  assertRefused(ledger, 'IOS_OWNER_PROMPT_PRESENT');
 });
 
-test('a reader that dies during the reading a Wait dropped is still unavailable', async (t) => {
-  assertRefused(await endWait(t, false, true), 'NATIVE_CAPTURE_UNAVAILABLE');
+test('a Wait notices at once that the reader died during the reading it cut', async (t) => {
+  const { ledger, sinceDeathMs } = await endWait(t, { readerDies: true });
+  assertRefused(ledger, 'NATIVE_CAPTURE_UNAVAILABLE');
+  assert.ok(sinceDeathMs < ORDINARY_HEALTH_MS, `${sinceDeathMs} ms after the reader died`);
 });
