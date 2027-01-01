@@ -793,6 +793,50 @@ test('a system dialog appearing during presence recapture blocks either scroll d
     }
 });
 
+test('a dialog between the cover decision and dispatch stops the drag', async () => {
+  const covered = { extra: [overlay(WINDOW)] };
+  const f = await run([screen(covered), { ...screen(covered), front: 'dialog' }], {
+    presence: await presenceScreen(covered, { fixed: 'box-none' }),
+  });
+  assert.deepEqual(f.actions, []);
+  assert.equal(f.result.block.outcome, 'fail');
+  assert.match(
+    renderReason(f.result.failure?.seen ?? '', (text) => text),
+    /system dialog/,
+  );
+});
+
+test('an uncertain drag does not make an incomplete presence read optional', async () => {
+  const covered = { extra: [overlay(WINDOW)] };
+  let reads = 0;
+  const f = await run([screen(covered)], {
+    act: { ok: false, proven: false, mutation: 'possible', error: 'settle failed' },
+    presence: async () => {
+      if (reads++) throw refusedRead(11_430);
+      return presenceScreen(covered, { fixed: 'box-none' });
+    },
+  });
+  assert.equal(f.result.refusal?.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.equal(f.bands.length, 1);
+  assert.equal(f.captures(), 2);
+});
+
+test('a front change seen only by the slower post-drag read is not lost', async () => {
+  const covered = { extra: [overlay(WINDOW)] };
+  const presence = await presenceScreen(covered, { fixed: 'box-none' });
+  let first = true;
+  const f = await run([screen(covered)], {
+    presence: async () => {
+      if (!first) return { ...presence, front: 'dialog' };
+      first = false;
+      return presence;
+    },
+  });
+  assert.equal(f.result.failure?.cause, 'scroll_context_changed');
+  assert.equal(f.bands.length, 1);
+  assert.equal(f.captures(), 2);
+});
+
 test('an explicitly hidden container cannot outrank the visible list', () => {
   const visible = { x: 0, y: 300, width: 400, height: 200 };
   const band = plainScrollBand(
@@ -888,18 +932,20 @@ test('complete unproven recaptures retain opaque cuts, freshness and the motion 
       { ...overlay(cover), index: 5, ref: '@edge', identifier: 'edge' },
     ];
     for (const presenceDelayMs of [0, 12_000]) {
+      const before = { extra, childY: 310 };
+      const after = { extra, childY: direction === 'down' ? 300 : 320 };
       let captures = 0;
-      const f = await run([screen({ extra })], {
+      const f = await run([screen(before), screen(before), screen(after)], {
         direction,
         presenceDelayMs,
-        presence: () =>
-          presenceScreen({ extra, childY: captures++ === 0 ? 310 : 300 }, { edge: 'auto' }),
+        presence: () => presenceScreen(captures++ === 0 ? before : after, { edge: 'auto' }),
       });
       const expected = { ...LIST, y: direction === 'down' ? 200 : 284, height: 316 };
       assert.equal(f.result.block.outcome, 'pass');
       assert.equal(f.result.failure, undefined);
       assert.deepEqual(f.bands, [expected]);
       assert.equal(f.presenceCaptures, 2);
+      assert.equal(f.captures(), 3);
       assert.deepEqual(f.rows.at(-1)?.scrollBand?.band, expected);
       const [, , start, , end] = coordinates(f.bands[0], direction, f.distances[0]).map(Number);
       for (const y of [start, end]) assert.ok(y < cover.y || y >= cover.y + cover.height);
