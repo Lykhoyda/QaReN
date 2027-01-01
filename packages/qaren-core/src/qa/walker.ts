@@ -944,11 +944,8 @@ class EvidenceExpired extends Error {
   }
 }
 
-// Words unresolved at an app's alert: recovery could dismiss the alert and pass the step on a retry.
-class UnresolvedAtAlertError extends ResolutionError {}
-
-const unresolvedText = (quoted: string, Refusal = ResolutionError) =>
-  new Refusal({
+const unresolvedText = (quoted: string) =>
+  new ResolutionError({
     refuse: 'VISIBILITY_UNSURE',
     reason: `"${quoted}" stayed unresolved: matching text has no trusted frame or the native snapshot is incomplete`,
   });
@@ -8167,6 +8164,9 @@ async function walkBlockScoped(
           }
         | undefined;
       currentAttempt = 1;
+      // A Scroll stopped at the app's own alert is final: a retry could pass it once the alert is
+      // gone, so no recovery route takes it. A saved step's miss is re-walked instead.
+      let endedAtAlert = false;
       let targetPending = false;
       let terminalWaitMiss = false;
       resolvedBy = item.source === 'jev' && !replay ? 'jev' : 'exact';
@@ -9196,11 +9196,8 @@ async function walkBlockScoped(
               if (cover) sequence.coverWaited = { operation: operationFor(item.line), by: cover };
               throw replayMiss;
             }
-            if (unsure && !cover)
-              throw unresolvedText(
-                item.until!.quoted!,
-                openAlert ? UnresolvedAtAlertError : undefined,
-              );
+            if (openAlert) endedAtAlert = true;
+            if (unsure && !cover) throw unresolvedText(item.until!.quoted!);
             usable(observation, item, deadline);
             const outcome = judged(
               failed(
@@ -10858,6 +10855,7 @@ async function walkBlockScoped(
                   areaAtAlert(plainBand.container, before.screen) === 'still' &&
                   holdsControl(plainBand.container, before.screen)
                 ) {
+                  endedAtAlert = true;
                   outcome = failed(
                     item,
                     attempt,
@@ -12153,6 +12151,7 @@ async function walkBlockScoped(
             (error.code === 'ACTION_OUTCOME_UNCERTAIN' || error.code === 'ACTION_CONTEXT_CHANGED'));
         if (
           !consumed &&
+          !endedAtAlert &&
           frontOp &&
           deps.recoverFront &&
           !opts.frontOperation &&
@@ -12278,7 +12277,7 @@ async function walkBlockScoped(
           !resumed &&
           error instanceof ResolutionError &&
           !UNRECOVERABLE.has(error.code) &&
-          !(error instanceof UnresolvedAtAlertError) &&
+          !endedAtAlert &&
           !pressTerminal &&
           !promptPress &&
           !postActionTried &&
@@ -12606,6 +12605,7 @@ async function walkBlockScoped(
         const loginNext = replay && launchWait?.stored !== undefined;
         if (
           !consumed &&
+          !endedAtAlert &&
           !loginNext &&
           deps.recoverRunner &&
           opts.recover !== false &&

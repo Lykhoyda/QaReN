@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { captureScreen } from '../../../dist/qa/capture.js';
+import { captureScreen, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import type { Judge } from '../../../dist/qa/jev.js';
 import { replayBlock, runPlan, walkBlock, type BlockStore } from '../../../dist/qa/walker.js';
@@ -545,3 +545,44 @@ test('unresolved words at an alert refuse without a recovery', async () => {
   assert.equal(result.failure?.subreason, undefined);
   assert.deepEqual(fixture.actions, []);
 });
+
+// A restarted reader starts a step again on a fresh read, where the alert may be gone.
+for (const [line, words] of [
+  ['1. Scroll right until "Draft answer: none"', 'unresolved'],
+  ['1. Scroll down until "Draft answer: none"', 'unresolved'],
+  ['1. Scroll down until "Draft answer: none"', 'no screenshot'],
+  ['1. Scroll down', 'no screenshot'],
+] as const) {
+  test(`a relaunched reader gets no retry of ${line.slice(3)} stopped at an alert: ${words}`, async () => {
+    const fixture = walker([], noModel());
+    let reads = 0;
+    let asks = 0;
+    fixture.deps.platform = 'android';
+    fixture.deps.presenceUnavailable = true;
+    fixture.deps.recoverRunner = async () => {
+      asks += 1;
+      return asks === 1 ? 'relaunched' : 'alive';
+    };
+    fixture.deps.captureScreen = async () => {
+      reads += 1;
+      if (reads > 1) return read(page);
+      const screen = await read(alert);
+      if (words === 'unresolved') Object.assign(screen, { unresolvedText: ['Draft answer: none'] });
+      return screen;
+    };
+    // The reader stops answering while the stopped step takes its picture.
+    if (words === 'no screenshot')
+      fixture.deps.screenshot = async () => {
+        throw new NativeCaptureError();
+      };
+    const result = await runPlan(parsePlan(line).blocks!, fixture.deps);
+    assert.deepEqual(
+      result.steps.map((row) => row.outcome),
+      ['fail'],
+      JSON.stringify(result),
+    );
+    if (words === 'unresolved') assert.match(String(result.failure?.seen), /^VISIBILITY_UNSURE/);
+    assert.equal(asks, 0);
+    assert.deepEqual(fixture.actions, []);
+  });
+}
