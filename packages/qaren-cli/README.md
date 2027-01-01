@@ -2052,8 +2052,11 @@ If the keyboard, or an app bar iOS identifies as docked on it, opens over the
 pictured part without crossing a stroke still to come, as it can after the last
 one, the pictures prove nothing, even where they also show ink. The line then
 passes only when the pad itself responds, and otherwise refuses
-`DRAW_PROOF_UNAVAILABLE` (`contents-moved`). A keyboard that leaves the pictured
-part free does not affect this proof.
+`DRAW_PROOF_UNAVAILABLE` (`contents-moved`). A keyboard does not affect this
+proof when QaReN can tell that it leaves the pictured part free. When no view
+iOS lists shows how high the keyboard is drawn, QaReN also counts the 48 points
+above the frame iOS reports. When it cannot place the keyboard, it counts the
+whole area.
 
 When iOS identifies an app bar as docked on the keyboard, the bar cannot prove
 a stroke. QaReN names its controls separately if they block a stroke. If iOS

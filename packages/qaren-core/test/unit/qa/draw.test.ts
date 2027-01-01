@@ -1267,6 +1267,7 @@ const seRead = (read: string, rows: number) => recordedRead('iphone-se.json', re
 // iOS's views alone, up to the app's first one. On an iPhone SE the Passwords bar stands beside the views around the
 // keyboard, and an app's bar in one view with the layer the keyboard is docked on.
 const IPHONE_17_KEYS = KEYBOARD_READ.slice(0, 45);
+const SE_LETTERS = seRead('letters', 10);
 const SE_PASSWORDS = seRead('password', 15);
 const SE_BAR = seRead('bar', 13);
 
@@ -1336,8 +1337,6 @@ test('a docked app bar cannot prove a stroke and keeps its own blocker name', as
   }
 });
 
-// The README permits a pad to answer after one stroke. Neither the opening keyboard nor an app's choice
-// of an iOS layer name for its own view takes that answer away.
 const padWithControl = (area: Recorded['app'], keys: ProjectedNode[], id?: string) =>
   underKeys(area, keys, (page, pad) => {
     // Keep the page in its app window: a small button alone in another window is a dev overlay.
@@ -1348,6 +1347,8 @@ const padWithControl = (area: Recorded['app'], keys: ProjectedNode[], id?: strin
     page.rows.splice(pad, 0, [page.rows[pad]![0], 'Button', id, frame]);
     later(page, [contentOf(page), 'RCTView', id, frame, { order: 3 }]);
   });
+// The README permits a pad to answer after one stroke. Neither the opening keyboard nor an app's choice
+// of an iOS layer name for its own view takes that answer away.
 test('a new pad control in the app window still proves the stroke when the keyboard opens', async () => {
   const area: Recorded['app'] = [21, 625, 360, 198];
   const before = await padWithControl(area, IPHONE_17_KEYS.slice(0, 1));
@@ -1406,9 +1407,8 @@ test('a late key in the ink picture invalidates picture proof without proving a 
   assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
 });
 
-// Intent (a bug this fixes): a keyboard that opened only after the last stroke changed the pictures of a pad that had
-// ignored every stroke, and passed as ink. No whole key lies inside these pads. iOS draws the keyboard, its Passwords
-// bar and an app's docked bar from above the frame it reports for the keyboard.
+// No whole key lies inside these pads. iOS draws the keyboard, its Passwords bar and an app's docked bar from above the
+// frame it reports for the keyboard.
 const LATE_EDGES: [string, ProjectedNode[], Recorded['app']][] = [
   ...keyboardCases.map(([phone, keys, , crossed]): (typeof LATE_EDGES)[number] => [
     phone,
@@ -1417,8 +1417,10 @@ const LATE_EDGES: [string, ProjectedNode[], Recorded['app']][] = [
   ]),
   ['iPhone 17, only the strip above the reported frame', IPHONE_17_KEYS, [16, 480, 370, 100]],
   ["iPhone SE, only an app's docked bar", SE_BAR, [16, 330, 343, 80]],
-  // The same strip, where iOS lists no view around the keyboard that tells its height.
+  // The same strip, where no view iOS lists starts above the reported frame: none around the keyboard, or only views
+  // that start with it.
   ['iPhone 17, only the strip above a bare Keyboard', BARE_KEYBOARD, [16, 480, 370, 100]],
+  ['iPhone SE, only the strip, with no layer listed', SE_LETTERS.slice(0, 9), [16, 350, 343, 100]],
 ];
 const STROKES = [
   ['Sign', 8],
@@ -1428,25 +1430,36 @@ const STROKES = [
 const readsUntil = (strokes: number, arrival: 'before' | 'during') =>
   1 + strokes + (arrival === 'during' ? 1 : 0);
 
+async function lateKeyboardIsNoInk(closed: Page, open: Page) {
+  for (const [line, strokes] of STROKES)
+    for (const arrival of ['before', 'during'] as const) {
+      const which = `${line}, ${arrival} the pictures`;
+      const pages = Array<Page>(readsUntil(strokes, arrival)).fill(closed);
+      const late = await drawOn([...pages, open], { text: `${line} "flat-pad"` });
+      assert.equal(late.proof, undefined, which);
+      assert.deepEqual(late.refused, ['DRAW_PROOF_UNAVAILABLE', 'contents-moved', strokes], which);
+      assert.match(late.message, /\bkeyboard\b/, which);
+      assert.equal(late.sent.length, strokes, which);
+    }
+}
+
 for (const [phone, keys, area] of LATE_EDGES)
-  test(`${phone}: a keyboard over part of the pad after the last stroke is no ink`, async () => {
-    const closed = await underKeys(area, keys.slice(0, 1));
-    const open = await underKeys(area, keys);
-    for (const [line, strokes] of STROKES)
-      for (const arrival of ['before', 'during'] as const) {
-        const which = `${line}, ${arrival} the pictures`;
-        const pages = Array<Page>(readsUntil(strokes, arrival)).fill(closed);
-        const late = await drawOn([...pages, open], { text: `${line} "flat-pad"` });
-        assert.equal(late.proof, undefined, which);
-        assert.deepEqual(
-          late.refused,
-          ['DRAW_PROOF_UNAVAILABLE', 'contents-moved', strokes],
-          which,
-        );
-        assert.match(late.message, /^the keyboard, /, which);
-        assert.equal(late.sent.length, strokes, which);
-      }
-  });
+  test(`${phone}: a keyboard over part of the pad after the last stroke is no ink`, async () =>
+    lateKeyboardIsNoInk(await underKeys(area, keys.slice(0, 1)), await underKeys(area, keys)));
+
+// The pictured part ends at y 442, so the hint leaves exactly the rectangle that iOS's layer, from y 434, then fills.
+test('a hint that moves out of the picture does not hide the keyboard that takes its place', async () => {
+  const withHint = (keys: ProjectedNode[], y: number) =>
+    underKeys([16, 350, 343, 100], keys, (page, pad) => {
+      const frame: Recorded['app'] = [16, y, 343, 8];
+      page.rows.push([pad, 'Image', 'hint', frame]);
+      later(page, [hostOf(page, 'flat-pad'), 'RCTImageView', 'hint', frame]);
+    });
+  await lateKeyboardIsNoInk(
+    await withHint(SE_LETTERS.slice(0, 1), 434),
+    await withHint(SE_LETTERS, 442),
+  );
+});
 
 test('an unplaced keyboard after the last stroke is no ink', async () => {
   for (const read of ['open-right', 'open-left', 'tip'] as const)
@@ -1464,7 +1477,6 @@ test('an unplaced keyboard after the last stroke is no ink', async () => {
       }
 });
 
-// The other half of that intent: real ink, or the pad's own answer, still passes beside a late keyboard.
 test('a keyboard that opens after the last stroke takes no proof from a pad it does not cover or that answers', async () => {
   // iOS draws the recorded keyboard from y 566, where the first pad ends.
   const above: Recorded['app'] = [16, 466, 370, 100];

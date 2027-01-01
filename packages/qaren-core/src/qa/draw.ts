@@ -235,8 +235,9 @@ function drawingKeyboard(screen: Screen, platform: DrawLinePort['platform']) {
     (platform === 'ios' && (nativeKeyboard(e) || ancestorsOf(e).some(nativeKeyboard)));
 }
 
-// Where iOS draws its open keyboard, with its own bar or an app's docked on it: from above the frame it reports, as the
-// views around the keyboard tell. Without them, all that strokes keep clear of counts; unplaced, it may be anywhere.
+// Where iOS draws its open keyboard, with its own bar or an app's docked on it: from above the frame it reports. Only a
+// view that starts up there tells how far above; without one, all that strokes keep clear of counts. Unplaced, the
+// keyboard may be anywhere.
 function keyboardDrawn(screen: Screen, anywhere: Rect): Rect[] {
   const place = keyboardPlace(screen, 'ios');
   if (!place) return [];
@@ -245,7 +246,7 @@ function keyboardDrawn(screen: Screen, anywhere: Rect): Rect[] {
   const around = [...keyboardViews(screen)]
     .map((e) => elementFrame(e))
     .filter((r): r is Rect => !!r && r.y > top);
-  const inset = around.length ? 0 : KEYBOARD_EDGE_INSET * unitsPerPoint(screen);
+  const inset = around.some((r) => r.y < place.y) ? 0 : KEYBOARD_EDGE_INSET * unitsPerPoint(screen);
   return [{ ...place, y: place.y - inset, height: place.height + inset }, ...around];
 }
 
@@ -671,28 +672,31 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   // What the read shows of the pad's prompts and drawn contents (text, images, controls, anything
   // labelled) inside the ink picture, and of the iOS keyboard. A prompt moving there, a hint coming
   // into view or the keyboard's edge changes the picture with no ink, so the pictures prove ink only
-  // when these places are the baseline's.
-  const cropPlaces = (screen: Screen): Rect[] => {
+  // when these places are the baseline's. The keyboard's stay apart: it can fill exactly the place a
+  // hint has left.
+  const cropPlaces = (screen: Screen): Rect[][] => {
     const { contents, prompts } = padMembers(screen, surface, frame, port.target);
     const members = [...prompts, ...contents]
       .filter((e) => e.kind !== 'other' || !!e.label || !!e.value)
       .filter((e) => !(reportedNotVisibleToUser(e) && e.offscreen))
       .map((e) => clip(elementFrame(e)!, elementViewport(e)));
-    return [...members, ...(port.platform === 'ios' ? keyboardDrawn(screen, frame) : [])]
-      .map((r) => clip(r, box.box))
-      .filter((r) => r.width > 0 && r.height > 0)
-      .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height);
+    return [members, port.platform === 'ios' ? keyboardDrawn(screen, frame) : []].map((places) =>
+      places
+        .map((r) => clip(r, box.box))
+        .filter((r) => r.width > 0 && r.height > 0)
+        .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height),
+    );
   };
   // Compared edge by edge where the screenshot crop puts them: one dark row gained across the
   // picture already passes for ink, so a point of tolerance here would let a hint's reveal count.
   // The crop's own scale, never its width over the box's, which rounding has already moved.
-  const samePlaces = (a: Rect[], b: Rect[]): boolean => {
+  const samePlaces = (a: Rect[][], b: Rect[][]): boolean => {
     const scale = baseline.kind === 'crop' ? baseline.crop.scale : 1;
     const edges = (r: Rect): number[] =>
       [r.x, r.y, r.x + r.width, r.y + r.height].map((v) => Math.round(v * scale));
-    return (
-      a.length === b.length && a.every((r, n) => edges(r).every((v, k) => v === edges(b[n]!)[k]))
-    );
+    const inCrop = (places: Rect[][]): string =>
+      JSON.stringify(places.map((rects) => rects.map(edges)));
+    return inCrop(a) === inCrop(b);
   };
 
   const picture = async (screen: Screen): Promise<DrawPixels> => {
