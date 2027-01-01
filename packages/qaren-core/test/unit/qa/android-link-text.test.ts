@@ -114,9 +114,9 @@ test('the spoken name of a web page section is not words on the screen', () => {
 // a digit of a code, so after a Fill it also hides the other one-character words of its screen.
 const LINK = 'android.view.View';
 const TEXT = 'android.widget.TextView';
-function lastSeen(boxes: Partial<NativeNode>[], ...typed: string[]) {
+function withBoxes(boxes: Partial<NativeNode>[]) {
   const link = reading.top.find((node) => node.label === 'Row 3')!;
-  const screen = read([
+  return read([
     ...reading.top.slice(0, 2),
     ...boxes.map((box, i) => ({
       ...link,
@@ -128,6 +128,9 @@ function lastSeen(boxes: Partial<NativeNode>[], ...typed: string[]) {
       ...box,
     })),
   ]);
+}
+function lastSeen(boxes: Partial<NativeNode>[], ...typed: string[]) {
+  const screen = withBoxes(boxes);
   const privacy = new ObservedPrivacy(typed);
   typed.forEach((value) => privacy.didFill(value));
   privacy.observe(screen);
@@ -197,6 +200,22 @@ test('a code with one digit missing stays hidden, also when it is the typed valu
         { text: ['[code]', '+'], pictures: false },
         `${type} ${typed}`,
       );
+});
+
+test('a short code typed at a login stays out of later pictures and video, in links as in ordinary text', () => {
+  for (const type of [LINK, TEXT]) {
+    const privacy = new ObservedPrivacy(['48']);
+    privacy.didFill('48');
+    privacy.observe(withBoxes(partly(type)));
+    privacy.observe(withBoxes([{ type: TEXT, label: 'Welcome' }]));
+    privacy.startWindow();
+    assert.equal(privacy.secretWindowLatched(), undefined, type);
+    assert.equal(privacy.screenshotLatch('non-strict'), undefined, type);
+    privacy.observe(withBoxes([{ type: TEXT, label: 'Code 48' }]));
+    const echo = { reason: 'echo', source: 'code' };
+    assert.deepEqual(privacy.secretWindowLatched(), echo, type);
+    assert.deepEqual(privacy.screenshotLatch('non-strict'), echo, type);
+  }
 });
 
 const at = (x: number, width: number) => ({ rect: { x, y: 600, width, height: 60 } });

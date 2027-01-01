@@ -1583,17 +1583,14 @@ export class ObservedPrivacy {
         ),
       ],
       values: [
-        ...tagged(this.provenCodes, 'code'),
+        ...tagged(listed ? this.provenCodes : [...this.provenCodes, ...this.linkCodes], 'code'),
         ...tagged(this.secret, 'secret'),
         ...tagged(this.concealed, 'concealed'),
         ...tagged(this.inputValues, 'input'),
         ...tagged([...this.typed, ...this.preclassified], 'typed'),
         ...tagged(this.observed, 'observed'),
-        // Masked like a listed text: a code's mask can cut a word that holds a part of a typed value.
-        ...tagged(
-          [...this.linkCodes, ...(listed ? (this.listed?.texts ?? []) : [])],
-          'listed-text',
-        ),
+        // Output masks a code from links like a listed text: a code's mask can cut a word that holds a part of a typed value.
+        ...tagged(listed ? [...this.linkCodes, ...(this.listed?.texts ?? [])] : [], 'listed-text'),
       ],
     };
   }

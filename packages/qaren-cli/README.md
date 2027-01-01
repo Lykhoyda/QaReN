@@ -7637,15 +7637,17 @@ On Android, a link with a single character can be a digit of a code, and Android
 say which views beside it belong to that code. So from the first fill dispatch, a screen
 that shows such a link hides every one-character text and link on it as `[code]`, wherever
 they stand, and a one-character button or view name when a stored private value contains
-its character. Screenshots are withheld as after any code row. A typed value of one or two
-characters that those words can spell is masked as a whole token from then on. No spacing
-is measured, so an empty or narrow view beside a link uncovers nothing. The cost is that
-harmless text is hidden too: two page links, a lone `×` link, or a count such as `3`
-elsewhere on that screen. Longer link words stay listed: a code split into two links of
-three digits reads as it does in plain text, unless it is a typed value. A screen without
-a one-character link follows the row rules alone. One limit follows from that: Android
-reports an empty link as it reports any other empty view, so ordinary digits in line with
-links that are all empty are listed when they form no row of their own.
+its character. As after any code row, screenshots from then on and the video are withheld.
+A typed value of one or two characters that those words can spell counts as a code from
+then on: it is masked as a whole token, and a later screen that shows it withholds them
+too, also after a saved login. No spacing is measured, so an empty or narrow view beside a
+link uncovers nothing. The cost is that harmless text is hidden too: two page links, a
+lone `×` link, or a count such as `3` elsewhere on that screen. Longer link words stay
+listed: a code split into two links of three digits reads as it does in plain text, unless
+it is a typed value. A screen without a one-character link follows the row rules alone.
+One limit follows from that: Android reports an empty link as it reports any other empty
+view, so ordinary digits in line with links that are all empty are listed when they form
+no row of their own.
 
 Enclosing labels composed of the row's characters, including separated forms,
 are concealed too. Inputs are not code boxes. The shared
