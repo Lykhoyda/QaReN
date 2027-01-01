@@ -195,6 +195,7 @@ import {
   CHECK,
   ResolutionError,
   quotedTapDiagnostic,
+  HEADING_REQUEST,
   QUOTED_TAP_UNIQUE_ID,
   decideScreen,
   questionIds,
@@ -1074,6 +1075,15 @@ const COVER_WORDS: Record<Exclude<ListCover['kind'], 'view'>, string> = {
 };
 const LIST_COVERED_NEXT =
   'close what covers the list in a step before this one, such as a Tap on its close control';
+// Why a described Scroll stops undecided. Fixed text only: what QaReN could not judge can be private.
+const SCROLL_UNDECIDED = {
+  gaps: 'the visibility check did not find the target, but it could not judge every part of the screen, so QaReN did not scroll further',
+  heading:
+    'QaReN found no matching text that it can prove to be a heading or title, so it did not scroll further',
+  unsure: 'QaReN could not tell whether the target is on screen, so it did not scroll further',
+} as const;
+const QUOTE_THE_SCROLL_TARGET =
+  'Put the target\'s testID, or its exact text if that is not private, in quotes after until, such as until "Save". A quoted target needs no judgment.';
 
 // How many sideways drags went out and on how many the list's own content moved.
 function sentSoFar(
@@ -5507,6 +5517,7 @@ async function walkBlockScoped(
       wrapper?: Element;
     }> => {
       let decision = initial;
+      let undecided: keyof typeof SCROLL_UNDECIDED = 'unsure';
       while (judgedAt(observation) < deadline) {
         checkObservation?.(observation.screen);
         if (overlayRows.get(item.line)?.observation !== observation.id)
@@ -5620,6 +5631,12 @@ async function walkBlockScoped(
         if (visibility.verdict === 'absent') return { observation, found: false };
         if (visibility.verdict === 'pending' && item.kind === 'wait')
           return { observation, found: false };
+        undecided =
+          visibility.verdict === 'unsure'
+            ? 'unsure'
+            : HEADING_REQUEST.test(target.phrase)
+              ? 'heading'
+              : 'gaps';
         const remaining = deadline - deps.now();
         if (reasks >= CHECK.reasks || remaining <= 0) break;
         reasks += 1;
@@ -5632,7 +5649,10 @@ async function walkBlockScoped(
       usable(observation, item, deadline);
       throw new ResolutionError({
         refuse: 'VISIBILITY_UNSURE',
-        reason: 'visibility remained uncertain within the available re-ask budget',
+        reason:
+          item.kind === 'scroll'
+            ? SCROLL_UNDECIDED[undecided]
+            : 'visibility remained uncertain within the available re-ask budget',
       });
     };
   };
@@ -12544,6 +12564,14 @@ async function walkBlockScoped(
           interruptions.get(item.line)?.provenance !== 'ownership'
         )
           caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
+        if (
+          item.kind === 'scroll' &&
+          item.until?.quoted === undefined &&
+          error instanceof ResolutionError &&
+          error.code === 'VISIBILITY_UNSURE' &&
+          caughtOutcome.failure
+        )
+          caughtOutcome.failure.suggestion ??= QUOTE_THE_SCROLL_TARGET;
         const storedWait =
           consumed && item.kind === 'press'
             ? { item, lastRead: consumed.lastAdmitted.screen }
