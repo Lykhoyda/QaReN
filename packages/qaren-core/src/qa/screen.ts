@@ -955,8 +955,9 @@ function headingText(n: NativeNode): boolean {
 
 // React Native reports a Text with a role such as link, tab or alert as this class. The element stays `other`, so its
 // words count as text while presses, covers and identities treat it as the plain view they always did.
+// Parts of a web page have no place in the drawing order, and their text is the name a screen reader says: not counted.
 function wordsOfPlainView(n: NativeNode): boolean {
-  return n.ownText === true && n.type === 'android.view.View';
+  return n.ownText === true && n.type === 'android.view.View' && !!n.drawingOrder;
 }
 
 function kindOfRole(role: string): Kind {

@@ -5755,9 +5755,11 @@ platform's own `AccessibilityNodeInfo.getDrawingOrder`: a number that places the
 among the children of one parent, with no screen text. The application, window and
 keyboard nodes that the runner adds carry none. The required `DRAWING_ORDER_V1`
 capability makes an older runner stale in the same way. Like `scrollable`, the number
-stays out of presence evidence, screen comparisons, run evidence and receipts. Only
-scroll-until and the rule for [views over an Android list](#views-over-an-android-list)
-use it, as the [clearance contract](#occluded-taps-and-focus) describes.
+stays out of presence evidence, screen comparisons, run evidence and receipts.
+Scroll-until and the rule for [views over an Android list](#views-over-an-android-list)
+use it, as the [clearance contract](#occluded-taps-and-focus) describes, and
+[literal evidence](#plan-checks-and-screen-evidence) uses it to leave out the spoken names
+of web page parts.
 
 A QA snapshot that asks for `textPaint` also carries `textPainted` on the app's text
 nodes: whether the screen shows the node's own text, judged from one picture that never
@@ -6011,8 +6013,10 @@ quoted check, Wait or scroll-until reads a list of links as it reads plain text,
 release build, where no React role says what the view is. Without that role the node keeps
 its kind `other`: presses, cover checks and identities treat it as before. An
 `accessibilityLabel` alone on such a view is not text a person reads and still does not
-count. Stored text selectors count these words too, as they already do in a development
-build, so one that matches the same words once as plain text and once as a link refuses
+count. Neither does the text of a plain view without a `drawingOrder`, such as a section of
+a web page in the app: Android reports the name a screen reader says as its text. Stored
+text selectors count the words of a link too, as they already do in a development build, so
+one that matches the same words once as plain text and once as a link refuses
 `TARGET_AMBIGUOUS`.
 
 A visible, hittable native `Other` element with

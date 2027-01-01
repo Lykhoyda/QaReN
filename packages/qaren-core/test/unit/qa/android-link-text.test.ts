@@ -96,3 +96,16 @@ test('the receipt lists link words in reading order', () => {
     'Row 3',
   ]);
 });
+
+// A web view sends the name a screen reader says, such as an aria-label, as the text of a plain view.
+test('the spoken name of a web page section is not words on the screen', () => {
+  const web = reading.top.map((node) =>
+    node.label === 'Row 3' ? { ...node, label: 'Order summary', drawingOrder: 0 } : node,
+  );
+  const screen = read(web);
+  assert.deepEqual(literalEvidence(screen, 'Order summary', 'contains'), {
+    verdict: 'fail',
+    nearMiss: 'not-literal-kind',
+  });
+  assert.ok(!new ObservedPrivacy().screenText(screen).includes('Order summary'));
+});
