@@ -6696,17 +6696,16 @@ A quoted Wait's text target passes on a whole text, not on part of a longer one,
 showed its quoted words only inside a longer text, and no read showed them as a whole
 text or as a testID, `failure.seen` says so and `failure.suggestion` names the two edits: quote the whole
 text, or, when part of it varies, use a check line. The failure keeps the reason and code
-it would have had. When the Wait's own read showed the words that way, QaReN takes one
-screenshot at the first such read and makes it the failure's picture, and `failure.seen`
-says `the failure picture was taken at that read`; the screen can change while the
-screenshot is taken. The failed row keeps its usual screenshot. The extra screenshot
-follows every rule that withholds a step's screenshot, it is deleted when the Wait passes
-or privacy withholds pictures later, and an Android project that
-[lists private texts](#private-texts-on-screen) gets none, because a
-toast is not in the text QaReN scans for the list. Words seen that way only while a Tap
-settled are named too, without a picture of that reading. The time the screenshot takes
-comes out of the pause before the next read, so only a screenshot slower than the 500 ms
-pause delays it.
+it would have had, and it says nothing of this when something else ended the Wait, such as a render
+error or a changed app process. When one of the Wait's own reads showed the words that way,
+QaReN starts one screenshot at the first such read, makes it the failure's picture, and
+`failure.seen` says `the failure picture was taken at that read`; the screen can change while
+the screenshot is taken. The failed row keeps its usual screenshot. The extra screenshot follows
+every rule that withholds a step's screenshot, a run whose failure does not show it deletes it,
+and an Android project that [lists private texts](#private-texts-on-screen) gets none, because a
+toast is not in the text QaReN scans for the list. Words seen that way only while a Tap settled
+are named too, without a picture of that reading. The Wait does not wait for the screenshot: its
+reads keep their pace, and on an iOS simulator it is taken with `simctl`, beside the runner.
 
 A quoted `Wait for "…" to appear` directly after a Tap also counts what QaReN read
 while the Tap settled. When the quoted words were nowhere on screen before the Tap, a

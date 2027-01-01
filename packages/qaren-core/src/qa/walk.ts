@@ -1986,11 +1986,11 @@ export async function openSession(
         return 'down';
       }),
     comparisonScreenshot: physical ? undefined : comparisonScreenshot,
-    async screenshot(name) {
+    async screenshot(name, beside) {
       if (stop.stopping || physical) return undefined;
       const path = join(request.runDir, name);
       const shot = await stop.track(() =>
-        captureQaScreenshot(platform, path, target.deviceId, appId, request.videoPolicy),
+        captureQaScreenshot(platform, path, target.deviceId, appId, request.videoPolicy, beside),
       );
       if (!shot.ok) log(`screenshot ${name} failed: ${shot.reason}`);
       return shot.ok ? name : undefined;
