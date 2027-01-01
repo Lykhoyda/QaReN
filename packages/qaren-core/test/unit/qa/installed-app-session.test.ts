@@ -11,6 +11,8 @@ import { cancellationSignal } from '../../../dist/domain/cancellation.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
 import { HandlerError } from '../../../dist/qa/adapt.js';
 import { openSession } from '../../../dist/qa/walk.js';
+import { boundedCapture, CaptureDeadline } from '../../../dist/qa/capture.js';
+import { walkBlock } from '../../../dist/qa/walker.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { JevError } from '../../../dist/qa/questions.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
@@ -24,6 +26,8 @@ import {
 import {
   _setFastRunnerStateForTest,
   _setFetchForTest,
+  finishCutCommand,
+  runIOS,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
 import {
   REQUIRED_IOS_COMMANDS,
@@ -961,6 +965,73 @@ test('a phone with listed testIDs hands them to the runner and opens only press 
     } finally {
       await session.close();
     }
+  }
+});
+
+test('an installed session aborts the pending health request at the next Wait deadline', async (t) => {
+  const session = await startPhysical(physicalHandler([], [], iosPhysical.appPid));
+  const advance = ownClock(t);
+  const deviceId = iosPhysical.hardwareUdid;
+  const bundleId = 'com.example.synthetic';
+  _setFastRunnerStateForTest({
+    schemaVersion: 1,
+    pid: process.pid,
+    port: 12345,
+    deviceId,
+    bundleId,
+    startedAt: new Date().toISOString(),
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+  });
+  const health = () =>
+    Response.json({
+      ok: true,
+      protocolVersion: RUNNER_PROTOCOL_VERSION,
+      runnerVersion: getPluginVersion(),
+      commands: REQUIRED_IOS_COMMANDS,
+      capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'],
+    });
+  let sent = false;
+  let probe: AbortSignal | undefined;
+  const late = Promise.withResolvers<Response>();
+  _setFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health')) {
+      if (!sent) return health();
+      probe = init?.signal ?? undefined;
+      return late.promise;
+    }
+    sent = true;
+    return new Promise(() => undefined);
+  });
+  try {
+    const cut = assert.rejects(
+      boundedCapture(10, () =>
+        runIOS({ command: 'snapshot', qaReadOnly: true, deviceId, bundleId }),
+      ),
+      CaptureDeadline,
+    );
+    await advance(0);
+    assert.ok(sent);
+    await advance(10);
+    await cut;
+    const waiting = walkBlock(parsePlan('1. Wait for "Start" within 1 s').blocks![0], {
+      ...session.deps,
+      now: Date.now,
+      recoverRunner: undefined,
+      captureScreen: async () => assert.fail('the reader was not ready'),
+    });
+    await advance(0);
+    assert.equal(probe?.aborted, false);
+    await advance(1_000);
+    assert.equal(probe?.aborted, true);
+    assert.match(String((await waiting).failure?.seen), /TARGET_WAIT_TIMEOUT/);
+    late.resolve(health());
+    await advance(0);
+    assert.equal(await finishCutCommand(), true, 'the late reply did not clear the pending read');
+  } finally {
+    late.resolve(health());
+    _setFastRunnerStateForTest(null);
+    _setFetchForTest(fetch);
+    await session.close();
   }
 });
 

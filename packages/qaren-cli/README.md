@@ -7222,10 +7222,14 @@ asks; a nested recovery or login walk does not. The walker probes QaReN's own
 runner; if it answers, the step's failure stands, including when it answers for
 another identity, version or credential, which QaReN does not restart or reap
 while the host still tracks it. An iOS runner answers one request at a time and
-first finishes a reading that a step's time limit cut off. QaReN allows it until
-22 seconds after that reading was sent, before the next reading's time starts;
-any other check allows two seconds. If it does not answer, QaReN reads the app's
-process, restarts the runner once with an attach-only start (iOS: the reap and
+first finishes a reading that a step's time limit cut off. The health check
+allows two seconds or the time left until 22 seconds after that reading was
+sent, whichever is longer. The next reading gets its own budget. On a physical
+iPhone, once a `Wait for` expires, QaReN checks only for an open system prompt.
+A target found on that last read cannot pass the line.
+
+If the runner does not answer, QaReN reads the app's process, restarts the
+runner once with an attach-only start (iOS: the reap and
 relaunch above, inside one `READY_TIMEOUT_MS` window; a timeout containment
 already relaunching it is waited for and counts against the limit; Android: the
 ordinary runner start, without the stale-artifact rebuild, after force-stopping an

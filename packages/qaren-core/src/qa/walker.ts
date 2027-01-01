@@ -426,7 +426,6 @@ import {
   appAlertProven,
   AppProcessGoneError,
   CaptureDeadline,
-  boundedCapture,
   emitCaptureDiagnostics,
   emitQuotedTargetDiagnostic,
   NativeCaptureError,
@@ -610,7 +609,7 @@ export interface WalkerDeps {
     hideGuardRead?: true;
   }): Promise<Screen>;
   // iOS only: waits for the reader to finish a read that a deadline cut. True when there was one.
-  finishCutRead?(timing?: TimingObserver): Promise<boolean>;
+  finishCutRead?(timing?: TimingObserver, ms?: number): Promise<boolean>;
   // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
   // whose presence read failed, a quoted Scroll until, and a drawing under an empty Toolbar. No other step judges by
   // either read.
@@ -2074,11 +2073,9 @@ async function walkBlockScoped(
   };
   // The reader answers only after a read that a deadline cut. That wait comes before the next read's clock starts:
   // counted in it, a slow screen would be refused as too old.
-  const finishCutRead = async (until?: number): Promise<boolean> =>
+  const finishCutRead = async (ms?: number): Promise<boolean> =>
     deps.finishCutRead !== undefined &&
-    (await boundedCapture(until === undefined ? undefined : Math.max(0, until - deps.now()), () =>
-      deps.finishCutRead!(deps.timing && ((e) => observeTiming(deps.timing, { ...e, line }))),
-    ));
+    deps.finishCutRead(deps.timing && ((e) => observeTiming(deps.timing, { ...e, line })), ms);
   const captureOnce = async (
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
@@ -2143,7 +2140,7 @@ async function walkBlockScoped(
           if (incomplete && deadline !== undefined && deps.now() >= deadline)
             throw incomplete.withReads(reads, deps.now() - startedAt);
           try {
-            const waited = await finishCutRead(until);
+            const waited = await finishCutRead(until && Math.max(0, until - deps.now()));
             if (reads++ > 0 || waited) readStartedAt = deps.now();
             startPressGuardRead?.();
             history?.deadline('read', until, {
@@ -2337,11 +2334,12 @@ async function walkBlockScoped(
   // The step goes on without an optional read that came late or incomplete. [seen] tells a list that iOS cut short.
   const optionalRead = async (
     item: Exclude<Item, { kind: 'check' }> | undefined,
-    purpose: 'every-view' | 'provenance',
+    purpose: 'every-view' | 'provenance' | 'prompt',
     until?: number,
     seen?: { cut?: boolean },
   ): Promise<Observation | undefined> => {
     try {
+      if (purpose === 'prompt') return await captureOnce(undefined, true, true, 'resolve', until);
       return await captureOnce(item, false, false, purpose, until);
     } catch (error) {
       if (error instanceof NativeSnapshotIncomplete) {
@@ -2352,6 +2350,7 @@ async function walkBlockScoped(
       }
       if (
         error instanceof CaptureDeadline ||
+        (purpose === 'prompt' && error instanceof NativeCaptureError) ||
         (error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE')
       )
         return undefined;
@@ -6915,6 +6914,7 @@ async function walkBlockScoped(
     const handled = handledFor.get(item) ?? [];
     const first = !lateLogin ? remembered : handled.length < 2 ? handled[0] : null;
     if (opts.recover === false || !deps.hideDevMenu) return undefined;
+    if (deps.readOnly && item.kind === 'wait' && proof === 'absent-surface') return undefined;
     recovered.set(item, null);
     loginReplayed = false;
     let fresh: Observation;
@@ -8994,7 +8994,7 @@ async function walkBlockScoped(
             if (recovering === 'accepted') continue items;
             if (recovering === 'retry') continue attempts;
             if (recovering) return recovering;
-            if (unchanged) {
+            const report = (shot?: string) => {
               const miss =
                 reactOnly || cover
                   ? undefined
@@ -9005,7 +9005,7 @@ async function walkBlockScoped(
                   1,
                   miss ? `${reason}; ${miss.reason}` : reason,
                   observation.screen,
-                  await shoot(item),
+                  shot,
                   undefined,
                   false,
                   'TARGET_NOT_FOUND',
@@ -9019,7 +9019,9 @@ async function walkBlockScoped(
                 ),
                 observation.screen,
               );
-            }
+            };
+            if (unchanged && deps.readOnly && planWalk) throw new RunnerQuestion(report);
+            if (unchanged) return report(await shoot(item));
             terminalWaitMiss = true;
             usable(observation, item, deadline);
             throw new EvidenceExpired(true);
@@ -12596,6 +12598,14 @@ async function walkBlockScoped(
             appProcessLost('app-process-changed');
             error = processChanged();
           }
+        }
+        const expired = planWalk && error instanceof EvidenceExpired && error.itemExpired;
+        if (deps.readOnly && item.kind === 'wait' && (expired || error instanceof RunnerQuestion)) {
+          if (!deps.recoverRunner) await finishCutRead();
+          const waitEvidence = { latest, newest, lineRead, literalReportRead, latestObservation };
+          const fresh = await optionalRead(undefined, 'prompt', deps.now() + CAPTURE_BUDGET_MS);
+          ({ latest, newest, lineRead, literalReportRead, latestObservation } = waitEvidence);
+          if (fresh?.screen.front === 'dialog') return refuseLine(item, IOS_OWNER_PROMPT_REFUSAL);
         }
         // The runner answered (or was not asked): the deferred result stands, emitted only now.
         if (error instanceof RunnerQuestion) return error.answer();

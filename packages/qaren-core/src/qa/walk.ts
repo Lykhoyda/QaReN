@@ -1833,8 +1833,8 @@ export async function openSession(
     settleScreen: (read) => settleReadScreen(read, { appId, releaseApp: installed }),
     ...(platform === 'ios'
       ? {
-          finishCutRead: (timing?: TimingObserver) =>
-            stop.track(() => finishCutCommand(timing && { now, observe: timing })),
+          finishCutRead: (t?: TimingObserver, ms?: number) =>
+            stop.track(() => boundedCapture(ms, () => finishCutCommand(t && { now, observe: t }))),
         }
       : {}),
     captureScreen: (options) =>

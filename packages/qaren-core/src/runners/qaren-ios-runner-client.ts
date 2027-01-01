@@ -1602,7 +1602,7 @@ export interface LivenessProbeDeps {
   httpProbe?: (port: number, timeoutMs: number) => Promise<HttpProbeResult>;
   /** Called when probe discovers 'dead' state. Defaults to the real teardown. */
   clearState?: () => void;
-  /** HTTP probe timeout in ms. Default 2000, or what is left of 22 s since a cut command was sent. */
+  /** HTTP probe timeout in ms. Default: the greater of 2000 and the cut command's remaining budget. */
   timeoutMs?: number;
   /** GH #383: injected plugin version for hermetic tests; undefined → getPluginVersion(). */
   pluginVersion?: string | null;
@@ -1868,7 +1868,7 @@ export async function probeFastRunnerLivenessDetailed(
 
   const state = getState();
   if (!state) return { liveness: 'dead' };
-  // A read that takes CAPTURE_BUDGET_MS is refused as evidence, so a command out for longer is not waited for.
+  // A cut command's budget runs from its send, but even a probe near the end gets at least 2 s.
   const held = unanswered?.runner === state ? unanswered : undefined;
   const busyMs = held ? held.sentAt + CAPTURE_BUDGET_MS - performance.now() : 0;
   const timeoutMs = deps.timeoutMs ?? Math.max(2000, busyMs);
