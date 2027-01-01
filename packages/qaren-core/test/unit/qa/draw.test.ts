@@ -101,9 +101,12 @@ const KEYBOARD_READ = recordedRead('ios-profile.json', 'wait').slice(0, 46);
 const keyboardOver = (rect: Rect, rows = KEYBOARD_READ): Screen =>
   Object.assign(
     join(
-      [...rows, { ...pad(rect), parentIndex: rows.length - 1 }].map(
-        (node, index) => ({ hittable: true, ...node, index, ref: `@${index}` }),
-      ),
+      [...rows, { ...pad(rect), parentIndex: rows.length - 1 }].map((node, index) => ({
+        hittable: true,
+        ...node,
+        index,
+        ref: `@${index}`,
+      })),
       [],
     ),
     { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
