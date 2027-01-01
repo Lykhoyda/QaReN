@@ -559,7 +559,9 @@ jobs:
         run: |
           mkdir -p "$QAREN_METRO_SMOKE_OUT"
           export PATH="$RUNNER_TEMP/pnpm-12.16.1/bin:$PATH"
-          version=$(cd "$QAREN_METRO_SMOKE_APP" && pnpm --version)
+          # The test watches the registry only from its own start. Offline, a Corepack pnpm found here fails instead of
+          # asking for a release.
+          version=$(cd "$QAREN_METRO_SMOKE_APP" && COREPACK_ENABLE_NETWORK=0 pnpm --version) || version="(it gave no version)"
           if [ "$version" != 12.16.1 ] || (: < /dev/tty) 2>/dev/null; then
             echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: this step needs pnpm 12.16.1 and no terminal; it has pnpm $version"
             exit 1
