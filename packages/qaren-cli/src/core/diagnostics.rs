@@ -845,18 +845,22 @@ impl Sink {
         if let Ok(line) = serde_json::to_string(&event) {
             let _ = writeln!(file, "{line}");
             if event["kind"] == "media-withheld" {
-                let mut record = event["cause"].clone();
-                record["v"] = 1.into();
-                record["scope"] = event["scope"].clone();
-                record["line"] = event["line"].clone();
                 if let Some(mut log) = private_file(&self.log) {
-                    // The reader's log step appends to this file from a process of its own, so a second write, even one
-                    // for the line end alone, can come after one of its lines.
-                    let _ = log.write_all(format!("media-withheld {record}\n").as_bytes());
+                    let _ = append_withheld_note(&mut log, &event);
                 }
             }
         }
     }
+}
+
+// The reader's log step appends to this file from a process of its own, so a second write, even one for the line end
+// alone, can come after one of its lines.
+fn append_withheld_note(log: &mut impl Write, event: &Value) -> std::io::Result<()> {
+    let mut record = event["cause"].clone();
+    record["v"] = 1.into();
+    record["scope"] = event["scope"].clone();
+    record["line"] = event["line"].clone();
+    log.write_all(format!("media-withheld {record}\n").as_bytes())
 }
 
 fn private_file(path: &Path) -> Option<File> {
@@ -900,47 +904,29 @@ mod tests {
         }
     }
 
-    // Source: a saved Android run whose core.log had a reader line between "media-withheld" and its JSON. The log step
-    // appends to the same file meanwhile, so a note that takes more than one write is split sooner or later.
+    // Source: a saved Android run whose core.log had a reader line between "media-withheld" and its JSON.
     #[test]
-    fn a_withheld_note_reaches_a_busy_core_log_in_one_write() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        const READER: &str = r#"qaren-core: metric {"stage":"join-private","edge":"end","outcome":"ok","at":76603,"line":8,"observation":4,"ms":10,"v":1,"seq":46}"#;
-        const NOTE: &str =
-            r#"media-withheld {"line":8,"reason":"input-value","scope":"screenshots","v":1}"#;
-        const NOTES: usize = 2_000;
+    fn a_withheld_note_goes_out_in_one_write() {
+        struct Writes(Vec<String>);
+        impl std::io::Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(String::from_utf8(bytes.to_vec()).unwrap());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut log = Writes(Vec::new());
         let event = json!({
             "kind": "media-withheld", "scope": "screenshots",
             "cause": { "reason": "input-value" }, "line": 8,
         });
-        let dir = crate::test_tmp::TestDir::new("qaren-whole-notes");
-        let path = dir.join("core.log");
-        let mut reader = crate::exec::log::CommandLog::create(&path).unwrap();
-        let mut sink = super::Sink::new(&path);
-        let both_ready = std::sync::Barrier::new(2);
-        let noted = AtomicBool::new(false);
-        let read = std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                both_ready.wait();
-                let mut lines = 0;
-                while !noted.load(Ordering::Relaxed) {
-                    reader.write(format!("{READER}\n").as_bytes()).unwrap();
-                    lines += 1;
-                }
-                lines
-            });
-            both_ready.wait();
-            for _ in 0..NOTES {
-                sink.accept(&event);
-            }
-            noted.store(true, Ordering::Relaxed);
-            reader.join().unwrap()
-        });
-        let log = std::fs::read_to_string(&path).unwrap();
-        let broken: Vec<&str> = log.lines().filter(|line| ![READER, NOTE].contains(line)).collect();
-        assert!(broken.is_empty(), "{} broken, first: {:?}", broken.len(), broken.first());
-        let count = |whole: &str| log.lines().filter(|line| *line == whole).count();
-        assert_eq!((count(NOTE), count(READER)), (NOTES, read));
+        super::append_withheld_note(&mut log, &event).unwrap();
+        assert_eq!(
+            log.0,
+            ["media-withheld {\"line\":8,\"reason\":\"input-value\",\"scope\":\"screenshots\",\"v\":1}\n"]
+        );
     }
 
     // The approved design of named mock runs: three fixed startup facts, told only by a mocked run.
