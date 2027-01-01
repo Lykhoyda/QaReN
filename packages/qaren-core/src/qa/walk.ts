@@ -1986,11 +1986,11 @@ export async function openSession(
         return 'down';
       }),
     comparisonScreenshot: physical ? undefined : comparisonScreenshot,
-    async screenshot(name, beside) {
+    async screenshot(name) {
       if (stop.stopping || physical) return undefined;
       const path = join(request.runDir, name);
       const shot = await stop.track(() =>
-        captureQaScreenshot(platform, path, target.deviceId, appId, request.videoPolicy, beside),
+        captureQaScreenshot(platform, path, target.deviceId, appId, request.videoPolicy),
       );
       if (!shot.ok) log(`screenshot ${name} failed: ${shot.reason}`);
       return shot.ok ? name : undefined;
@@ -2327,6 +2327,10 @@ async function walkRequest(
       () => undefined,
     );
   const finish = async (payload: ResultPayload, close?: () => Promise<void>): Promise<never> => {
+    // A Wait's failure may show a screenshot no row lists; it must not outlast a result that drops it.
+    const pictureOf = (result: object): string | undefined =>
+      (result as { failure?: { screenshot?: string } }).failure?.screenshot;
+    const walked = pictureOf(payload);
     const faults = await settleRequestFaults();
     if (faults) payload = { ...payload, requestFaults: faults };
     // A stop found after the walker's last check, at the final read included, still leaves the verdict
@@ -2373,33 +2377,34 @@ async function walkRequest(
       reason instanceof InputPrivacyRefusal || reason instanceof OwnerPromptStop
         ? reason
         : undefined;
-    const code = (written = writer.result(
-      stop.stopping
-        ? {
-            verdict: 'REFUSED',
-            code: stopRefusal?.code ?? 'RUN_CANCELLED',
-            message: stopRefusal?.message ?? 'the run was cancelled',
-            lease: request.lease,
-            videoPublication: 'unknown',
-            ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
-              ? { pressEvidence: pressReadback }
-              : {}),
-            jev: payload.jev,
-            ...(attachRestart ? { attachRestart } : {}),
-            ...(playProtect ? { playProtect } : {}),
-            ...(faults ? { requestFaults: faults } : {}),
-            ...(mock
-              ? { stop: reason instanceof InputPrivacyRefusal ? 'privacy' : 'cancel', ...lost }
-              : {}),
-          }
-        : {
-            ...payload,
-            ...(attachRestart ? { attachRestart } : {}),
-            ...(playProtect ? { playProtect } : {}),
-            ...(request.interaction ? { interaction: request.interaction.policy } : {}),
-            ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
-          },
-    ));
+    const result: ResultPayload = stop.stopping
+      ? {
+          verdict: 'REFUSED',
+          code: stopRefusal?.code ?? 'RUN_CANCELLED',
+          message: stopRefusal?.message ?? 'the run was cancelled',
+          lease: request.lease,
+          videoPublication: 'unknown',
+          ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
+            ? { pressEvidence: pressReadback }
+            : {}),
+          jev: payload.jev,
+          ...(attachRestart ? { attachRestart } : {}),
+          ...(playProtect ? { playProtect } : {}),
+          ...(faults ? { requestFaults: faults } : {}),
+          ...(mock
+            ? { stop: reason instanceof InputPrivacyRefusal ? 'privacy' : 'cancel', ...lost }
+            : {}),
+        }
+      : {
+          ...payload,
+          ...(attachRestart ? { attachRestart } : {}),
+          ...(playProtect ? { playProtect } : {}),
+          ...(request.interaction ? { interaction: request.interaction.policy } : {}),
+          ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
+        };
+    if (walked && pictureOf(result) !== walked && !rows.some((row) => row.screenshot === walked))
+      rmSync(join(request.runDir, walked), { force: true });
+    const code = (written = writer.result(result));
     history?.mark('result', { code });
     if (close) await close();
     return exitAfterDrain(code);
