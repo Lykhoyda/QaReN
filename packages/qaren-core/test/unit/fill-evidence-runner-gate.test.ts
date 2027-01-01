@@ -7,6 +7,7 @@ import {
   _setFetchForTest,
   runIOS,
 } from '../../dist/runners/qaren-ios-runner-client.js';
+import { classifyAndroidHealth } from '../../dist/runners/qaren-android-runner-client.js';
 import {
   classifyRunnerCompatibility,
   REQUIRED_ANDROID_COMMANDS,
@@ -56,6 +57,7 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'DRAWING_ORDER_V1',
         'ANDROID_TOAST_V1',
         'IDENTIFIER_IS_LABEL_V1',
+        'FILL_CAUSE_V1',
       ],
     ],
   ] as const) {
@@ -76,6 +78,24 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
     );
   }
 });
+
+for (const missing of ['ANDROID_TOAST_V1', 'IDENTIFIER_IS_LABEL_V1', 'FILL_CAUSE_V1'])
+  test(`an Android runner that lacks only ${missing} is stale`, () => {
+    const health = (capabilities: readonly string[]) => ({
+      protocolVersion: 2,
+      commands: [...REQUIRED_ANDROID_COMMANDS],
+      capabilities: [...capabilities],
+    });
+    assert.deepEqual(
+      classifyAndroidHealth(
+        health(REQUIRED_ANDROID_FEATURES.filter((feature) => feature !== missing)),
+      ),
+      { compatible: false, reason: 'missing-features', missing: [missing] },
+    );
+    assert.deepEqual(classifyAndroidHealth(health(REQUIRED_ANDROID_FEATURES)), {
+      compatible: true,
+    });
+  });
 
 for (const capable of [false, true]) {
   test(`a focused replace ${capable ? 'reaches' : 'never reaches'} a runner ${capable ? 'with' : 'without'} FILL_EVIDENCE_V1`, async () => {

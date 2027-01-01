@@ -69,6 +69,8 @@ export const REQUIRED_ANDROID_FEATURES = [
   'ANDROID_TOAST_V1',
   // A runner without it sends a shared label as if it were a testID, so an app-filled password would count as typed.
   'IDENTIFIER_IS_LABEL_V1',
+  // A runner without it loses the field after a refusal, so a refused Fill cannot name its cause.
+  'FILL_CAUSE_V1',
 ] as const;
 
 export const REQUIRED_ANDROID_COMMANDS = [

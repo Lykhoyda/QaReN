@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyNativeVerification } from '../../dist/handlers/fill-verify.js';
+import { classifyNativeVerification, fillCauseSentence } from '../../dist/handlers/fill-verify.js';
 
 test('stable exact native verification is the only success', () => {
   assert.deepEqual(classifyNativeVerification('exact', true), {
@@ -41,4 +41,51 @@ test('a stable case-only difference is its own unverified evidence, never verifi
   assert.equal(v.evidence, 'case-normalized');
   assert.equal(v.observedMismatch, false);
   assert.equal(classifyNativeVerification('case-normalized', false).evidence, 'unavailable');
+});
+
+test('only a stable mismatch can say that the field shows its earlier text', () => {
+  const unchanged = { unchanged: true };
+  assert.equal(classifyNativeVerification('mismatch', true, unchanged).cause, 'unchanged');
+  assert.equal('cause' in classifyNativeVerification('mismatch', true), false);
+  assert.equal('cause' in classifyNativeVerification('mismatch', false, unchanged), false);
+  for (const verdict of ['exact', 'secure-masked', 'case-normalized', 'unreadable'] as const)
+    assert.equal('cause' in classifyNativeVerification(verdict, true, unchanged), false, verdict);
+});
+
+test('a silent app takes the proof only from a stable exact read', () => {
+  for (const silence of ['no-answer', 'connection-lost'] as const) {
+    assert.deepEqual(classifyNativeVerification('exact', true, { silence }), {
+      verified: false,
+      evidence: silence,
+      native: 'exact',
+      nativeStable: true,
+      observedMismatch: false,
+      cause: silence,
+    });
+    for (const [native, nativeStable, evidence] of [
+      ['exact', false, 'unavailable'],
+      ['secure-masked', true, 'masked'],
+      ['unreadable', true, 'unavailable'],
+      ['mismatch', true, 'mismatch'],
+      ['case-normalized', true, 'case-normalized'],
+    ] as const)
+      assert.deepEqual(
+        classifyNativeVerification(native, nativeStable, { silence }),
+        {
+          verified: false,
+          evidence,
+          native,
+          nativeStable,
+          observedMismatch: native === 'mismatch',
+        },
+        native,
+      );
+  }
+});
+
+test('a cause has a sentence only when it is one of the known words', () => {
+  for (const word of ['unchanged', 'no-answer', 'same-dots', 'connection-lost'])
+    assert.ok(fillCauseSentence(word), word);
+  for (const other of ['toString', '', 'Unchanged', undefined, null, 1, ['unchanged'], {}])
+    assert.equal(fillCauseSentence(other), undefined);
 });

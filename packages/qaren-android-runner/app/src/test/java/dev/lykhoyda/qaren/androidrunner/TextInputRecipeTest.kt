@@ -88,6 +88,43 @@ class TextInputRecipeTest {
     }
 
     @Test
+    fun onlyAProvenMismatchWithTheEarlierTextShowsThatText() {
+        assertTrue(TextInputRecipe.showsEarlierText("mismatch", "new", before = "old", raw = "old"))
+        assertTrue(TextInputRecipe.showsEarlierText("mismatch", "new", before = "", raw = ""))
+        // An empty field that shows its hint before and after.
+        assertTrue(TextInputRecipe.showsEarlierText("mismatch", "new", before = "Your name", raw = "Your name"))
+        assertFalse(TextInputRecipe.showsEarlierText("mismatch", "new", before = "old", raw = "ne"))
+        assertFalse(TextInputRecipe.showsEarlierText("mismatch", "new", before = null, raw = null))
+        assertFalse(TextInputRecipe.showsEarlierText("mismatch", "new", before = null, raw = ""))
+        assertFalse(TextInputRecipe.showsEarlierText("mismatch", "Your name", before = "Your name", raw = "Your name"))
+        for (verdict in listOf("exact", "secure-masked", "unreadable", "ambiguous", "target-lost")) {
+            assertFalse(verdict, TextInputRecipe.showsEarlierText(verdict, "new", before = "old", raw = "old"))
+        }
+    }
+
+    @Test
+    fun onlyAsManyDotsAsTheNewPasswordLookTheSame() {
+        val four = "\u2022".repeat(4)
+        assertTrue(TextInputRecipe.sameDots("abcd", before = four, after = four))
+        // A password made of dots, which classifySetText takes for an accepted text.
+        assertTrue(TextInputRecipe.sameDots(four, before = four, after = four))
+        assertEquals(SetTextOutcome.ACCEPTED, TextInputRecipe.classifySetText(four, before = four, after = four))
+        // Two emoji are four UTF-16 units, and a field may show one dot for either.
+        assertTrue(TextInputRecipe.sameDots("\uD83D\uDE00\uD83D\uDE00", before = four, after = four))
+        assertTrue(TextInputRecipe.sameDots("abc\uD83D\uDE00", before = four, after = four))
+        // A hint made of dots, shown by an empty field.
+        assertTrue(TextInputRecipe.sameDots("wxyz", before = four, after = four))
+        assertFalse(TextInputRecipe.sameDots("abc", before = four, after = four))
+        assertFalse(TextInputRecipe.sameDots("abcde", before = four, after = four))
+        assertFalse(TextInputRecipe.sameDots("abcd", before = "\u2022\u2022", after = four))
+        assertFalse(TextInputRecipe.sameDots("abcd", before = null, after = four))
+        assertFalse(TextInputRecipe.sameDots("abcd", before = null, after = null))
+        assertFalse(TextInputRecipe.sameDots("abcd", before = "wxyz", after = "wxyz"))
+        assertFalse(TextInputRecipe.sameDots("", before = "", after = ""))
+        assertFalse(TextInputRecipe.sameDots("", before = four, after = four))
+    }
+
+    @Test
     fun keyEventFallbackViableForEmptyAndShortAscii() {
         assertTrue(TextInputRecipe.keyEventFallbackViable(""))
         assertTrue(TextInputRecipe.keyEventFallbackViable("hello world 42!"))

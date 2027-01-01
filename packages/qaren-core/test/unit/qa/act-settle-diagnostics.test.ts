@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { QaDispatchContext, QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
 import {
@@ -27,63 +26,25 @@ import {
   _setFetchForTest as setAndroidFetch,
 } from '../../../dist/runners/qaren-android-runner-client.js';
 import { join as projectScreen, type NativeNode } from '../../../dist/qa/screen.js';
-import { runInNewContext } from 'node:vm';
 import {
   createDevicePressHandler,
-  entryMismatchOf,
-  extractMutationDisposition,
   performExactFill,
 } from '../../../dist/handlers/device-interact.js';
 import { clearRefMap, updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
 import { failResult, okResult } from '../../../dist/utils.js';
 import { createRowTimer } from '../../../dist/qa/row-timing.js';
-import { HandlerError, describeError, fillEvidence, unwrap } from '../../../dist/qa/adapt.js';
+import { HandlerError } from '../../../dist/qa/adapt.js';
 import { classifyNativeVerification } from '../../../dist/handlers/fill-verify.js';
-import { isRecord } from '../../../dist/qa/questions.js';
 import { recover } from '../../../dist/qa/recover.js';
-import { observeTiming, type TimingContext, type TimingEvent } from '../../../dist/qa/timing.js';
-import { createStop } from '../../../dist/qa/stop.js';
+import type { TimingEvent } from '../../../dist/qa/timing.js';
 import { AppProcessGoneError } from '../../../dist/qa/capture.js';
-import { runPlan, type ActResult } from '../../../dist/qa/walker.js';
+import { runPlan } from '../../../dist/qa/walker.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
-import * as liveHit from '../../../dist/qa/live-hit.js';
+import { actAdapter as fixture } from './act-adapter.ts';
 import { nativeCapture } from './platform-presence-fixtures.ts';
 import { walker, scriptedJudge, screen, element } from './judgment-fixtures.ts';
 import type { ToolResult } from '../../../dist/utils.js';
-
-function fixture(throwSink = false) {
-  const source = readFileSync(new URL('../../../dist/qa/walk.js', import.meta.url), 'utf8');
-  const from = source.indexOf('function act(');
-  const to = source.indexOf('// Attach over CDP', from);
-  assert.ok(from >= 0 && to > from);
-  const logs: string[] = [];
-  const stop = createStop();
-  // Execute the built action adapter without starting the wire, CDP, or a device session.
-  const act: (
-    handler: () => Promise<ToolResult>,
-    proven: boolean,
-    timing?: TimingContext,
-  ) => Promise<ActResult> = runInNewContext(`${source.slice(from, to)}; act`, {
-    observeTiming,
-    QaDispatchError,
-    AppProcessGoneError,
-    HandlerError,
-    extractMutationDisposition,
-    entryMismatchOf,
-    describeError,
-    fillEvidence,
-    unwrap,
-    isRecord,
-    sentAfterUnavailableRead: liveHit.sentAfterUnavailableRead,
-    stop,
-    log: (line: string) => {
-      logs.push(line);
-      if (throwSink) throw new Error('PRIVATE-log-sink');
-    },
-  });
-  return { act, logs, stop };
-}
 
 function result(meta?: unknown, ok = true): ToolResult {
   return {

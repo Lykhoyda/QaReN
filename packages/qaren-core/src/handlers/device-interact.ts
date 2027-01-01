@@ -1,4 +1,4 @@
-import { sleep as cancellableSleep } from '../domain/cancellation.js';
+import { isAbort, sleep as cancellableSleep } from '../domain/cancellation.js';
 import {
   MIN_DRAG_TRAVEL,
   trimScrollBand,
@@ -60,6 +60,8 @@ import type { RecoveryTier } from './runner-leak-recovery.js';
 import { reopenSessionForRecovery } from './device-session.js';
 import type { FlatNode } from '../fast-runner-ref-map.js';
 import type { CDPClient } from '../cdp-client.js';
+import { defaultTimeout } from '../cdp/timeout-config.js';
+import { CDPProtocolError, CDPRequestTimeoutError } from '../cdp/transport.js';
 import { exactIdentities } from '../qa/identity.js';
 import { join, validateReactHostEvidence, type NativeNode } from '../qa/screen.js';
 import { captureQaReact } from '../qa/react-capture.js';
@@ -84,6 +86,10 @@ import {
 } from '../fast-runner-ref-map.js';
 import {
   classifyNativeVerification,
+  FILL_CAUSES,
+  fillCauseSentence,
+  type AppSilence,
+  type FillCause,
   type NativeVerifyVerdict,
   type NativeVerification,
 } from './fill-verify.js';
@@ -1293,7 +1299,7 @@ async function runNativeVerifyInput(
   operationToken?: string,
   qaContext?: QaDispatchContext,
   placeholderIsEmpty = false,
-): Promise<{ verdict: NativeVerifyVerdict; stable: boolean }> {
+): Promise<{ verdict: NativeVerifyVerdict; stable: boolean; unchanged?: boolean }> {
   const result = await runNative(['verify-input', binding.inputRef, text], {
     qaContext,
     settle: { enabled: false },
@@ -1307,11 +1313,15 @@ async function runNativeVerifyInput(
   if (result.isError) return { verdict: 'unavailable', stable: false };
   try {
     const envelope = JSON.parse(result.content[0].text) as {
-      data?: { verifyVerdict?: string; verifyStable?: boolean };
+      data?: { verifyVerdict?: string; verifyStable?: boolean; verifyUnchanged?: boolean };
     };
     const v = envelope.data?.verifyVerdict;
     if (typeof v === 'string' && NATIVE_VERIFY_VERDICTS.has(v)) {
-      return { verdict: v as NativeVerifyVerdict, stable: envelope.data?.verifyStable === true };
+      return {
+        verdict: v as NativeVerifyVerdict,
+        stable: envelope.data?.verifyStable === true,
+        unchanged: envelope.data?.verifyUnchanged === true,
+      };
     }
   } catch {
     /* fall through */
@@ -1319,10 +1329,39 @@ async function runNativeVerifyInput(
   return { verdict: 'unavailable', stable: false };
 }
 
+// An Android app that refuses a text puts its own back from its JavaScript, which may run only after the field was
+// read. An empty read waits there behind that work; any answer, also an error, shows that the app came past it.
+async function appSilence(client: CDPClient): Promise<AppSilence | undefined> {
+  const until = performance.now() + defaultTimeout('android');
+  const ask = async (): Promise<AppSilence | undefined> => {
+    for (;;) {
+      // The client reconnects by itself. While it still tries a link, that link already counts as connected, and a
+      // question on it is lost without an error if the client gives the link up.
+      const linked = client.isConnected && !client.reconnectState.active;
+      // Read after the look and used without another wait, so that nothing starts once the limit has passed.
+      const left = Math.ceil(until - performance.now());
+      if (left <= 0) return 'connection-lost';
+      if (linked)
+        return client.evaluate('0', false, left, 'read').then(
+          () => undefined,
+          (error: unknown) => {
+            if (isAbort(error) || error instanceof QaDispatchError) throw error;
+            if (error instanceof CDPProtocolError) return undefined;
+            return error instanceof CDPRequestTimeoutError ? 'no-answer' : 'connection-lost';
+          },
+        );
+      await cancellableSleep(Math.min(200, left));
+    }
+  };
+  const silence = await ask();
+  return silence === 'connection-lost' ? ask() : silence;
+}
+
 async function finalVerification(
   binding: ExactFillBinding,
   text: string,
   operationToken: string,
+  client: CDPClient | null,
   qaContext?: QaDispatchContext,
   qaTiming?: TimingContext,
 ): Promise<NativeVerification> {
@@ -1331,10 +1370,15 @@ async function finalVerification(
     qaTiming?.now ?? (() => performance.now()),
     'type-readback',
     async () => {
+      const silence =
+        client && getActiveSession()?.platform === 'android' ? await appSilence(client) : undefined;
       const native = await measureDispatchPhase('dispatch-readback', qaContext?.line, () =>
         runNativeVerifyInput(binding, text, operationToken, qaContext),
       );
-      return classifyNativeVerification(native.verdict, native.stable);
+      return classifyNativeVerification(native.verdict, native.stable, {
+        unchanged: native.unchanged,
+        silence,
+      });
     },
     (result) =>
       result.verified ? 'ok' : result.evidence === 'unavailable' ? 'unavailable' : 'failed',
@@ -1367,6 +1411,7 @@ interface FillFailureOpts {
   mutation: FillMutationDisposition;
   pathsTried: string[];
   verification?: NativeVerification;
+  cause?: FillCause;
   hint?: string;
   entryMismatch?: EntryMismatch;
   bindingLost?: BindingLost;
@@ -1386,9 +1431,11 @@ function fillFailure(
   message: string,
   opts: FillFailureOpts,
 ): ToolResult {
-  return failResult(message, code, {
+  const cause = opts.cause ?? opts.verification?.cause;
+  return failResult(fillCauseSentence(cause) ?? message, code, {
     mutation: opts.mutation,
     pathsTried: opts.pathsTried,
+    ...(cause ? { fillCause: cause } : {}),
     ...(opts.entryMismatch ? { entryMismatch: opts.entryMismatch } : {}),
     ...(opts.bindingLost ? { bindingLost: opts.bindingLost } : {}),
     ...(opts.verification
@@ -1641,6 +1688,7 @@ async function exactFill(
         binding,
         args.text,
         operationToken,
+        null,
         new QaDispatchContext(now() + 4_000, now),
       );
       return verification.verified ? 'exact' : 'uncertain';
@@ -1666,18 +1714,20 @@ async function exactFill(
     const mutation = extractMutationDisposition(primary);
     if (isSetTextRejectedError(primary)) {
       if (mutation === 'possible') {
-        return fillFailure(
-          'TEXT_ENTRY_UNVERIFIED',
-          `The fill's native attempt may have mutated the field before rejecting text entry: ${extractErrorText(primary)}`,
-          { mutation: 'possible', pathsTried },
-        );
+        // Only the Android runner refuses this way, and only for a password field that shows as many dots as before.
+        return fillFailure('TEXT_ENTRY_UNVERIFIED', FILL_CAUSES['same-dots'], {
+          mutation: 'possible',
+          pathsTried,
+          cause: 'same-dots',
+        });
       }
-      if (mutation === 'observed') {
-        mutationSeen = 'observed';
+      // An Android app may put its old text back before the runner's first read, which then names no mutation.
+      if (mutation === 'observed' || getActiveSession()?.platform === 'android') {
         const verification = await finalVerification(
           binding,
           args.text,
           operationToken,
+          client,
           args.qaContext,
           args.qaTiming,
         );
@@ -1689,15 +1739,18 @@ async function exactFill(
             timings_ms: { nativeType: Date.now() - tNative },
           });
         }
-        return fillFailure(
-          'TEXT_ENTRY_UNVERIFIED',
-          'The fill observed a rejected native mutation but could not verify the retained target; not retrying.',
-          {
-            mutation: verification.observedMismatch ? 'observed' : 'possible',
-            pathsTried,
-            verification,
-          },
-        );
+        const conclusive = verification.observedMismatch || verification.cause !== undefined;
+        if (mutation === 'observed' || conclusive)
+          return fillFailure(
+            'TEXT_ENTRY_UNVERIFIED',
+            'The fill observed a rejected native mutation but could not verify the retained target; not retrying.',
+            {
+              mutation: verification.observedMismatch ? 'observed' : 'possible',
+              pathsTried,
+              // The walker passes masked or missing evidence as unverified, and this text was refused.
+              ...(conclusive ? { verification } : {}),
+            },
+          );
       }
       return fillFailure(
         'TEXT_ENTRY_UNVERIFIED',
@@ -1738,6 +1791,7 @@ async function exactFill(
       binding,
       args.text,
       operationToken,
+      client,
       args.qaContext,
       args.qaTiming,
     );
@@ -1762,6 +1816,7 @@ async function exactFill(
     binding,
     args.text,
     operationToken,
+    client,
     args.qaContext,
     args.qaTiming,
   );

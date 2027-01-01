@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.EditText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
@@ -113,6 +112,28 @@ class FocusedHiddenInputInstrumentedTest {
         assertEquals(listOf(""), inputTexts(hidden))
     }
 
+    @Test
+    fun aTransparentPasswordWithTheDotsOfTheOldOneIsRefusedAfterOneSet() {
+        launch(FocusedHiddenInputFixtureActivity.MODE_REFUSING_PASSWORD)
+        val target = nodes(qaSnapshot(), hidden).single()
+        val canary = "rncanary489"
+        assertEquals(ExactFillPrivacyFixtureActivity.OLD_PASSWORD.length, canary.length)
+        // The second password is what the field shows, so its read-back equals the requested text.
+        listOf(canary, "\u2022".repeat(canary.length)).forEachIndexed { index, password ->
+            try {
+                dispatcher.dispatch(fill(target, password, "op-hidden-same-dots-$index"))
+                fail("a transparent password that shows the same dots as before must refuse")
+            } catch (refusal: SetTextRejectedException) {
+                assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
+                assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+            }
+            assertEquals(
+                listOf("sets ${index + 1}, keys 0"),
+                inputTexts(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER),
+            )
+        }
+    }
+
     private fun launch(mode: String) {
         checkNotNull(dispatcher) // before the fixture launches, so the window list is enabled
         val intent = Intent()
@@ -126,18 +147,8 @@ class FocusedHiddenInputInstrumentedTest {
                 10_000,
             ),
         )
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!fixtureWindowListed() && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        assertTrue(fixtureWindowListed())
+        awaitFixtureWindow()
     }
-
-    private fun fixtureWindowListed(): Boolean = ForegroundGate.hasForegroundWindow(
-        instrumentation.uiAutomation.windows.map {
-            ForegroundGate.WindowSignature(it.type, it.root?.packageName?.toString())
-        },
-        testPackage,
-        AccessibilityWindowInfo.TYPE_APPLICATION,
-    )
 
     private fun qaSnapshot(): JSONObject = dispatcher.dispatch(
         JSONObject()
@@ -175,7 +186,11 @@ class FocusedHiddenInputInstrumentedTest {
         instrumentation.uiAutomation.rootInActiveWindow?.let { stack.addLast(it) }
         while (stack.isNotEmpty()) {
             val node = stack.removeLast()
-            if (node.contentDescription?.toString() == identifier) texts.add(node.text?.toString().orEmpty())
+            if (node.contentDescription?.toString() == identifier) {
+                // Android may answer from its cache, which learns of a change only by an event.
+                node.refresh()
+                texts.add(node.text?.toString().orEmpty())
+            }
             for (index in 0 until node.childCount) node.getChild(index)?.let { stack.addLast(it) }
             node.recycle()
         }

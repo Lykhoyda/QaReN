@@ -2027,8 +2027,12 @@ class CommandDispatcher(
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         gate.counted(Primitive.TEXT) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) }
-        var outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
+        val after = readInput(node).text
+        var outcome = TextInputRecipe.classifySetText(text, before, after)
         var method = "setText"
+        // Before any refusal below: the final read finds the field again only through this record.
+        recordTypeTarget(target, node, cmd, before)
+        refuseSameDots(node, text, before, after)
 
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
             // Codex P2 (#564): an empty request is a CLEAR — it has no keyevent
@@ -2085,7 +2089,6 @@ class CommandDispatcher(
         // landed, so a keyevent pass could double-apply. Report honestly and
         // let the bridge's own verification layers arbitrate.
 
-        recordTypeTarget(target, node, cmd)
         // GH #581: requested text is never echoed back (secret safety).
         return JSONObject()
             .put("typed", true)
@@ -2150,14 +2153,8 @@ class CommandDispatcher(
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         gate.counted(Primitive.TEXT) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) }
-        val outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
-        if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
-            node.recycle()
-            throw SetTextRejectedException(
-                "The input is not visible to the user and ignored ACTION_SET_TEXT; the keyevent fallback is not used for such an input.",
-                mutation = MutationDisposition.NONE,
-            )
-        }
+        val after = readInput(node).text
+        val outcome = TextInputRecipe.classifySetText(text, before, after)
         recordedTypeTarget = RecordedTypeTarget(
             target = null,
             node = node,
@@ -2167,7 +2164,15 @@ class CommandDispatcher(
             bounds = bounds,
             snapshotGeneration = optionalInt(cmd, "snapshotGeneration"),
             snapshotNodeIndex = optionalInt(cmd, "snapshotNodeIndex"),
+            before = before,
         )
+        refuseSameDots(node, text, before, after)
+        if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
+            throw SetTextRejectedException(
+                "The input is not visible to the user and ignored ACTION_SET_TEXT; the keyevent fallback is not used for such an input.",
+                mutation = MutationDisposition.NONE,
+            )
+        }
         // GH #581: requested text is never echoed back (secret safety).
         return JSONObject()
             .put("typed", true)
@@ -2177,10 +2182,21 @@ class CommandDispatcher(
             .put("inputResolution", "identifier-focused-hidden")
     }
 
+    // For every outcome: a new password that is itself made of dots reads back as ACCEPTED.
+    // POSSIBLE, so that nothing is typed again: the app may have kept the new password.
+    private fun refuseSameDots(node: AccessibilityNodeInfo, requested: String, before: String?, after: String?) {
+        if (!node.isPassword || !TextInputRecipe.sameDots(requested, before, after)) return
+        throw SetTextRejectedException(
+            "The password field shows the same dots as before, so QaReN cannot tell whether the app kept the new password",
+            mutation = MutationDisposition.POSSIBLE,
+        )
+    }
+
     private data class ResolvedInput(val obj: UiObject2, val resolution: String)
 
-    // A null target is an input bound from the accessibility tree alone (AI-489).
-    private data class RecordedTypeTarget(
+    // A null target is an input bound from the accessibility tree alone (AI-489). Not a data class: toString() would
+    // print the field's earlier text.
+    private class RecordedTypeTarget(
         val target: UiObject2?,
         val node: AccessibilityNodeInfo,
         val operationToken: String?,
@@ -2189,6 +2205,7 @@ class CommandDispatcher(
         val bounds: Rect,
         val snapshotGeneration: Int?,
         val snapshotNodeIndex: Int?,
+        val before: String?,
     )
 
     private var recordedTypeTarget: RecordedTypeTarget? = null
@@ -2199,7 +2216,7 @@ class CommandDispatcher(
     private fun optionalString(cmd: JSONObject, key: String): String? =
         cmd.optString(key).ifBlank { null }
 
-    private fun recordTypeTarget(target: UiObject2, node: AccessibilityNodeInfo, cmd: JSONObject) {
+    private fun recordTypeTarget(target: UiObject2, node: AccessibilityNodeInfo, cmd: JSONObject, before: String?) {
         val className = runCatching { target.className ?: "" }
             .getOrDefault(optionalString(cmd, "snapshotElementType").orEmpty())
         val identifier = runCatching { objectIdentifier(target) }
@@ -2215,6 +2232,7 @@ class CommandDispatcher(
             bounds = bounds,
             snapshotGeneration = optionalInt(cmd, "snapshotGeneration"),
             snapshotNodeIndex = optionalInt(cmd, "snapshotNodeIndex"),
+            before = before,
         )
     }
 
@@ -2352,12 +2370,14 @@ class CommandDispatcher(
         val recorded = recordedTypeTarget
         var target: UiObject2? = null
         var recordedNode: AccessibilityNodeInfo? = null
+        var before: String? = null
         var lostVerdict = "target-lost"
         val operationToken = optionalString(cmd, "operationToken")
         if (operationToken != null) {
             if (recorded?.operationToken == operationToken) {
                 target = recorded.target
                 recordedNode = recorded.node
+                before = recorded.before
             }
         } else {
             val candidates = inputCandidates()
@@ -2450,6 +2470,7 @@ class CommandDispatcher(
         var previous: TextInputRecipe.VerifyObservation? = null
         var verdict = "unreadable"
         var stable = false
+        var shown: String? = null
         for (attempt in 0 until 3) {
             val read = readInput(bound)
             val observation = TextInputRecipe.verifyObservation(
@@ -2460,6 +2481,7 @@ class CommandDispatcher(
                 secure,
             )
             verdict = observation.verdict
+            shown = read.text
             if (previous == observation) {
                 stable = true
                 break
@@ -2467,7 +2489,11 @@ class CommandDispatcher(
             previous = observation
             if (attempt < 2) SystemClock.sleep(150)
         }
-        return JSONObject().put("verifyVerdict", verdict).put("verifyStable", stable)
+        val result = JSONObject().put("verifyVerdict", verdict).put("verifyStable", stable)
+        if (stable && TextInputRecipe.showsEarlierText(verdict, expected, before, shown)) {
+            result.put("verifyUnchanged", true)
+        }
+        return result
     }
 
     // Story 10 (#391): read back from the ORIGINAL target node, never from

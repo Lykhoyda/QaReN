@@ -3,6 +3,7 @@
 // scrubbing, driven through the runNative seam.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NO_REPLY, REFUSED, appClient } from '../helpers/app-client.ts';
 
 const { _setActiveSessionForTest, _setRunAgentDeviceForTest, markSnapshotDirty } =
   await import('../../dist/agent-device-wrapper.js');
@@ -11,7 +12,7 @@ const { createDeviceFillHandler, performExactFill, extractTypingMeta } =
 const { updateRefMapFromFlat, clearRefMap } = await import('../../dist/fast-runner-ref-map.js');
 const { okResult, failResult } = await import('../../dist/utils.js');
 const { HandlerError, fillEvidence, unwrap } = await import('../../dist/qa/adapt.js');
-const { QaDispatchContext } = await import('../../dist/domain/qa-dispatch.js');
+const { QaDispatchContext, QaDispatchError } = await import('../../dist/domain/qa-dispatch.js');
 const { createTimingObserver, observeDispatchPhases, formatTimingEvent } =
   await import('../../dist/qa/timing.js');
 
@@ -979,6 +980,186 @@ test('gh-581: android parity — EditText fixtures, same arbiter, same success r
   const fill = calls.find((c) => c.cliArgs[0] === 'fill')!;
   assert.equal(fill.cliArgs[1], '@e2', 'binds the EditText, not the ViewGroup wrapper');
   assert.ok(calls.some((c) => c.cliArgs[0] === 'verify-input'));
+});
+
+const ANDROID_FIELD = [
+  {
+    ref: '@e2',
+    identifier: 'first-name',
+    type: 'android.widget.EditText',
+    rect: { x: 40, y: 110, width: 320, height: 40 },
+  },
+];
+const androidFill = (
+  config: Pick<SeamConfig, 'fill' | 'verify'>,
+  client: Parameters<typeof performExactFill>[1] = null,
+) =>
+  withFillSeam({ platform: 'android', nodes: ANDROID_FIELD as never, ...config }, () =>
+    performExactFill({ alwaysRetype: true, ref: '@e2', text: 'Anna' }, client, NATIVE_ONLY),
+  );
+const refusedFill = (mutation: string) => () =>
+  failResult('rejected', 'SET_TEXT_REJECTED', { mutation });
+const finalRead =
+  (verifyVerdict: string, more: Record<string, unknown> = {}) =>
+  () =>
+    okResult({ verifyVerdict, verifyStable: true, ...more });
+
+for (const [name, fill, otherwise] of [
+  ['the keys were typed', refusedFill('observed'), /observed a rejected native mutation/],
+  ['the runner saw no change', refusedFill('none'), /observed a rejected native mutation/],
+  ['the runner saw the text', undefined, /typed a different value/],
+] as const) {
+  test(`android: a field that shows its earlier text after ${name} names that cause`, async () => {
+    const { result, calls } = await androidFill({
+      fill,
+      verify: finalRead('mismatch', { verifyUnchanged: true }),
+    });
+    const env = envelope(result as never);
+    assert.equal(env.code, 'TEXT_ENTRY_UNVERIFIED');
+    assert.equal(
+      env.error,
+      'The app did not keep the typed text: the field shows what it showed before',
+    );
+    assert.equal(env.meta.fillCause, 'unchanged');
+    assert.equal(env.meta.mutation, 'observed');
+    assert.equal(env.meta.verification.evidence, 'mismatch');
+    assert.equal(calls.filter((call) => call.cliArgs[0] === 'fill').length, 1);
+  });
+
+  test(`android: a field that shows another text after ${name} keeps its own message`, async () => {
+    const { result } = await androidFill({ fill, verify: finalRead('mismatch') });
+    const env = envelope(result as never);
+    assert.match(env.error, otherwise);
+    assert.equal(env.meta.mutation, 'observed');
+    assert.equal('fillCause' in env.meta, false);
+  });
+}
+
+test('android: a refusal without a seen change passes only when the last read shows the text', async () => {
+  const exact = await androidFill({ fill: refusedFill('none'), verify: finalRead('exact') });
+  assert.equal(envelope(exact.result as never).meta.verify, 'exact');
+  for (const verdict of ['secure-masked', 'unreadable', 'target-lost', 'ambiguous']) {
+    const { result } = await androidFill({
+      fill: refusedFill('none'),
+      verify: finalRead(verdict),
+    });
+    const env = envelope(result as never);
+    assert.equal(env.meta.mutation, 'none', verdict);
+    assert.equal(
+      env.error,
+      'The fill could not verify the fill through the retained native target.',
+      verdict,
+    );
+    assert.equal('verification' in env.meta, false, verdict);
+  }
+});
+
+test('android: the app is asked once, as a read, between the write and the last read', async () => {
+  const app = appClient([undefined]);
+  const questionsBefore: [string, number][] = [];
+  // The app puts its old text back only when it comes to the question; until then the field shows the typed one.
+  const { result } = await androidFill(
+    {
+      fill: () => {
+        questionsBefore.push(['fill', app.asked.length]);
+        return okResult({ typed: true, focusTap: 'performed', inputResolution: 'descriptor' });
+      },
+      verify: () => {
+        questionsBefore.push(['verify-input', app.asked.length]);
+        return app.answered
+          ? finalRead('mismatch', { verifyUnchanged: true })()
+          : finalRead('exact')();
+      },
+    },
+    app.client,
+  );
+  assert.equal(envelope(result as never).meta.fillCause, 'unchanged');
+  assert.deepEqual(questionsBefore, [
+    ['fill', 0],
+    ['verify-input', 1],
+  ]);
+  assert.equal(app.asked.length, 1);
+  const [expression, awaitPromise, limit, kind] = app.asked[0];
+  assert.deepEqual([expression, awaitPromise, kind], ['0', false, 'read']);
+  assert.ok((limit as number) > 9_000 && (limit as number) <= 10_000, String(limit));
+});
+
+test('android: an error from the app is an answer too', async () => {
+  const app = appClient([REFUSED]);
+  const { result } = await androidFill({ verify: finalRead('exact') }, app.client);
+  assert.equal(envelope(result as never).meta.verify, 'exact');
+  assert.equal(app.asked.length, 1);
+});
+
+for (const [name, fill] of [
+  ['a write', undefined],
+  ['a refusal without a seen change', refusedFill('none')],
+  ['a refusal after the keys', refusedFill('observed')],
+  [
+    'a write that ended in an error',
+    () => failResult('late', 'RUNNER_TIMEOUT', { mutation: 'possible' }),
+  ],
+] as const) {
+  test(`android: after ${name}, a text the silent app may still take back is not verified`, async () => {
+    const app = appClient([NO_REPLY]);
+    const { result } = await androidFill({ fill, verify: finalRead('exact') }, app.client);
+    const env = envelope(result as never);
+    assert.equal(env.code, 'TEXT_ENTRY_UNVERIFIED');
+    assert.equal(
+      env.error,
+      'The app did not answer after the text was set, so QaReN cannot tell whether it kept the text',
+    );
+    assert.equal(env.meta.fillCause, 'no-answer');
+    assert.equal(env.meta.mutation, 'possible');
+    assert.equal(env.meta.verification.evidence, 'no-answer');
+    assert.equal(app.asked.length, 1);
+  });
+}
+
+for (const [verdict, stable, evidence] of [
+  ['secure-masked', true, 'masked'],
+  ['unreadable', false, 'unavailable'],
+] as const)
+  test(`android: a silent app leaves the result of a last read that is ${verdict} as it was`, async () => {
+    const { result } = await androidFill(
+      { verify: finalRead(verdict, { verifyStable: stable }) },
+      appClient([NO_REPLY]).client,
+    );
+    const env = envelope(result as never);
+    assert.match(env.error, /could not be verified; not retrying/);
+    assert.equal(env.meta.verification.evidence, evidence);
+    assert.equal('fillCause' in env.meta, false);
+  });
+
+test('android: a stopped run and a lost mock scenario end the wait as themselves', async () => {
+  for (const error of [
+    Object.assign(new Error('stopped'), { name: 'AbortError' }),
+    new QaDispatchError('MOCK_SCENARIO_LOST'),
+  ]) {
+    const reads: unknown[] = [];
+    await assert.rejects(
+      androidFill(
+        {
+          verify: (call) => {
+            reads.push(call);
+            return finalRead('exact')();
+          },
+        },
+        appClient([error]).client,
+      ),
+      (thrown) => thrown === error,
+    );
+    assert.equal(reads.length, 0);
+  }
+});
+
+test('ios: the app is not asked before the last read', async () => {
+  const app = appClient([NO_REPLY]);
+  const { result } = await withFillSeam({}, () =>
+    performExactFill({ alwaysRetype: true, ref: '@e1', text: 'Anna' }, app.client, NATIVE_ONLY),
+  );
+  assert.equal(envelope(result as never).meta.verify, 'exact');
+  assert.equal(app.asked.length, 0);
 });
 
 // AI-489: an input the app keeps fully transparent is not visible to the user and not hittable,
