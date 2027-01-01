@@ -2,7 +2,7 @@
   "name": "qaren",
   "displayName": "QaReN",
   "version": "2.7.0",
-  "description": "A QA engineer for your coding agent. Desktop only. It runs literal React Native QA plans on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence. QaReN sends screen evidence and plan phrases to api.typesafe.ai only if you set your own key.",
+  "description": "A QA engineer for your coding agent. Desktop only. It runs literal React Native QA plans on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence.",
   "author": {
     "name": "Anton Lykhoyda",
     "url": "https://github.com/Lykhoyda"

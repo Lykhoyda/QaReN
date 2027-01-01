@@ -71,7 +71,7 @@ test('directory plugin manifest declares literal-only metadata with no hooks, MC
     /iOS simulator, an Android emulator, or a USB-connected Android phone/,
   );
   assert.match(manifest.description ?? '', /Desktop only/);
-  assert.match(manifest.description ?? '', /api\.typesafe\.ai/);
+  assert.doesNotMatch(manifest.description ?? '', /typesafe/i);
   assert.doesNotMatch(manifest.description ?? '', /iPhone/);
   assert.equal(manifest.documentationUrl, 'https://qaren-agent.vercel.app/');
   assert.equal(manifest.supportUrl, 'https://github.com/Lykhoyda/QaReN/issues');
@@ -148,6 +148,9 @@ test('directory plugin text files enforce path, credential, literal-only, instal
       label: 'inert userConfig option reference',
       pattern: /\btypesafe_api_key\b|\bgithub_token\b/,
     },
+    { label: 'marketplace reference', pattern: /marketplace/i },
+    { label: 'another-plugin install command', pattern: /\/plugin install/i },
+    { label: 'TypeSafe domain or brand reference', pattern: /typesafe/i },
     { label: 'local password manager prompt', pattern: /password manager/i },
     { label: 'GitHub CLI command in skills-only bundle', pattern: /\bgh (pr|issue)\b/ },
     { label: 'unquoted --plan-file placeholder', pattern: /--plan-file\s+<[^>]+>/ },
@@ -187,8 +190,12 @@ test('directory plugin text files enforce path, credential, literal-only, instal
   const readmeWithoutCodeBlocks = readme.replace(/```[\s\S]*?```/g, ' ');
   const wordCount = readmeWithoutCodeBlocks.trim().split(/\s+/).filter(Boolean).length;
   assert.ok(wordCount >= 40, `README.md must have at least 40 non-code words (got ${wordCount})`);
-  assert.match(readme, /full GitHub marketplace plugin/i);
-  assert.match(readme, /\/plugin install qaren --marketplace Lykhoyda\/QaReN/);
+  assert.ok(
+    readme.includes(
+      'Natural-language phrase steps, pull request runs and automatic feedback filing are not part of this bundle.',
+    ),
+    'bundle README must state which workflows are outside this bundle',
+  );
   assert.ok(
     readme.includes(releaseInstallUrl),
     'bundle README must link to root release-tag CLI install section',
@@ -213,6 +220,12 @@ test('directory plugin text files enforce path, credential, literal-only, instal
 
   const usingSkill = readFileSync(join(pluginRoot, 'skills', 'using-qaren', 'SKILL.md'), 'utf8');
   assert.doesNotMatch(usingSkill, /\bqaren (pr|publish)\b/);
+  assert.ok(
+    usingSkill.includes(
+      'Natural-language phrase steps, GitHub pull request runs and publication, and reproducing a review finding before and after its fix are not supported by this directory bundle.',
+    ),
+    'using-qaren skill must state unsupported workflows without directing users to install another plugin',
+  );
   assert.match(usingSkill, /--plan-file '<plan-path>'/);
   assert.match(usingSkill, /Refuse to run any saved plan whose basename starts with `-`/);
 

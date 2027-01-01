@@ -987,8 +987,11 @@ test('review finding: the entry owns one reachable route and the limited bundles
       'utf8',
     );
     const mentions = text.split('\n').filter((line) => /review finding/i.test(line));
-    assert.equal(mentions.length, 1, `${bundle} points at the full plugin once`);
-    assert.match(mentions[0], /full GitHub marketplace plugin/);
+    assert.equal(mentions.length, 1, `${bundle} names the unsupported route once`);
+    assert.match(
+      mentions[0],
+      /reproducing a review finding before and after its fix are not supported by this directory bundle/,
+    );
     assert.doesNotMatch(text, /git (worktree|merge-base)|original_commit_id/);
   }
 });

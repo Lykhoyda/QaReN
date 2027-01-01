@@ -8,11 +8,7 @@ This directory bundle ships skills only: no command hooks, no bundled scripts an
 
 Install this skills-only bundle from the Claude Plugin Directory.
 
-If you want the full GitHub marketplace plugin instead (which includes the SessionStart check hook, bundled CLI installer, phrase steps, pull request checks and automatic feedback filing), install it in Claude Code with:
-
-```sh
-/plugin install qaren --marketplace Lykhoyda/QaReN
-```
+Natural-language phrase steps, pull request runs and automatic feedback filing are not part of this bundle.
 
 ## Install the `qaren` CLI
 
@@ -29,7 +25,7 @@ Guided setup prepares an iOS simulator on an Apple silicon Mac. For Android devi
 
 ## Credentials and network
 
-- This directory bundle declares no credentials, reads no local credential files, makes no calls to `api.typesafe.ai` and runs no GitHub CLI commands.
+- This directory bundle declares no credentials, reads no local credential files and runs no GitHub CLI commands.
 - App dependency installation and native builds contact only the package registries and tools configured by your own React Native project.
 - Installing the `qaren` CLI from GitHub Releases downloads only the release archive you request in your own terminal.
 
