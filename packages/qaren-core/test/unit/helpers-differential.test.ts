@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import {
+  buildRuntimeFragment,
+  RUNTIME_MARKER,
+} from '../../../../scripts/build-injected-helpers.ts';
 import { HELPERS_VERSION, INJECTED_HELPERS } from '../../dist/injected-helpers.js';
+import { DECLARED_EDITS, SCAN_ALIASES, SCAN_DECLARATIONS } from '../fixtures/helpers/edits.ts';
+import { applyEdits } from './helpers/program-edits.ts';
 import { devFreeze } from './qa/rn-dev-freeze.ts';
 
 // D and L: the base revision's program and the current one run side by side
@@ -552,4 +558,286 @@ test('L: replacing the base helpers in one context retires their capture slot', 
   assert.equal((current.readQaCapture!(pending.id) as { state: string }).state, 'refused');
 
   assert.deepEqual(side.corpus.calls, []);
+});
+
+// The root scan's move to a typed module changes nothing a caller can see: a scan started inside another replaces the
+// shared scan record, and every read of the hook, the registry and the clock stays in its order.
+type Hook = { renderers?: Map<number, object>; getFiberRoots: (id: number) => unknown };
+type Nested = {
+  side: Side;
+  hook: Hook;
+  /** Adds a fiber the nested scan reached to the compared log. */
+  reached: (fiber: unknown, rendererId: number) => void;
+  /** True while the armed scan of the outer call runs, false inside the nested one. */
+  armed: () => boolean;
+  inner: () => boolean;
+};
+
+const screenOf = (testID: string): Spec => ({
+  name: testID,
+  children: [{ host: 'RCTView', props: { testID, onPress: () => {} } }],
+});
+
+function scanSide(program: string) {
+  const fibers: Fiber[] = [];
+  const roots = ['first', 'second', 'third'].map((id) => build(screenOf(id), null, fibers));
+  const side = sideFor(program, { roots: [], fibers, calls: [] });
+  return { side, roots: roots.map((current) => new Set([{ current }])) };
+}
+
+// getTree({ interactiveOnly: true }) scans three times and its verdict reads the third record. The nested scan runs
+// once, at the first renderer read of the outer call's scan number `at`.
+async function nestedScan(
+  program: string,
+  at: number,
+  nest: (world: Nested) => void,
+  { registered = [1, 2], empty = false, fail = (_world: Nested, _id: number): boolean => false },
+) {
+  const { side, roots } = scanSide(program);
+  const log: Array<number | string> = [];
+  let outerScans = -1;
+  let depth = 0;
+  let nestedRuns = 0;
+  const hook: Hook = {
+    renderers: new Map(registered.map((id) => [id, {}])),
+    getFiberRoots(id) {
+      log.push(id);
+      if (depth === 0 && id === 1) outerScans++;
+      if (fail(world, id)) throw new Error(`renderer ${id} failed`);
+      if (nestedRuns === 0 && outerScans === at) {
+        nestedRuns++;
+        depth++;
+        nest(world);
+        depth--;
+      }
+      return empty ? new Set() : (roots[id - 1] ?? new Set());
+    },
+  };
+  const world: Nested = {
+    side,
+    hook,
+    reached: (fiber, rendererId) => log.push(`${rendererId}:${fibers.indexOf(fiber as Fiber)}`),
+    armed: () => depth === 0 && outerScans === at,
+    inner: () => depth > 0,
+  };
+  side.sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = hook;
+  const reply = await call(side, 'getTree', [{ interactiveOnly: true }]);
+  assert.equal(nestedRuns, 1, 'the nested scan ran');
+  return JSON.stringify([reply, log]).replace(/\\"__v\\":\d+/gu, '');
+}
+
+type Found = Array<{ fiber: unknown; rendererId: number }>;
+
+const scanAll = ({ side, reached }: Nested): void => {
+  for (const { fiber, rendererId } of side.api.__findAllRootFibers!() as Found)
+    reached(fiber, rendererId);
+};
+
+const NESTED_CASES: Record<string, (program: string) => Promise<string[]>> = {
+  'the outer scan meets a renderer error after a clean inner scan': (program) =>
+    Promise.all(
+      [1, 2].map((at) =>
+        nestedScan(program, at, scanAll, { fail: (world, id) => id === 2 && world.armed() }),
+      ),
+    ),
+  'the inner scan is cut short by its callback and the outer completes': async (program) => [
+    await nestedScan(
+      program,
+      2,
+      ({ side, reached }) =>
+        side.api.__forEachRootFiber!((fiber: unknown, rendererId: number) => {
+          reached(fiber, rendererId);
+          return true;
+        }),
+      {},
+    ),
+  ],
+  'the inner scan exits early without a registry and the outer completes': async (program) => [
+    await nestedScan(
+      program,
+      2,
+      (world) => {
+        const { renderers } = world.hook;
+        world.hook.renderers = undefined;
+        scanAll(world);
+        world.hook.renderers = renderers;
+      },
+      {},
+    ),
+  ],
+  'no renderer has roots and the outer scan meets an error after a clean inner scan': async (
+    program,
+  ) => [
+    await nestedScan(program, 0, scanAll, {
+      empty: true,
+      fail: (world, id) => id === 2 && world.armed(),
+    }),
+  ],
+  'the inner scan alone meets an error and its callback throws': async (program) => [
+    await nestedScan(
+      program,
+      2,
+      ({ side, reached }) =>
+        side.api.__forEachRootFiber!((fiber: unknown, rendererId: number) => {
+          reached(fiber, rendererId);
+          throw new Error('callback failed');
+        }),
+      {},
+    ),
+  ],
+  'a hook getter that scans once while it is read': (program) =>
+    Promise.all([0, 1, 2, 3].map((at) => scanFromHookGetter(program, at))),
+};
+
+async function scanFromHookGetter(program: string, at: number): Promise<string> {
+  const { side, roots } = scanSide(program);
+  const log: Array<number | string> = [];
+  let hookReads = 0;
+  let depth = 0;
+  let nestedRuns = 0;
+  const hook: Hook = {
+    renderers: new Map([
+      [1, {}],
+      [2, {}],
+    ]),
+    getFiberRoots(id) {
+      log.push(id);
+      if (depth > 0 && id === 2) throw new Error('renderer 2 failed');
+      return roots[id - 1] ?? new Set();
+    },
+  };
+  Object.defineProperty(side.sandbox, '__REACT_DEVTOOLS_GLOBAL_HOOK__', {
+    configurable: true,
+    get() {
+      if (depth === 0 && hookReads++ === at) {
+        nestedRuns++;
+        depth++;
+        for (const { fiber, rendererId } of side.api.__findAllRootFibers!() as Found)
+          log.push(`${rendererId}:${fibers.indexOf(fiber as Fiber)}`);
+        depth--;
+      }
+      return hook;
+    },
+  });
+  const reply = await call(side, 'getTree', [{ interactiveOnly: true }]);
+  assert.equal(nestedRuns, 1, 'the nested scan ran');
+  return JSON.stringify([reply, log]).replace(/\\"__v\\":\d+/gu, '');
+}
+
+for (const [label, run] of Object.entries(NESTED_CASES)) {
+  test(`D: a scan inside a scan reads as before when ${label}`, async () => {
+    assert.deepEqual(await run(INJECTED_HELPERS), await run(baseline.program));
+  });
+}
+
+// The program as it read before the root scan left the text: the base fixture with every declared edit but that move's.
+// Later versions read the clock for a capture's fade facts, so the fixture itself counts fewer reads.
+const beforeScanMove = (): string =>
+  applyEdits(baseline.program, {
+    removals: DECLARED_EDITS.removals.filter(({ name }) => !SCAN_DECLARATIONS.includes(name)),
+    replacements: DECLARED_EDITS.replacements.filter(({ from }) => from !== 'lastRootScan.'),
+    insertion: {
+      after: DECLARED_EDITS.insertion.after,
+      text: SCAN_ALIASES.reduce(
+        (text, name) => text.replace(`  var ${name} = __rt.${name};\n`, ''),
+        DECLARED_EDITS.insertion.text,
+      ),
+    },
+  }).replace(RUNTIME_MARKER, buildRuntimeFragment);
+
+// Every Date.now() read moves the clock by `step`, so one read more or fewer changes where a deadline falls.
+async function underStepClock(program: string, step: number, name: string, args: unknown[]) {
+  const { side, roots } = scanSide(program);
+  const log: number[] = [];
+  let reads = 0;
+  let terminal: unknown;
+  side.sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    renderers: new Map([
+      [1, {}],
+      [2, {}],
+      [3, {}],
+    ]),
+    getFiberRoots(id: number) {
+      log.push(id);
+      return roots[id - 1] ?? new Set();
+    },
+  };
+  const SandboxDate = side.sandbox.Date as { now: () => number };
+  SandboxDate.now = () => {
+    reads++;
+    side.clock.now += step;
+    return side.clock.now;
+  };
+  const reply = await call(side, name, args);
+  const begun = (reply as { result?: { id?: string; state?: string } }).result;
+  let state = begun?.state;
+  for (let turn = 0; state === 'pending' && turn < 20; turn++) {
+    side.advance(100);
+    await settle();
+    terminal = await call(side, 'readQaCapture', [begun!.id]);
+    state = (terminal as { result: { state: string } }).result.state;
+  }
+  assert.notEqual(state, 'pending', 'the capture settled');
+  return JSON.stringify([reply, terminal, reads, log])
+    .replace(/\\"__v\\":\d+/gu, '')
+    .replace(/"id":"[0-9a-f]+"/gu, '');
+}
+
+test('D: capture deadlines, clock reads and visit order hold under a clock that moves on every read', async () => {
+  const before = beforeScanMove();
+  const replies: string[] = [];
+  for (const [name, args] of [
+    ['beginQaCapture', [false]],
+    ['beginQaCapture', [true]],
+    ['getTree', [{ interactiveOnly: true, semanticEvidence: true, typographyEvidence: true }]],
+  ] as const) {
+    for (const step of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 1000]) {
+      const now = await underStepClock(INJECTED_HELPERS, step, name, [...args]);
+      assert.equal(
+        now,
+        await underStepClock(before, step, name, [...args]),
+        `${name} ${JSON.stringify(args)} step ${step}`,
+      );
+      replies.push(now);
+    }
+  }
+  // The steps must reach captures that end either way, or the comparison proves no deadline.
+  for (const state of ['ready', 'refused'])
+    assert.ok(
+      replies.some((reply) => reply.includes(`"state":"${state}"`)),
+      state,
+    );
+});
+
+// The base program reads the hook and the extra roots from globalThis at each call.
+test('D: a replaced global object is scanned as before', async () => {
+  const [now, before] = await Promise.all(
+    [INJECTED_HELPERS, baseline.program].map(async (program) => {
+      const { side, roots } = scanSide(program);
+      const hookOf = (index: number) => ({
+        renderers: new Map([[1, {}]]),
+        getFiberRoots: (id: number) => (id === 1 ? roots[index]! : new Set()),
+      });
+      side.sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = hookOf(0);
+      // One scan first, so a global object held from an earlier call would show.
+      side.api.__findAllRootFibers!();
+      const [replacement] = roots[2]!;
+      side.sandbox.replacement = {
+        __REACT_DEVTOOLS_GLOBAL_HOOK__: hookOf(1),
+        __QAREN_EXTRA_ROOTS__: () => [{ _reactInternals: replacement!.current }],
+      };
+      vm.runInContext('globalThis = replacement', side.sandbox);
+      const found = (side.api.__findAllRootFibers!() as Found).map(({ fiber, rendererId }) => [
+        rendererId,
+        side.corpus.fibers.indexOf(fiber as Fiber),
+      ]);
+      // Copied out of the sandbox, whose arrays are never strictly equal to this realm's.
+      return JSON.parse(JSON.stringify(found)) as number[][];
+    }),
+  );
+  assert.deepEqual(
+    now!.map(([rendererId]) => rendererId),
+    [1, -1],
+  );
+  assert.deepEqual(now, before);
 });

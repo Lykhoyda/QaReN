@@ -17,6 +17,15 @@
   var imageSourcePlaceholderFacts = __rt.imageSourcePlaceholderFacts;
   var HOST_KIND_LOOKUP = __rt.HOST_KIND_LOOKUP;
   var isHostFiber = __rt.isHostFiber;
+  var MAX_RENDERER_IDS = __rt.MAX_RENDERER_IDS;
+  var EARLY_EXIT_EMPTY_STREAK = __rt.EARLY_EXIT_EMPTY_STREAK;
+  var scanState = __rt.scanState;
+  var rootScanCoverage = __rt.rootScanCoverage;
+  var findActiveRenderer = __rt.findActiveRenderer;
+  var forEachRootFiber = __rt.forEachRootFiber;
+  var findAllRootFibers = __rt.findAllRootFibers;
+  var extractFiberFromInstance = __rt.extractFiberFromInstance;
+  var evidenceJson = __rt.evidenceJson;
   var hostKind = __rt.hostKind;
 
   // v<=104 buffers: emptied and inert; old wrappers and flags stay, a later patch may sit on top.
@@ -28,316 +37,6 @@
     }
     delete globalThis[name];
   });
-
-  // Issue #126 — legacy renderer iteration cap. Root-union scans combine this
-  // numeric range with the hook's registered IDs so sparse/higher IDs are not
-  // missed and partially implemented hook registries retain legacy coverage
-  // (GH #597). The early-exit heuristic applies only when no registry is usable.
-  var MAX_RENDERER_IDS = 20;
-  var MAX_REGISTERED_RENDERER_IDS = 100;
-  var EARLY_EXIT_EMPTY_STREAK = 3;
-
-  // Synchronous scan result; finished stays false after the GH #789 empty-streak exit.
-  var lastRootScan = { rendererErrors: 0, erroredRendererIds: [], extraRootsError: false, visited: {}, finished: false, errors: [] };
-
-  function scanError(rendererId, phase, e, bounds) {
-    var message;
-    if (bounds && bounds.private) message = 'Capture refused';
-    else try { message = String(e && e.message != null ? e.message : e).slice(0, 200); } catch (_) { message = 'unreadable error'; }
-    if (lastRootScan.errors.length < 5) lastRootScan.errors.push({ rendererId: rendererId, phase: phase, message: message });
-  }
-
-  function rootScanCoverage(bounds) {
-    var reasons = [];
-    var registryIds = [];
-    var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-    var renderers = hook && hook.renderers;
-    if (bounds && bounds.private && !renderers) registryIds = null;
-    if (renderers) {
-      if (typeof renderers.keys !== 'function' || typeof renderers.forEach !== 'function') {
-        registryIds = null;
-      } else {
-        try {
-          var iterator = bounds && bounds.private ? Map.prototype.keys.call(renderers) : renderers.keys();
-          if (!iterator || typeof iterator.next !== 'function') {
-            registryIds = null;
-          } else {
-            var step;
-            var iterations = 0;
-            while (registryIds !== null) {
-              if (bounds && Date.now() >= bounds.deadline) { registryIds = null; break; }
-              step = iterator.next();
-              if (!step || typeof step !== 'object' || typeof step.done !== 'boolean') {
-                registryIds = null;
-                break;
-              }
-              if (step.done) break;
-              if (++iterations > MAX_REGISTERED_RENDERER_IDS || typeof step.value !== 'number') {
-                registryIds = null;
-                break;
-              }
-              if (registryIds.indexOf(step.value) === -1) registryIds.push(step.value);
-              if (registryIds.length > MAX_REGISTERED_RENDERER_IDS) registryIds = null;
-            }
-          }
-        } catch (_) {
-          registryIds = null;
-        }
-        if (registryIds !== null && !(bounds && bounds.private)) {
-          try {
-            var forEachIterations = 0;
-            renderers.forEach(function(_v, id) {
-              if (registryIds === null) return;
-              if (++forEachIterations > MAX_REGISTERED_RENDERER_IDS || typeof id !== 'number') {
-                registryIds = null;
-                return;
-              }
-              if (registryIds.indexOf(id) === -1) registryIds.push(id);
-              if (registryIds.length > MAX_REGISTERED_RENDERER_IDS) registryIds = null;
-            });
-          } catch (_) {
-            registryIds = null;
-          }
-        }
-      }
-    }
-    var addReason = function(reason) {
-      if (reasons.indexOf(reason) === -1) reasons.push(reason);
-    };
-    if (lastRootScan.rendererErrors > 0 || registryIds === null) addReason('renderer-error');
-    if (!lastRootScan.finished) addReason('root-enumeration-incomplete');
-    var unscannedRendererIds = [];
-    if (registryIds !== null) {
-      for (var i = 0; i < registryIds.length; i++) {
-        var id = registryIds[i];
-        if (!lastRootScan.visited[id]) unscannedRendererIds.push(id);
-      }
-      if (unscannedRendererIds.length > 0) addReason('renderers-unscanned');
-    }
-    return {
-      reasons: reasons,
-      registeredRendererIds: registryIds,
-      unscannedRendererIds: unscannedRendererIds,
-      erroredRendererIds: lastRootScan.erroredRendererIds.slice(0, MAX_REGISTERED_RENDERER_IDS),
-      rendererErrors: lastRootScan.rendererErrors,
-      extraRootsError: lastRootScan.extraRootsError === true,
-      scanFinished: lastRootScan.finished === true,
-      scanErrors: lastRootScan.errors.slice()
-    };
-  }
-
-  // Read the renderer IDs React DevTools actually registered. A malformed or
-  // overflowing iterator returns an empty list and is isolated from discovery.
-  // Callers union successful results with the legacy numeric range so partial
-  // hook-shim registries cannot hide otherwise discoverable roots.
-  function getRegisteredRendererIds(hook) {
-    try {
-      if (!hook || !hook.renderers || typeof hook.renderers.keys !== 'function') return [];
-      var iterator = hook.renderers.keys();
-      if (!iterator || typeof iterator.next !== 'function') return [];
-      var ids = [];
-      var step;
-      var iterations = 0;
-      while (!(step = iterator.next()).done) {
-        if (++iterations > MAX_REGISTERED_RENDERER_IDS) return [];
-        var id = step.value;
-        if (typeof id === 'number' && ids.indexOf(id) === -1) ids.push(id);
-      }
-      return ids;
-    } catch (_) {
-      return [];
-    }
-  }
-
-  function findActiveRenderer(bounds) {
-    lastRootScan = { rendererErrors: 0, erroredRendererIds: [], extraRootsError: false, visited: {}, finished: false, errors: [] };
-    var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-    if (!hook || typeof hook.getFiberRoots !== 'function') return null;
-    var rendererIds = getRegisteredRendererIds(hook);
-    var usingRegisteredIds = rendererIds.length > 0;
-    for (var fallbackId = 1; fallbackId <= MAX_RENDERER_IDS; fallbackId++) {
-      if (rendererIds.indexOf(fallbackId) === -1) rendererIds.push(fallbackId);
-    }
-    var emptyStreak = 0;
-    for (var rii = 0; rii < rendererIds.length; rii++) {
-      if (bounds && Date.now() >= bounds.deadline) return null;
-      var ri = rendererIds[rii];
-      lastRootScan.visited[ri] = true;
-      try {
-        var roots = hook.getFiberRoots(ri);
-        if (roots && roots.size > 0) {
-          return { rendererId: ri, roots: roots };
-        }
-        if (!usingRegisteredIds) {
-          emptyStreak++;
-          if (emptyStreak >= EARLY_EXIT_EMPTY_STREAK && ri >= 5) return null;
-        }
-      } catch (e) {
-        if (!usingRegisteredIds) emptyStreak++;
-        lastRootScan.rendererErrors++;
-        lastRootScan.erroredRendererIds.push(ri);
-        scanError(ri, 'roots', e, bounds);
-      }
-    }
-    lastRootScan.finished = true;
-    return null;
-  }
-
-  // GH #126 Gap B — private primitive consolidating renderer-roots
-  // iteration. Both forEachRootFiber and findAllRootFibers delegate
-  // here. A truthy return from cb short-circuits iteration (matches
-  // existing forEachRootFiber semantics — 0/false/'' continue).
-  // Returns whatever cb returned, or null if cb never short-circuited.
-  //
-  // Per-renderer try/catch protects against one renderer's getFiberRoots
-  // throwing during teardown/HMR/worklet init (Gemini A3, 2026-04-23,
-  // conf 80) — a single bad renderer must not poison the union. The
-  // extra-roots step (globalThis.__QAREN_EXTRA_ROOTS__) runs AFTER the
-  // native renderer loop so user-registered portals stay lower priority
-  // than React's own registry.
-  function iterateAllRoots(cb, bounds) {
-    lastRootScan = { rendererErrors: 0, erroredRendererIds: [], extraRootsError: false, visited: {}, finished: false, errors: [] };
-    var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-    var rootVisits = 0;
-    if (hook && typeof hook.getFiberRoots === 'function') {
-      var rendererIds = getRegisteredRendererIds(hook);
-      var usingRegisteredIds = rendererIds.length > 0;
-      for (var fallbackId = 1; fallbackId <= MAX_RENDERER_IDS; fallbackId++) {
-        if (rendererIds.indexOf(fallbackId) === -1) rendererIds.push(fallbackId);
-      }
-      var emptyStreak = 0;
-      var abortedEarly = false;
-      for (var rii = 0; rii < rendererIds.length; rii++) {
-        if (bounds && Date.now() >= bounds.deadline) return null;
-        var ri = rendererIds[rii];
-        lastRootScan.visited[ri] = true;
-        var roots;
-        try {
-          roots = hook.getFiberRoots(ri);
-        } catch (e) {
-          if (!usingRegisteredIds) emptyStreak++;
-          lastRootScan.rendererErrors++;
-          lastRootScan.erroredRendererIds.push(ri);
-          scanError(ri, 'roots', e, bounds);
-          continue;
-        }
-        try {
-          if (roots && roots.size) {
-            emptyStreak = 0;
-            var it = roots.values();
-            var v;
-            while (!(v = it.next()).done) {
-              if (bounds && (++rootVisits > 100 || Date.now() >= bounds.deadline)) return null;
-              var current = bounds && bounds.private ? qaData(v.value, 'current') : v.value && v.value.current;
-              if (bounds && bounds.private && (!current || typeof current !== 'object')) throw new Error('Capture refused');
-              if (current) {
-                var result = cb(current, ri, v.value);
-                if (result) return result;
-              }
-            }
-          } else if (!usingRegisteredIds) {
-            emptyStreak++;
-            if (emptyStreak >= EARLY_EXIT_EMPTY_STREAK && ri >= 5) {
-              abortedEarly = true;
-              break;
-            }
-          }
-        } catch (e) {
-          if (!usingRegisteredIds) emptyStreak++;
-          lastRootScan.rendererErrors++;
-          lastRootScan.erroredRendererIds.push(ri);
-          scanError(ri, 'walk', e, bounds);
-        }
-      }
-      if (!abortedEarly) lastRootScan.finished = true;
-    }
-    // GH #126 Gap B — extra-roots step. Runs AFTER the native renderer
-    // loop (above) so user-registered portals are lower priority than
-    // React's own registry. Independent try/catch from the per-renderer
-    // try/catch above — one bad resolver should not poison results we
-    // already collected from React's renderers. Negative rendererId
-    // (-1) marks extra-roots so consumers can distinguish them by
-    // metadata if needed; the cb still gets the same (rootFiber,
-    // rendererId) signature.
-    try {
-      var extraResolver = globalThis.__QAREN_EXTRA_ROOTS__;
-      if (typeof extraResolver === 'function') {
-        if (bounds && bounds.private) throw new Error('Capture refused');
-        var instances = extraResolver();
-        if (Array.isArray(instances)) {
-          for (var i = 0; i < instances.length; i++) {
-            if (bounds && (++rootVisits > 100 || Date.now() >= bounds.deadline)) {
-              lastRootScan.finished = false;
-              return null;
-            }
-            var extraFiber = extractFiberFromInstance(instances[i]);
-            if (extraFiber) {
-              var extraResult = cb(extraFiber, -1);
-              if (extraResult) return extraResult;
-            }
-          }
-        }
-      }
-    } catch (e) {
-      // swallow — resolver bug must not break iteration
-      lastRootScan.rendererErrors++;
-      lastRootScan.extraRootsError = true;
-      scanError(-1, 'extra-roots', e, bounds);
-    }
-    return null;
-  }
-
-  // Public generator-style iterator. Calls cb for each renderer-root
-  // and extra-root; returns first truthy result, else null. See
-  // iterateAllRoots() for the consolidated iteration logic.
-  function forEachRootFiber(cb) {
-    return iterateAllRoots(cb);
-  }
-
-  // B143: public collector returning Array<{rendererId, fiber}> across
-  // EVERY registered React renderer. findActiveRenderer returns only the
-  // first non-empty renderer — typically LogBox (a tiny shell). The main
-  // app tree often lives on a later rendererID (common with Bridgeless +
-  // Reanimated, which register their own secondary renderer). Query tools
-  // that must reach all user components use this helper, not
-  // findActiveRenderer. Delegates the iteration to iterateAllRoots; the
-  // collector cb explicitly returns null to never short-circuit.
-  function findAllRootFibers(bounds) {
-    var out = [];
-    iterateAllRoots(function(rootFiber, rendererId, root) {
-      out.push({ rendererId: rendererId, fiber: rootFiber, root: root });
-      return null; // explicit — keep collecting, never short-circuit
-    }, bounds);
-    return out;
-  }
-
-  // GH #126 Gap B — convert a user-provided React component instance into
-  // a fiber for iterateAllRoots() to walk. Three accepted shapes, tried
-  // in order: (1) instance._reactInternals (modern React 16.8+ class
-  // components and useImperativeHandle-exposed values), (2) instance.
-  // _reactInternalFiber (legacy React), (3) already-a-fiber escape hatch
-  // for advanced users — duck-typed by REQUIRING both 'return' and 'child'
-  // as own/inherited keys (the dual requirement rejects generator-like
-  // objects that only have .return). Returns null on any other input —
-  // the caller treats null as "skip this entry," which is the silent
-  // partial-failure isolation per spec §6.
-  function extractFiberFromInstance(inst) {
-    if (!inst || typeof inst !== 'object') return null;
-    if (inst._reactInternals) return inst._reactInternals;
-    if (inst._reactInternalFiber) return inst._reactInternalFiber;
-    if ('return' in inst && 'child' in inst) return inst;
-    return null;
-  }
-
-  // Interactive evidence is helper-built plain data with producer-owned bounds; never truncate it.
-  function evidenceJson(out) {
-    try {
-      var json = JSON.stringify(out);
-      return json.length > 999999 ? JSON.stringify({ __agent_truncated: true, originalLength: json.length }) : json;
-    } catch (_) {
-      return JSON.stringify({ __agent_error: 'Serialization failed' });
-    }
-  }
 
   function typographyHostType(fiber) {
     if (fiber.tag !== 5) return null;
@@ -908,7 +607,7 @@
       if (released || (privateInputs && Date.now() >= deadline)) return false;
       if (globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ !== hook) return false;
       var currentRoots = findAllRootFibers(privateInputs ? capture : { deadline: Infinity });
-      if (!lastRootScan.finished || lastRootScan.rendererErrors || currentRoots.length !== roots.length) return false;
+      if (!scanState.scan.finished || scanState.scan.rendererErrors || currentRoots.length !== roots.length) return false;
       if (privateInputs) {
         var coverage = rootScanCoverage(capture);
         if (coverage.reasons.length || JSON.stringify(coverage.registeredRendererIds) !== rendererCoverage) return false;
@@ -1098,7 +797,7 @@
         droppedSubtrees: walkQuality.droppedSubtrees,
         collapsedChildLists: walkQuality.collapsedChildLists,
         complete: state === 'ok' && reasons.length === 0 && walkQuality.droppedSubtrees === 0 && walkQuality.collapsedChildLists === 0,
-        rendererErrors: lastRootScan.rendererErrors,
+        rendererErrors: scanState.scan.rendererErrors,
         unscannedRendererIds: coverage.unscannedRendererIds
       };
     }

@@ -39,3 +39,31 @@ export function outcome(run: () => unknown): Outcome {
     return { threw: error instanceof Error ? error.message : String(error) };
   }
 }
+
+const SCAN_NAMES = [
+  'MAX_RENDERER_IDS',
+  'MAX_REGISTERED_RENDERER_IDS',
+  'EARLY_EXIT_EMPTY_STREAK',
+  'lastRootScan',
+  'scanError',
+  'rootScanCoverage',
+  'getRegisteredRendererIds',
+  'findActiveRenderer',
+  'iterateAllRoots',
+  'forEachRootFiber',
+  'findAllRootFibers',
+  'extractFiberFromInstance',
+  'evidenceJson',
+];
+
+const scanFactory = new vm.Script(
+  `(function(globalThis, Date) {\n${declarationSource(baseline.program, ['descriptorValue', 'qaData', ...SCAN_NAMES])}\n` +
+    `return { ${SCAN_NAMES.join(', ')}, record: () => lastRootScan };\n})`,
+).runInThisContext() as (
+  globals: object,
+  clock: { now: () => number },
+) => Record<string, Fn> & { evidenceJson: (value: unknown) => string };
+
+// The base root scan over one app's globals and clock. Each call holds its own scan record.
+export const baseScan = (globals: object = {}, now: () => number = () => 0) =>
+  scanFactory(globals, { now });
