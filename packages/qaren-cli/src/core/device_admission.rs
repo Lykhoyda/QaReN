@@ -77,6 +77,15 @@ impl AdmissionSummary {
         .then_some(summary)
     }
 
+    // The helper printed no answer at all, as one that cannot start or load does; busy and unknown are answers.
+    pub(crate) fn unanswered(failure: &Failure) -> bool {
+        failure
+            .evidence
+            .iter()
+            .filter_map(|note| Self::from_note(note))
+            .any(|summary| summary.terminal_reason == "invalid_response")
+    }
+
     fn refusal(&self, mut failure: Failure) -> Failure {
         failure
             .evidence

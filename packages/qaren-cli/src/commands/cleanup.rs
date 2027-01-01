@@ -19,6 +19,14 @@ use crate::timefmt;
 use std::path::Path;
 use std::time::Duration;
 
+// The Node step, to add to a helper's failure only when the Node it ran on is too old or missing.
+fn node_next_step(runner: &mut dyn Runner, node: &Path) -> String {
+    crate::run::preflight_node(runner, node)
+        .err()
+        .map(|failure| format!("; {}", failure.next_action))
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Removed,
@@ -750,7 +758,7 @@ fn cleanup_with_authority(
             let (node, runtime_dir) = match runtime_context {
                 Some((node, runtime_dir)) => (node.to_path_buf(), runtime_dir.to_path_buf()),
                 None => (
-                    crate::run::resolve_node_for_record(&record),
+                    crate::run::node_from_env(runner),
                     crate::run::default_runtime_dir(),
                 ),
             };
@@ -3612,7 +3620,7 @@ fn shut_down_borrowed_ios(
         Some((node, runtime_dir)) => Some((node, runtime_dir)),
         None => {
             default_ctx = (
-                crate::run::resolve_node_for_record(record),
+                crate::run::node_from_env(runner),
                 crate::run::default_runtime_dir(),
             );
             Some((default_ctx.0.as_path(), default_ctx.1.as_path()))
@@ -3635,8 +3643,13 @@ fn shut_down_borrowed_ios(
         None,
         None,
     ) {
+        let next = if crate::core::AdmissionSummary::unanswered(&failure) {
+            node_next_step(runner, node)
+        } else {
+            String::new()
+        };
         return Err(Outcome::Unresolved(format!(
-            "strict foreign-driver admission did not clear simulator stop: {}",
+            "strict foreign-driver admission did not clear simulator stop: {}{next}",
             failure.detail
         )));
     }

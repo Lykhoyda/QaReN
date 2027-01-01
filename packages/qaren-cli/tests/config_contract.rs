@@ -724,7 +724,7 @@ fn every_value_refusal_names_its_key_and_never_what_the_file_held() {
         (
             "nodePath: private-canary/bin/node\n",
             "`nodePath` is not an absolute path",
-            "set `nodePath` to the absolute path of a Node 24 or newer binary, or remove the key",
+            "remove `nodePath`; it is no longer used",
         ),
         (
             "loginBlock: private-canary\n",

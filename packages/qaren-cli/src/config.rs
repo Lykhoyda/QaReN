@@ -409,7 +409,7 @@ impl CheckConfig {
             if !Path::new(node).is_absolute() {
                 return Err(invalid(
                     "`nodePath` is not an absolute path",
-                    "set `nodePath` to the absolute path of a Node 24 or newer binary, or remove the key",
+                    "remove `nodePath`; it is no longer used",
                 ));
             }
         }

@@ -235,7 +235,7 @@ pub fn doctor(
     let claude_config_dir = set("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let xdg_state = set("XDG_STATE_HOME").map(PathBuf::from);
     let android_home = set("ANDROID_HOME");
-    let configured_node = config.as_ref().and_then(|c| c.node_path.clone());
+    let configured_node = config.as_ref().is_some_and(|c| c.node_path.is_some());
     let ios_runtime = config
         .as_ref()
         .and_then(|c| c.ios.as_ref()?.runtime.clone());
@@ -251,7 +251,7 @@ pub fn doctor(
         ios_runtimes(runner, ios_runtime.as_deref()),
         ios_simulator_log(),
         raw_logs(),
-        node_check(runner, configured_node.as_deref()),
+        node_check(runner, configured_node),
         manager_check(runner, &manager, &app_root, &registry_auth_env),
         tool(
             runner,
@@ -868,24 +868,10 @@ pub fn lane_row(runner: &mut dyn Runner, home: &Path, udid: &str) -> Check {
     )
 }
 
-// A nodePath named by the project config is never run, so doctor is safe on an untrusted clone.
-fn node_check(runner: &mut dyn Runner, configured: Option<&str>) -> Check {
-    let env = runner.env_var("QAREN_NODE");
-    if let (None, Some(configured)) = (&env, configured) {
-        return if executable(Path::new(configured)) {
-            Check::pass(
-                "node",
-                "configured nodePath is executable; version not checked; run qaren check to verify",
-            )
-        } else {
-            Check::fail(
-                "node",
-                "configured nodePath is not an executable file",
-                "point nodePath in .qaren/config.yaml at a node >= 24",
-            )
-        };
-    }
+// Tests the Node a check will use; a nodePath in the config is only mentioned, never run or printed.
+fn node_check(runner: &mut dyn Runner, configured: bool) -> Check {
     // The node is named by its source only: a QAREN_NODE value is never printed.
+    let env = runner.env_var("QAREN_NODE").filter(|v| !v.is_empty());
     let source = if env.is_some() {
         "QAREN_NODE"
     } else {
@@ -893,7 +879,14 @@ fn node_check(runner: &mut dyn Runner, configured: Option<&str>) -> Check {
     };
     let node = PathBuf::from(env.as_deref().unwrap_or("node"));
     match crate::run::preflight_node(runner, &node) {
-        Ok(version) => Check::pass("node", format!("{source} reports {version}")),
+        Ok(version) => {
+            let unused = if configured {
+                "; nodePath in the config is not used"
+            } else {
+                ""
+            };
+            Check::pass("node", format!("{source} reports {version}{unused}"))
+        }
         Err(failure) => {
             let detail = if failure.code == crate::failure::FailureCode::NodeUnsupported {
                 format!("{source} is older than 24; qaren needs node >= 24")
@@ -3595,7 +3588,7 @@ mod tests {
         for (env, version) in [
             (Some(env_node), "v22.0.0\n"),
             (Some(env_node), "v24.1.0\n"),
-            (None, ""),
+            (None, "v24.1.0\n"),
         ] {
             let mut runner = MockRunner::new();
             if let Some(env) = env {
@@ -3609,9 +3602,8 @@ mod tests {
                 );
             }
             runner.expect_run("simctl list runtimes --json", CmdOutput::success(RUNTIMES));
-            if env.is_some() {
-                runner.expect_run("distinct-qaren-node-env-9c1e", CmdOutput::success(version));
-            }
+            let node = env.map_or("node --version", |_| "distinct-qaren-node-env-9c1e");
+            runner.expect_run(node, CmdOutput::success(version));
             runner.expect_run("pnpm --version", CmdOutput::success("10.0.0\n"));
             runner.expect_run("corepack --version", CmdOutput::success("0.34.0\n"));
             runner.expect_run("pod --version", CmdOutput::success("1.16.2\n"));
@@ -3622,7 +3614,7 @@ mod tests {
                 node.detail.contains(if env.is_some() {
                     "QAREN_NODE"
                 } else {
-                    "configured nodePath"
+                    "node on PATH"
                 }),
                 "{node:?}"
             );
@@ -3976,7 +3968,7 @@ mod tests {
         );
         assert_eq!(
             node.fix.as_deref(),
-            Some("point nodePath in .qaren/config.yaml at a node >= 24")
+            Some("put Node 24 or newer on PATH; if PATH must keep an older Node, set QAREN_NODE to the path of Node 24; nodePath in the config is not used")
         );
         assert_eq!(report.exit_code(), 1);
         assert_eq!(row(&report, "config").status, Status::Skip);
@@ -4624,7 +4616,7 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_node_path_is_checked_on_disk_and_never_run() {
+    fn a_configured_node_path_is_never_run_and_the_row_says_it_is_not_used() {
         let s = Scratch::new("configured-node");
         let node = s.exe("tools/node");
         s.file(
@@ -4635,26 +4627,39 @@ mod tests {
             ),
         );
         let mut runner = MockRunner::new();
-        script_toolchain(&mut runner, None, RUNTIMES);
+        script_toolchain(&mut runner, Some("v24.1.0\n"), RUNTIMES);
         let report = run_doctor(&mut runner, &s, &s.0, None);
         let check = row(&report, "node");
         assert_eq!(check.status, Status::Pass, "{check:?}");
-        assert!(check
-            .detail
-            .contains("version not checked; run qaren check to verify"));
+        assert_eq!(
+            check.detail,
+            "node on PATH reports v24.1.0; nodePath in the config is not used"
+        );
         assert!(runner
             .calls
             .iter()
             .all(|call| !call.rendered().contains("tools/node")));
         assert_eq!(runner.remaining(), 0);
+    }
 
-        std::fs::remove_file(&node).unwrap();
-        let mut runner = MockRunner::new();
-        script_toolchain(&mut runner, None, RUNTIMES);
-        assert_eq!(
-            row(&run_doctor(&mut runner, &s, &s.0, None), "node").status,
-            Status::Fail
+    // Intent: doctor tests the Node a check will use, so a named nodePath does not hide an old Node on PATH.
+    #[test]
+    fn an_old_node_on_path_fails_doctor_though_the_config_names_a_node() {
+        let s = Scratch::new("configured-node-old-path");
+        let node = s.exe("tools/node");
+        s.file(
+            ".qaren/config.yaml",
+            &format!(
+                "appId: com.example\ndevClientScheme: exp+example\nnodePath: {}\n",
+                node.display()
+            ),
         );
+        let mut runner = MockRunner::new();
+        // An empty QAREN_NODE counts as not set.
+        runner.environment.insert("QAREN_NODE".into(), "".into());
+        script_toolchain(&mut runner, Some("v22.4.0\n"), RUNTIMES);
+        let report = run_doctor(&mut runner, &s, &s.0, None);
+        assert_eq!(row(&report, "node").status, Status::Fail);
     }
 
     #[test]
@@ -4728,7 +4733,7 @@ mod tests {
             (
                 "nodePath: private-config-canary/bin/node\n",
                 "`nodePath` is not an absolute path",
-                rule("set `nodePath` to the absolute path of a Node 24 or newer binary, or remove the key"),
+                rule("remove `nodePath`; it is no longer used"),
             ),
             (
                 "loginBlock: private-config-canary\n",

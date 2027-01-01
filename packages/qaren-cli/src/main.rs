@@ -852,7 +852,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                         mock_scenario,
                         record,
                         runtime_dir: runtime_dir(),
-                        node: std::env::var_os("QAREN_NODE").map(PathBuf::from),
+                        node: std::env::var_os("QAREN_NODE")
+                            .filter(|v| !v.is_empty())
+                            .map(PathBuf::from),
                         lock_root,
                         runs_root,
                         native_cache_root,

@@ -163,16 +163,11 @@ pub fn runtime_dir_from(explicit: Option<std::ffi::OsString>, exe: Option<PathBu
     checkout.canonicalize().unwrap_or(checkout)
 }
 
-pub fn resolve_node_for_record(record: &RunRecord) -> PathBuf {
-    std::env::var_os("QAREN_NODE")
+pub fn node_from_env(runner: &dyn Runner) -> PathBuf {
+    runner
+        .env_var_os("QAREN_NODE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| {
-            CheckConfig::load(&record.scenario_path)
-                .ok()
-                .and_then(|(cfg, _)| cfg.node_path)
-                .map(PathBuf::from)
-        })
         .unwrap_or_else(|| PathBuf::from("node"))
 }
 
@@ -435,9 +430,6 @@ const NOT_CHECKED_EMULATOR_APP: &str =
     "the emulator, the installed app, its version, the Git worktree, the Android tools";
 const NOT_CHECKED_APK: &str = ", the APK file";
 const NOT_CHECKED_SIGN_IN: &str = ", the saved sign-in";
-const NOT_CHECKED_NODE: &str = ", the Node that nodePath names";
-const DRY_RUN_NODE_NEXT: &str =
-    "put Node 24 or newer on PATH, or set QAREN_NODE to its path; a dry run does not use nodePath";
 const NEEDS_MODEL_TAIL: &str = ": a dry run sends nothing to the model, so the run can still refuse there; to have a line checked now, quote its target, or write the check as \u{2713} \"text\" without a number";
 const NO_KEY_HEAD: &str = "the model must read ";
 const NO_KEY_TAIL: &str = " of the plan, and no usable TYPESAFE_API_KEY is set";
@@ -456,7 +448,6 @@ pub fn is_dry_run_fact(pointer: &str, text: &str) -> bool {
     }
     match pointer {
         "/outcomes/not_checked" => {
-            let text = text.strip_suffix(NOT_CHECKED_NODE).unwrap_or(text);
             let text = text.strip_suffix(NOT_CHECKED_SIGN_IN).unwrap_or(text);
             let text = text.strip_suffix(NOT_CHECKED_APK).unwrap_or(text);
             [
@@ -483,7 +474,6 @@ fn dry_run_receipt(
     req: &RunRequest,
     physical: bool,
     login: bool,
-    configured_node: bool,
     model_lines: &[u64],
 ) -> Receipt {
     let not_checked = match req.platform {
@@ -506,9 +496,6 @@ fn dry_run_receipt(
     }
     if login {
         not_checked.push_str(NOT_CHECKED_SIGN_IN);
-    }
-    if configured_node {
-        not_checked.push_str(NOT_CHECKED_NODE);
     }
     receipt
         .outcomes
@@ -714,23 +701,12 @@ fn run_inner(
             ios::validate_workspace(&req.project_root, workspace)?;
         }
     }
-    let configured_node = config.node_path.as_ref().filter(|_| req.node.is_none());
-    // nodePath comes from the project under test, so a dry run never starts the program it names.
-    let node = req
-        .node
-        .clone()
-        .or_else(|| configured_node.filter(|_| !req.dry_run).map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("node"));
+    let node = req.node.clone().unwrap_or_else(|| PathBuf::from("node"));
     let declared = config
         .package_manager
         .as_deref()
         .and_then(crate::package_manager::Manager::parse);
-    preflight_node(runner, &node).map_err(|mut failure| {
-        if req.dry_run {
-            failure.next_action = OutputText::from_output(DRY_RUN_NODE_NEXT);
-        }
-        failure
-    })?;
+    preflight_node(runner, &node)?;
     let plan = read_plan(&req.plan_file)?;
     let mut prepared_pr = None;
     let login_source = if let Some(target) = &req.pr {
@@ -983,7 +959,6 @@ fn run_inner(
             req,
             physical_udid.is_some(),
             config.login_block.is_some(),
-            configured_node.is_some(),
             &model_lines,
         ));
     }
@@ -4982,6 +4957,9 @@ fn read_plan(plan_file: &Path) -> Result<String, Failure> {
     })
 }
 
+// PATH comes first: a full check needs some `node` on PATH even when QAREN_NODE is set.
+const NODE_NEXT: &str = "put Node 24 or newer on PATH; if PATH must keep an older Node, set QAREN_NODE to the path of Node 24; nodePath in the config is not used";
+
 pub(crate) fn preflight_node(runner: &mut dyn Runner, node: &Path) -> Result<String, Failure> {
     let output = runner.run(&CmdSpec::new(
         "node-version",
@@ -4998,7 +4976,7 @@ pub(crate) fn preflight_node(runner: &mut dyn Runner, node: &Path) -> Result<Str
                 node.display(),
                 output.summary()
             ),
-            "install node >= 24 or set nodePath in .qaren/config.yaml",
+            NODE_NEXT,
         ));
     }
     let major = output
@@ -5018,7 +4996,7 @@ pub(crate) fn preflight_node(runner: &mut dyn Runner, node: &Path) -> Result<Str
                 node.display(),
                 output.stdout.trim()
             ),
-            "point nodePath in .qaren/config.yaml at a node >= 24",
+            NODE_NEXT,
         )),
     }
 }

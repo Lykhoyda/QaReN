@@ -100,11 +100,14 @@ fn run_log_removal(
             spec.timeout_seconds
         ),
         // stderr can quote paths of this Mac, so it stays out of the receipt.
-        _ => match out.exit_code {
-            None => "Node could not start or was stopped before it removed the log".into(),
-            Some(0) => "its removal in Node gave no usable result".into(),
-            Some(code) => format!("its removal in Node exited with code {code}"),
-        },
+        _ => {
+            let cause = match out.exit_code {
+                None => "Node could not start or was stopped before it removed the log".into(),
+                Some(0) => "its removal in Node gave no usable result".into(),
+                Some(code) => format!("its removal in Node exited with code {code}"),
+            };
+            format!("{cause}{}", node_next_step(runner, node))
+        }
     };
     Err(format!(
         "XCTest's log in QaReN's iPhone runner folder may still be on this Mac: {cause}"
