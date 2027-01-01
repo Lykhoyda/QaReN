@@ -509,9 +509,9 @@ impl Sink {
     fn withhold(&mut self) -> io::Result<()> {
         self.withheld = true;
         self.file.set_len(self.start)?;
+        // One write: qaren adds its own notes to a reader's log from another process.
         self.file
-            .write_all(crate::redact::PRIVATE_KEY_WITHHELD.as_bytes())?;
-        self.file.write_all(b"\n")
+            .write_all(format!("{}\n", crate::redact::PRIVATE_KEY_WITHHELD).as_bytes())
     }
 
     fn observe_recording_started(&mut self, bytes: &[u8]) {

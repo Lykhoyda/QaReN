@@ -845,16 +845,22 @@ impl Sink {
         if let Ok(line) = serde_json::to_string(&event) {
             let _ = writeln!(file, "{line}");
             if event["kind"] == "media-withheld" {
-                let mut record = event["cause"].clone();
-                record["v"] = 1.into();
-                record["scope"] = event["scope"].clone();
-                record["line"] = event["line"].clone();
                 if let Some(mut log) = private_file(&self.log) {
-                    let _ = writeln!(log, "media-withheld {record}");
+                    let _ = append_withheld_note(&mut log, &event);
                 }
             }
         }
     }
+}
+
+// The reader's log step appends to this file from a process of its own, so a second write, even one for the line end
+// alone, can come after one of its lines.
+fn append_withheld_note(log: &mut impl Write, event: &Value) -> std::io::Result<()> {
+    let mut record = event["cause"].clone();
+    record["v"] = 1.into();
+    record["scope"] = event["scope"].clone();
+    record["line"] = event["line"].clone();
+    log.write_all(format!("media-withheld {record}\n").as_bytes())
 }
 
 fn private_file(path: &Path) -> Option<File> {
@@ -896,6 +902,31 @@ mod tests {
             forged["candidates"][0][key] = json!("private-test-value");
             assert!(clean(&forged).is_none());
         }
+    }
+
+    // Source: a saved Android run whose core.log had a reader line between "media-withheld" and its JSON.
+    #[test]
+    fn a_withheld_note_goes_out_in_one_write() {
+        struct Writes(Vec<String>);
+        impl std::io::Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(String::from_utf8(bytes.to_vec()).unwrap());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut log = Writes(Vec::new());
+        let event = json!({
+            "kind": "media-withheld", "scope": "screenshots",
+            "cause": { "reason": "input-value" }, "line": 8,
+        });
+        super::append_withheld_note(&mut log, &event).unwrap();
+        assert_eq!(
+            log.0,
+            ["media-withheld {\"line\":8,\"reason\":\"input-value\",\"scope\":\"screenshots\",\"v\":1}\n"]
+        );
     }
 
     // The approved design of named mock runs: three fixed startup facts, told only by a mocked run.
