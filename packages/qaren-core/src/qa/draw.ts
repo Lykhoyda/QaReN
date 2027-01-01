@@ -29,6 +29,7 @@ import {
   dockedBarOf,
   elementFrame,
   elementViewport,
+  isBarWithoutDock,
   isWindow,
   keyboardPlace,
   keyboardViews,
@@ -235,10 +236,20 @@ function drawingKeyboard(screen: Screen, platform: DrawLinePort['platform']) {
     (platform === 'ios' && (nativeKeyboard(e) || ancestorsOf(e).some(nativeKeyboard)));
 }
 
+// The bar an app docks on the iOS keyboard, unless the area stands on it. It can start above all that strokes keep clear
+// of for the keyboard alone, and in the picture it would pass for ink when it changes its colour, still slides in, or
+// opens late.
+function barOnKeyboard({ elements }: Screen, surface: Element): Rect[] {
+  const barOf = (e: Element) =>
+    dockedBarOf(e) ?? (isBarWithoutDock(e) ? elementFrame(e) : undefined);
+  if ([surface, ...ancestorsOf(surface)].some(barOf)) return [];
+  return [...new Set(elements.map(barOf))].filter((r): r is Rect => !!r);
+}
+
 // Where iOS draws its open keyboard, with its own bar or an app's docked on it: from above the frame it reports. Only a
 // view that starts up there tells how far above; without one, all that strokes keep clear of counts. Unplaced, the
 // keyboard may be anywhere.
-function keyboardDrawn(screen: Screen, anywhere: Rect): Rect[] {
+function keyboardDrawn(screen: Screen, surface: Element, anywhere: Rect): Rect[] {
   const place = keyboardPlace(screen, 'ios');
   if (!place) return [];
   if (place === 'unplaced') return [anywhere];
@@ -247,11 +258,16 @@ function keyboardDrawn(screen: Screen, anywhere: Rect): Rect[] {
     .map((e) => elementFrame(e))
     .filter((r): r is Rect => !!r && r.y > top);
   const inset = around.some((r) => r.y < place.y) ? 0 : KEYBOARD_EDGE_INSET * unitsPerPoint(screen);
-  return [{ ...place, y: place.y - inset, height: place.height + inset }, ...around];
+  return [
+    { ...place, y: place.y - inset, height: place.height + inset },
+    ...around,
+    ...barOnKeyboard(screen, surface),
+  ];
 }
 
 // Elements a stroke must not touch: hittable controls in front of the surface or inside it, the
-// same-label elements drawn over it, the keyboard, and the system gesture areas.
+// same-label elements drawn over it, the keyboard with an app's bar on it, and the system gesture
+// areas.
 export function drawBlockers(
   screen: Screen,
   surface: Element,
@@ -331,6 +347,12 @@ export function drawBlockers(
       },
     });
   }
+  for (const bar of platform === 'ios' ? barOnKeyboard(screen, surface) : [])
+    blockers.push({
+      kind: 'keyboard',
+      what: 'the keyboard',
+      frame: pad(bar, BLOCKER_PADDING * scale),
+    });
   const root = applicationFrame(screen);
   if (root) {
     const bottom = root.y + root.height;
@@ -587,6 +609,11 @@ async function blockersNow(
 const unprovenOf = (blockers: readonly DrawBlocker[]): Unproven | undefined =>
   blockers.find((b) => b.unproven)?.unproven;
 
+interface DrawPlan {
+  box: Box;
+  segments: Segment[];
+}
+
 export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   let observation: DrawObservation;
   let surface: Element;
@@ -607,10 +634,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     blockers = await blockersNow(port, observation.screen, surface, frame, bound.others);
     if (!again || unprovenOf(blockers)?.subreason !== 'layout-unread') break;
   }
+  const ios = port.platform === 'ios';
   const scale = unitsPerPoint(observation.screen);
-  const shown = shownPart(observation.screen, surface, frame);
-  const known = blockers.filter((b) => !b.unproven);
-  const box = inkBox(shown, known, scale);
   const refuse = (
     code: DrawRefusalCode | string,
     message: string,
@@ -632,30 +657,38 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       : 'nothing was sent';
     return refuse(code, `${why}; ${told}`, sent, subreason);
   };
-  if (!box.ok) {
-    if (box.subreason !== 'keyboard') {
-      const by = blockedBy(shown, known, scale);
-      return refuse(
-        'DRAW_AREA_TOO_SMALL',
-        `${DRAW_MESSAGES.tooSmall}${by.length ? named(by) : ''}`,
-        0,
-        by.some((b) => b.kind === 'keyboard') ? 'keyboard-and-others' : undefined,
-      );
+  // Where the strokes go on the last read, clear of its blockers, or why none can be sent.
+  const planOn = (blockers: readonly DrawBlocker[]): DrawPlan | DrawLineResult => {
+    const shown = shownPart(observation.screen, surface, frame);
+    const known = blockers.filter((b) => !b.unproven);
+    const free = inkBox(shown, known, scale);
+    if (!free.ok) {
+      if (free.subreason !== 'keyboard') {
+        const by = blockedBy(shown, known, scale);
+        return refuse(
+          'DRAW_AREA_TOO_SMALL',
+          `${DRAW_MESSAGES.tooSmall}${by.length ? named(by) : ''}`,
+          0,
+          by.some((b) => b.kind === 'keyboard') ? 'keyboard-and-others' : undefined,
+        );
+      }
+      return keyboardPlace(observation.screen, port.platform) === 'unplaced'
+        ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
+        : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');
     }
-    return keyboardPlace(observation.screen, port.platform) === 'unplaced'
-      ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
-      : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');
-  }
-  const unproven = unprovenOf(blockers);
-  if (unproven) return refuseUnproven(unproven, 0);
-  const segments = strokePlan(port.style, box.box, scale);
+    const unproven = unprovenOf(blockers);
+    if (unproven) return refuseUnproven(unproven, 0);
+    return { box: free.box, segments: strokePlan(port.style, free.box, scale) };
+  };
+  const plan = planOn(blockers);
+  if ('kind' in plan) return plan;
+  let { box, segments } = plan;
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };
   // The pad at the start and now, each read in the part of its frame shown at both reads.
-  const changedSinceStart = (screen: Screen, afterPictures = false): boolean => {
+  const changedSinceStart = (screen: Screen, atPictures = false): boolean => {
     // Without a keyboard position, iOS's input layer is indistinguishable from a pad sibling.
-    const descendantsOnly =
-      afterPictures || (port.platform === 'ios' && keyboardPlace(screen, 'ios') === 'unplaced');
+    const descendantsOnly = atPictures || (ios && keyboardPlace(screen, 'ios') === 'unplaced');
     const region = clip(
       shownPart(start.screen, start.surface, start.frame),
       shownPart(screen, surface, frame),
@@ -667,8 +700,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   };
   // Scrolling around a pad leaves its frame alone, yet can clip the strokes, the pad's children and
   // the ink picture: no stroke is sent and no change counts as proof once the part shown loses it.
-  const shownHoldsInk = (screen: Screen): boolean =>
-    within(box.box, shownPart(screen, surface, frame));
+  const shownHoldsInk = (screen: Screen): boolean => within(box, shownPart(screen, surface, frame));
   // What the read shows of the pad's prompts and drawn contents (text, images, controls, anything
   // labelled) inside the ink picture, and of the iOS keyboard. A prompt moving there, a hint coming
   // into view or the keyboard's edge changes the picture with no ink, so the pictures prove ink only
@@ -680,9 +712,9 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       .filter((e) => e.kind !== 'other' || !!e.label || !!e.value)
       .filter((e) => !(reportedNotVisibleToUser(e) && e.offscreen))
       .map((e) => clip(elementFrame(e)!, elementViewport(e)));
-    return [members, port.platform === 'ios' ? keyboardDrawn(screen, frame) : []].map((places) =>
+    return [members, ios ? keyboardDrawn(screen, surface, frame) : []].map((places) =>
       places
-        .map((r) => clip(r, box.box))
+        .map((r) => clip(r, box))
         .filter((r) => r.width > 0 && r.height > 0)
         .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height),
     );
@@ -700,8 +732,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   };
 
   const picture = async (screen: Screen): Promise<DrawPixels> => {
-    const first = await port.pixels(box.box, screen);
-    return first.kind === 'unavailable' ? port.pixels(box.box, screen) : first;
+    const first = await port.pixels(box, screen);
+    return first.kind === 'unavailable' ? port.pixels(box, screen) : first;
   };
   let baseline = await picture(observation.screen);
   let baselinePlaces = cropPlaces(observation.screen);
@@ -712,6 +744,14 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   let surfaceChanged = false;
   let settles = 0;
   let reread = false;
+  const readBlockers = (): Promise<DrawBlocker[]> =>
+    blockersNow(
+      port,
+      observation.screen,
+      surface,
+      frame,
+      surfaceLabels(observation.screen, port.target, surface),
+    );
   // Every stroke goes out on a fresh read that re-proves the surface: the first one too, since
   // the baseline picture took time after the binding read.
   for (let i = 0; i < segments.length; ) {
@@ -728,11 +768,25 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
       const changed = changedSinceStart(observation.screen);
       // Before the first stroke a change is the pad still settling (a counter, a late WebView
-      // render, a hint coming into view in the ink picture), never proof: the start read and the
-      // baseline picture are taken again, and the stroke waits for a fresh read.
+      // render, a hint or the keyboard coming into view in the ink picture), never proof: the start
+      // read and the baseline picture are taken again, and the stroke waits for a fresh read.
       if (sent === 0 && (changed || !samePlaces(cropPlaces(observation.screen), baselinePlaces))) {
-        if (settles++ === SETTLE_TRIES)
+        if (settles === SETTLE_TRIES)
           return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.unsettled, 0);
+        // A new picture alone could show an iOS keyboard that still slides into the place iOS
+        // already lists, so once it comes into the picture the strokes on the same area are planned
+        // again, clear of that place. After any other change the plan stands, and what came onto the
+        // strokes stops them on the next read.
+        const keyboard = cropPlaces(observation.screen).slice(1);
+        if (keyboard[0]?.length && !samePlaces(keyboard, baselinePlaces.slice(1))) {
+          const now = await readBlockers();
+          reread = !reread && unprovenOf(now)?.subreason === 'layout-unread';
+          if (reread) continue;
+          const again = planOn(now);
+          if ('kind' in again) return again;
+          ({ box, segments } = again);
+        }
+        settles += 1;
         start = { screen: observation.screen, surface, frame };
         baseline = await picture(observation.screen);
         baselinePlaces = cropPlaces(observation.screen);
@@ -746,13 +800,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         surfaceChanged = true;
         break;
       }
-      const now = await blockersNow(
-        port,
-        observation.screen,
-        surface,
-        frame,
-        surfaceLabels(observation.screen, port.target, surface),
-      );
+      const now = await readBlockers();
       reread = !reread && unprovenOf(now)?.subreason === 'layout-unread';
       if (reread) continue;
       const crossed = now.filter((b) => segments.slice(i).some((s) => segmentCrosses(s, b.frame)));
@@ -791,11 +839,10 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   }
 
   // A read after the strokes: the same surface, still showing the whole ink picture, and a pass
-  // when the pad's contents answered. Undefined leaves the verdict to the pictures. After the
-  // pictures only the pad's own descendants can answer: anything else drawn inside its frame, such
-  // as a banner, may be what changed both pictures, and the crop check must judge it.
-  const readAfter = async (afterPictures: boolean): Promise<DrawLineResult | undefined> => {
-    observation = await port.capture();
+  // when the pad's contents answered. Undefined leaves the verdict to the pictures. At the pictures
+  // only the pad's own descendants can answer: anything else drawn inside its frame, such as a
+  // banner, may be what changed both pictures, and the crop check must judge it.
+  const judgeRead = (atPictures: boolean): DrawLineResult | undefined => {
     const after = reproveSurface(observation.screen, key);
     if (after.kind === 'front')
       return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.frontChanged, sent, 'front-changed');
@@ -805,7 +852,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     // A change already read between strokes was read with the strokes shown; a later scroll keeps it.
     if (!surfaceChanged && !shownHoldsInk(observation.screen))
       return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
-    if (surfaceChanged || changedSinceStart(observation.screen, afterPictures))
+    if (surfaceChanged || changedSinceStart(observation.screen, atPictures))
       return {
         kind: 'pass',
         proof: 'surface',
@@ -818,7 +865,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   };
 
   await port.pause(SETTLE_MS);
-  const settled = await readAfter(false);
+  observation = await port.capture();
+  const settled = judgeRead(false);
   if (settled) return settled;
 
   if (baseline.kind === 'withheld')
@@ -834,9 +882,12 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.contentsMoved, sent, 'contents-moved');
     const before = baseline.crop;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const first = await port.pixels(box.box, observation.screen);
+      const first = await port.pixels(box, observation.screen);
       await port.pause(CROP_GAP_MS);
-      const second = await port.pixels(box.box, observation.screen);
+      // On iOS the read goes between the pictures: whatever both show was there for it too, also a
+      // keyboard that closes again right after the second one.
+      if (ios) observation = await port.capture();
+      const second = await port.pixels(box, observation.screen);
       if (first.kind === 'withheld' || second.kind === 'withheld')
         return !port.nextProves
           ? refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenAfter, sent)
@@ -857,10 +908,11 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       if (first.kind !== 'crop' || second.kind !== 'crop') continue;
       const verdict = drawPixelChange(before, first.crop, second.crop);
       if (verdict === 'changed') {
-        // The pictures came after the read that placed the pad's contents; a prompt that moved
-        // in or a scroll that clipped the pad while they were taken would show in both and pass as
-        // ink, so a read after them must pass the same checks and still place the same contents.
-        const reread = await readAfter(true);
+        // The pictures came after the read that placed the pad's contents; a prompt that moved in, a
+        // scroll that clipped the pad or a keyboard that opened since would show in both and pass as
+        // ink, so a read at the pictures must pass the same checks and still place the same contents.
+        if (!ios) observation = await port.capture();
+        const reread = judgeRead(true);
         if (reread) return reread;
         if (!samePlaces(cropPlaces(observation.screen), baselinePlaces))
           return refuse(
