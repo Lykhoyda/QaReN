@@ -425,7 +425,8 @@ async function saved(line: string, first: Reply) {
 async function replay(
   replies: Reply[],
   {
-    line = '1. Scroll down until "Send this draft?"',
+    // Quotes the testID: a line in other words replays by its words and cannot miss its testID.
+    line = '1. Scroll down until "alert_title"',
     first = alert,
     stored = /alert_title/,
     refused = 0,
@@ -441,7 +442,7 @@ async function replay(
 }
 
 test('a saved step whose testID is gone is walked again and passes on the words', async () => {
-  const { result, actions, now, rows } = await replay([retitled(), after]);
+  const { result, actions, now, rows } = await replay([retitled('alert_title'), after]);
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.deepEqual(actions, []);
   assert.deepEqual(rows, ['retry', 'pass']);
@@ -449,7 +450,7 @@ test('a saved step whose testID is gone is walked again and passes on the words'
 });
 
 test('a saved step walked again without its words names the alert and keeps its file', async () => {
-  const { result, actions, before, now, rows } = await replay([retitled('Send later?'), after]);
+  const { result, actions, before, now, rows } = await replay([retitled(), after]);
   assert.deepEqual(actions, [], JSON.stringify(result));
   assert.deepEqual(rows, ['retry', 'fail']);
   assertAlert(result);
@@ -464,6 +465,7 @@ test('a step saved by its text is walked again without its words and names the a
     ),
   };
   const { result, actions, before, now, rows } = await replay([retitled('Send later?'), after], {
+    line: '1. Scroll down until "Send this draft?"',
     first: unnamed,
     stored: /text: "Send this draft\?"/,
   });
@@ -477,11 +479,13 @@ test('a saved step that passes behind the alert is walked again and repaired', a
   const renamed: Reply = {
     ...page,
     nodes: page.nodes.map((node: { identifier?: string }) =>
-      node.identifier === 'qa-ea-draft-answer' ? { ...node, identifier: 'draft-state' } : node,
+      node.identifier === 'qa-ea-draft-answer'
+        ? { ...node, identifier: 'draft-state', label: 'qa-ea-draft-answer' }
+        : node,
     ),
   };
   const { result, actions, now } = await replay([over(renamed), after], {
-    line: '1. Scroll down until "Draft answer: none"',
+    line: '1. Scroll down until "qa-ea-draft-answer"',
     first: page,
     stored: /qa-ea-draft-answer/,
   });
@@ -499,7 +503,9 @@ test('after a sent drag the alert is named, not the stored testID', async () => 
 });
 
 test('a drag refused before it was sent still lets the saved step be walked again', async () => {
-  const { result, actions, now, rows } = await replay([noList, retitled()], { refused: 1 });
+  const { result, actions, now, rows } = await replay([noList, retitled('alert_title')], {
+    refused: 1,
+  });
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.deepEqual(actions, []);
   assert.deepEqual(rows, ['retry', 'pass']);
