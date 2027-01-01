@@ -773,8 +773,9 @@ function boxRows(boxes: Element[], frameOf: (element: Element) => Frame, gap: nu
 export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Element[][] {
   const visible = (element: Element) =>
     !element.offscreen && (elementFrame(element)?.width ?? 0) > 0;
+  const isText = (element: Element) => element.kind === 'text' || hasPlainViewWords(element);
   const texts = screen.elements.filter(
-    (element) => visible(element) && element.kind === 'text' && chars(boxText(element)) <= 1,
+    (element) => visible(element) && isText(element) && chars(boxText(element)) <= 1,
   );
   const textBoxes = texts.filter(
     (element) =>
@@ -788,7 +789,7 @@ export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Ele
   const labelled = screen.elements.filter(
     (element) =>
       visible(element) &&
-      element.kind !== 'text' &&
+      !isText(element) &&
       element.kind !== 'input' &&
       !element.secure &&
       !element.ref.startsWith('react:') &&
@@ -842,6 +843,8 @@ export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Ele
   const originalCells = cellFrames(occupied);
   const original = boxRows(occupied, (element) => originalCells.get(element)!, 2).filter((row) => {
     if (row.every((element) => element.kind === 'text')) return textRow(row);
+    // Two links can still spell a typed value, which the three-box rule alone would leave readable.
+    if (row.every(isText) && textRow(row)) return true;
     const spelled = row.map(boxText).join('');
     return (
       chars(spelled) >= 2 && filled.some((value) => subsequence(spelled, value.replace(/\s/gu, '')))

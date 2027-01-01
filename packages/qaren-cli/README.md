@@ -6019,6 +6019,10 @@ text selectors count the words of a link too, as they already do in a developmen
 one that matches the same words once as plain text and once as a link refuses
 `TARGET_AMBIGUOUS`.
 
+A failed check therefore lists the words of such links among its last observed text, also
+in a release build: a name or an address written in a link is shown there as it would be in
+plain text. The [privacy rules for ordinary text](#input-value-masking) hide them.
+
 A visible, hittable native `Other` element with
 a label and no accessibility text descendant contributes its merged label;
 this also admits an icon-only control's explicit label. A literal check passing
@@ -7628,6 +7632,10 @@ grouping. Native non-input, nonsecure cells labelled by one character, including
 pressable cells, also qualify when their row spells at least two characters in
 order within a stored private value after whitespace removal. React-only cells
 do not qualify, and text-only rows retain the three-box rule independently.
+An Android link with words of its own is a text box here, so a code drawn as one link per
+digit renders as `[code]`, and so do three or more one-character page links in a row. An
+empty box drawn as a link does not count towards the three. A code split into two links of
+three digits is listed, as it is in plain text, unless it is a typed value.
 Enclosing labels composed of the row's characters, including separated forms,
 are concealed too. Inputs are not code boxes. The shared
 screen-text projection also protects failure history (`failure.seen`, including

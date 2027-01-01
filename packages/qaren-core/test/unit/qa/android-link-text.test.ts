@@ -109,3 +109,67 @@ test('the spoken name of a web page section is not words on the screen', () => {
   });
   assert.ok(!new ObservedPrivacy().screenText(screen).includes('Order summary'));
 });
+
+// A report lists link words under the privacy rules for ordinary text, so each case below holds for both.
+const LINK = 'android.view.View';
+const TEXT = 'android.widget.TextView';
+function lastSeen(boxes: Partial<NativeNode>[], typed: string | undefined) {
+  const link = reading.top.find((node) => node.label === 'Row 3')!;
+  const screen = read([
+    ...reading.top.slice(0, 2),
+    ...boxes.map((box, i) => ({
+      ...link,
+      ref: `@box${i}`,
+      index: 2 + i,
+      parentIndex: 1,
+      drawingOrder: i + 1,
+      rect: { x: 100 + i * 88, y: 600, width: 48, height: 60 },
+      ...box,
+    })),
+  ]);
+  const privacy = new ObservedPrivacy(typed === undefined ? [] : [typed]);
+  if (typed !== undefined) privacy.didFill(typed);
+  privacy.observe(screen);
+  return { text: privacy.screenText(screen), pictures: privacy.canScreenshot() };
+}
+const row = (labels: string[], type: string) => labels.map((label) => ({ label, type }));
+
+test('a code drawn as one link per digit is hidden once something was typed', () => {
+  for (const type of [LINK, TEXT])
+    assert.deepEqual(
+      lastSeen(row(['4', '8', '2', '1', '9', '3'], type), 'Anna Example'),
+      { text: ['[code]'], pictures: false },
+      type,
+    );
+});
+
+test('a code in two links of three digits is listed until it is the typed value', () => {
+  for (const type of [LINK, TEXT]) {
+    const halves = row(['482', '193'], type);
+    assert.deepEqual(lastSeen(halves, 'Anna Example').text, ['482', '193'], type);
+    assert.deepEqual(lastSeen(halves, '482193').text, ['•••', '•••'], type);
+  }
+});
+
+test('three one-character page links are hidden once something was typed, two are listed', () => {
+  for (const type of [LINK, TEXT]) {
+    const pages = row(['1', '2', '3'], type);
+    assert.deepEqual(lastSeen(pages, undefined), { text: ['1', '2', '3'], pictures: true }, type);
+    assert.deepEqual(lastSeen(pages, 'Anna Example'), { text: ['[code]'], pictures: false }, type);
+    assert.deepEqual(
+      lastSeen(pages.slice(0, 2), 'Anna Example'),
+      { text: ['1', '2'], pictures: true },
+      type,
+    );
+  }
+});
+
+// Two links are too few for the three-box rule, and the button keeps the row with its empty box from spelling the code.
+test('a typed two-character code drawn as two links stays hidden beside an empty box and a button', () => {
+  const boxes = [
+    ...row(['4', '8'], LINK),
+    { type: LINK, label: undefined, ownText: undefined },
+    { type: 'android.widget.Button', label: '+' },
+  ];
+  assert.deepEqual(lastSeen(boxes, '48'), { text: ['[code]', '+'], pictures: false });
+});
