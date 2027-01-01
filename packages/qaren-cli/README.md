@@ -6692,14 +6692,18 @@ failures then add that the line's own `within` limit ended first, and suggest ra
 removing it.
 
 A quoted Wait's text target passes on a whole text, not on part of a longer one, while a
-`✓` check with the same words passes on part of a text. When a Wait fails although a read
-of the app, with no prompt or alert over it, showed its quoted words only inside a longer text, and no read showed them as a whole
-text or as a testID, `failure.seen` says so and `failure.suggestion` names the two edits: quote the whole
-text, or, when part of it varies, use a check line. The failure keeps the reason and code
-it would have had, and it says nothing of this when something else ended the Wait, such as a render
-error or a changed app process. Words seen that way only while a Tap settled are named too.
-QaReN takes and saves no extra screenshot for this: the step and failure screenshots are those of any
-failed Wait, so a short message which vanished before the Wait ended may have no picture.
+`✓` check with the same words passes on part of a text. `failure.seen` and
+`failure.suggestion` say so in one case: a quoted `Wait for` line of the plan, on its first
+try, ran out of time on its own words after a read of the app showed them only inside a
+longer text. The suggestion is to quote the whole text or, when part of it varies, to use a
+check line. It leaves out the check line when the Wait has its own `within` limit or when
+the words were seen only while the Tap before it settled, because a check line has no limit
+and reads nothing during that time. Every other ending keeps its usual message, among them
+a saved login's Wait, a second try after a prompt, pop-up, late login or runner restart, a
+block's `starts on:` line, a person step, and a failure that a later step, a render error,
+an alert, a dialog or an app process change explains. The reason, code and screenshots are
+those of any failed Wait: QaReN takes no extra screenshot, so a short message which
+vanished before the Wait ended may have no picture.
 
 A quoted `Wait for "…" to appear` directly after a Tap also counts what QaReN read
 while the Tap settled. When the quoted words were nowhere on screen before the Tap, a

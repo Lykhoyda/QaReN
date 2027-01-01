@@ -14,7 +14,6 @@ import type { Ledger } from '../../../dist/qa/ledger.js';
 import {
   STORED_TARGET_ELSEWHERE,
   WAIT_BUDGET_MS,
-  loginBlock,
   runPlan,
   type WalkerDeps,
 } from '../../../dist/qa/walker.js';
@@ -668,45 +667,3 @@ for (const [mode, limits] of [
     assert.deepEqual(app.sent, []);
     assert.doesNotMatch(ledger.failure!.seen, NEVER_BEGAN);
   });
-
-const EDITS = (line: number) =>
-  new RegExp(
-    `^in the saved login block: a quoted Wait passes only on a whole text, and line ${line} quotes part of one: ` +
-      'quote the whole text, or, when part of it varies, use a check line \\(✓\\) with the same words, ' +
-      'which passes on part of a text$',
-  );
-const SAW_PART = /a read showed the quoted words only inside a longer text/;
-const note = (label: string) => view([...wall.elements, text('@note', label, 'note')]);
-
-test('a saved login Wait stored as text that saw part of a text carries the reason and both edits', async () => {
-  const app = device('android', () => note('Reminder set for 9:00'));
-  app.deps.login!.block = loginBlock('login', {
-    header: { appId: 'com.example.app', plan: 'login', planHash: 'h', platform: 'android' },
-    steps: [
-      {
-        raw: '1. Wait for "Reminder set for" to appear',
-        kind: 'wait',
-        selector: { text: 'Reminder set for' },
-      },
-    ],
-  });
-  const ledger = await run(app, PLANS.Tap);
-  assert.match(ledger.failure!.seen, SAW_PART);
-  assert.match(ledger.failure!.suggestion!, EDITS(1));
-});
-
-test('a whole text seen by an earlier login does not drop the advice of the next one', async () => {
-  const app = device('android', (_t, app) => {
-    if (app.sentAt('@profile') === undefined)
-      return app.sentAt('@signin') === undefined ? note('Ready') : home;
-    return note('Ready now');
-  });
-  app.deps.login!.block = {
-    ...blocks('## QA\n\n### Login\n\n1. Wait for "Ready" to appear\n2. Tap "Sign in"\n')[0],
-    slug: 'login',
-  };
-  const ledger = await run(app, '1. Tap "Profile"\n2. Tap "Email"\n');
-  assert.deepEqual(sentOf(app), ['@signin', '@profile']);
-  assert.match(ledger.failure!.seen, SAW_PART);
-  assert.match(ledger.failure!.suggestion!, EDITS(5));
-});

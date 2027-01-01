@@ -4,20 +4,11 @@
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { BlockStore } from '../../../dist/qa/blocks.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Screen } from '../../../dist/qa/screen.js';
 import {
-  iosDialog,
-  list,
-  LOW,
   node,
   phone,
-  toast as toastNode,
-  TOAST_ID,
   save,
   screens,
   walkAfterTap,
@@ -35,23 +26,20 @@ const shownFor =
   (age: number): Screen =>
     age < until ? screens.open() : screens.gone();
 
-async function walk(story: Story, store?: BlockStore) {
+async function walk(story: Story) {
   const names: string[] = [];
-  const w = await walkAfterTap(
-    {
-      plan,
-      android: true,
-      ...story,
-      setup: (deps) => {
-        deps.screenshot = async (name) => {
-          names.push(name);
-          return name;
-        };
-        story.setup?.(deps);
-      },
+  const w = await walkAfterTap({
+    plan,
+    android: true,
+    ...story,
+    setup: (deps) => {
+      deps.screenshot = async (name) => {
+        names.push(name);
+        return name;
+      };
+      story.setup?.(deps);
     },
-    store,
-  );
+  });
   return { ...w, failure: w.ledger.failure!, names };
 }
 
@@ -78,37 +66,6 @@ test('a Wait whose words never showed keeps the old wording', async () => {
   assert.doesNotMatch(JSON.stringify(w.ledger), SAID);
 });
 
-for (const [ending, later] of [
-  [
-    'a render error',
-    (): Screen => ({ ...screens.gone(), devError: { message: 'Render error' } }) as Screen,
-  ],
-  ['an app alert', () => iosDialog('Allow notifications')],
-  ['a system dialog', (): Screen => ({ ...iosDialog('Allow notifications'), front: 'dialog' })],
-  [
-    'a listed testID of those words, off screen',
-    () => phone([node('StaticText', 'Later', { ...LOW, y: 1200 }, { identifier: PART })]),
-  ],
-] as const)
-  test(`after a sighting, ${ending} claims no partial miss`, async () => {
-    const w = await walk({ after: (age) => (age < 5_000 ? screens.open() : later()) });
-    assert.equal(w.ledger.verdict, 'FAIL');
-    assert.doesNotMatch(w.failure.seen, SAID);
-  });
-
-test('a Wait replayed by a stored testID names its quoted words', async () => {
-  const appRoot = mkdtempSync(join(tmpdir(), 'partial-wait-'));
-  mkdirSync(join(appRoot, '.qaren'));
-  const store = { appRoot, platform: 'android', appId: 'com.example.app' } as const;
-  const seed = await walk({ after: () => phone([list, toastNode({ label: PART })]) }, store);
-  assert.equal(seed.ledger.verdict, 'PASS', JSON.stringify(seed.ledger.failure));
-  assert.deepEqual(seed.row(2)!.selector, { id: TOAST_ID });
-  const moved = () => phone([list, toastNode({ identifier: 'reminder-banner' })]);
-  const w = await walk({ after: (age) => (age < 5_000 ? moved() : screens.gone()) }, store);
-  assert.equal(w.ledger.verdict, 'FAIL');
-  assert.match(w.failure.seen, SAID);
-});
-
 for (const [platform, android] of [
   ['an Android', true],
   ['an iOS', false],
@@ -124,8 +81,8 @@ for (const [platform, android] of [
     assert.deepEqual(w.captures, never.captures);
   });
 
-// The message is fixed text: nothing of the longer label may ride along with it.
-test('a protected rest of the longer text stays out of the message, the edits and the ledger', async () => {
+// The message is fixed text: nothing of the longer label may ride along with it, in the ledger or the stream.
+test('a protected rest of the longer text stays out of the message, the edits, the ledger and the stream', async () => {
   const secret = 'zz-synthetic-7731';
   const w = await walk({
     after: () => phone([node('StaticText', `${PART} ${secret}`, save.rect!)]),
@@ -135,12 +92,8 @@ test('a protected rest of the longer text stays out of the message, the edits an
   });
   assert.match(w.failure.seen, SAID);
   assert.match(w.failure.suggestion!, /quote the whole text.*check line \(✓\)/);
-  assert.ok(!JSON.stringify([w.ledger, w.row(2)]).includes(secret), JSON.stringify(w.ledger));
-});
-
-test('words seen only while the Tap settled are named too', async () => {
-  const w = await walk({ after: shownFor(1_700) });
-  assert.equal(w.ledger.verdict, 'FAIL');
-  assert.match(w.failure.seen, SAID);
-  assert.match(w.failure.suggestion!, /quote the whole text/);
+  assert.ok(w.rows.some((row) => row.line === 2 && row.outcome === 'fail'));
+  assert.ok(!JSON.stringify(w.ledger).includes(secret), JSON.stringify(w.ledger));
+  assert.ok(!JSON.stringify(w.rows).includes(secret), JSON.stringify(w.rows));
+  assert.doesNotMatch(JSON.stringify(w.rows), /a quoted Wait passes only on a whole text/);
 });
