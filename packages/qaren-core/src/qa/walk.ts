@@ -61,7 +61,7 @@ import {
   withDeadline,
   sleep,
 } from '../domain/cancellation.js';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -1994,6 +1994,9 @@ export async function openSession(
       );
       if (!shot.ok) log(`screenshot ${name} failed: ${shot.reason}`);
       return shot.ok ? name : undefined;
+    },
+    discardScreenshot(name) {
+      rmSync(join(request.runDir, name), { force: true });
     },
     now,
     cancelled: () => stop.stopping,

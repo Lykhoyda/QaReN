@@ -6691,6 +6691,23 @@ judgment finishes; the `TARGET_WAIT_TIMEOUT` and `VISIBILITY_UNSURE: ITEM_DEADLI
 failures then add that the line's own `within` limit ended first, and suggest raising or
 removing it.
 
+A quoted Wait's text target passes on a whole text, not on part of a longer one, while a
+`✓` check with the same words passes on part of a text. When a Wait fails although a read
+showed its quoted words only inside a longer text, and no read showed them as a whole
+text or as a testID, `failure.seen` says so and `failure.suggestion` names the two edits: quote the whole
+text, or, when part of it varies, use a check line. The failure keeps the reason and code
+it would have had. When the Wait's own read showed the words that way, QaReN takes one
+screenshot at the first such read and makes it the failure's picture, and `failure.seen`
+says `the failure picture was taken at that read`; the screen can change while the
+screenshot is taken. The failed row keeps its usual screenshot. The extra screenshot
+follows every rule that withholds a step's screenshot, it is deleted when the Wait passes
+or privacy withholds pictures later, and an Android project that
+[lists private texts](#private-texts-on-screen) gets none, because a
+toast is not in the text QaReN scans for the list. Words seen that way only while a Tap
+settled are named too, without a picture of that reading. The time the screenshot takes
+comes out of the pause before the next read, so only a screenshot slower than the 500 ms
+pause delays it.
+
 A quoted `Wait for "…" to appear` directly after a Tap also counts what QaReN read
 while the Tap settled. When the quoted words were nowhere on screen before the Tap, a
 reading after the Tap showed them by the Wait's normal rule, and the Wait's own

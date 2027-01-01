@@ -342,6 +342,11 @@ export function missSuggestion(
   }
 }
 
+// The next step after a Wait's failure when a read showed its quoted words only inside a longer text.
+export function partialTextSuggestion(line: number): string {
+  return `a quoted Wait passes only on a whole text, and line ${line} quotes part of one: quote the whole text, or, when part of it varies, use a check line (✓) with the same words, which passes on part of a text`;
+}
+
 const HIDDEN_ADVICE_OPENING = 'Android reports the target of line ';
 
 // What the hidden-in-place advice names: a block's starts on: line ('block-start'), the condition the read
