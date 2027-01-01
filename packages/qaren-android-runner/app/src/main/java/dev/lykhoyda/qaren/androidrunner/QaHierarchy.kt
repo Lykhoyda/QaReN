@@ -137,6 +137,8 @@ object QaHierarchy {
         val identifierIsLabel: Boolean = false,
         // [label] is the view's own text: no content description, and no value or placeholder of a text field.
         val ownText: Boolean = false,
+        // [label] is the value or placeholder of a field the app turned off: a place a view can cover, not words to read.
+        val fieldText: Boolean = false,
     )
 
     sealed interface Front {
@@ -686,6 +688,7 @@ object QaHierarchy {
             textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
             identifierIsLabel = resourceId.isBlank() && desc.isNotBlank(),
             ownText = !raw.text.isNullOrBlank() && !raw.editable && !raw.textField && !raw.password,
+            fieldText = !raw.text.isNullOrBlank() && !raw.editable && raw.textField && !raw.password,
         )
     }
 }

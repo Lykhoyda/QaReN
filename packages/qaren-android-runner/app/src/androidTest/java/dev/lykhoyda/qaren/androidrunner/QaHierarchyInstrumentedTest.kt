@@ -322,6 +322,10 @@ class QaHierarchyInstrumentedTest {
             plain.filter { it.getString("label").isNotEmpty() }
                 .associate { it.getString("label") to it.optBoolean("ownText") },
         )
+        assertEquals(
+            setOf(QaHierarchyFixtureActivity.OWN_TEXT_VALUE, QaHierarchyFixtureActivity.OWN_TEXT_HINT),
+            plain.filter { it.optBoolean("fieldText") }.map { it.getString("label") }.toSet(),
+        )
     }
 
     @Test

@@ -77,6 +77,7 @@ function screen(page: Page, paint: Paint = 'measured'): Screen {
           ...(flags.includes('x') ? { secure: true } : {}),
           drawingOrder,
           ...(flags.includes('t') ? { ownText: true } : {}),
+          ...(flags.includes('f') ? { fieldText: true } : {}),
           parentIndex: parent + 2,
           ...(judged && paint !== 'none'
             ? { textPainted: paint === 'shown' || flags.includes('p') }
@@ -654,6 +655,53 @@ test('a cover over rows whose words lie in buttons or links stops every line', a
       const open = await walked(page, plan, { shown: 'shown' });
       assert.equal(open.outcome, 'pass', `${type}, shown through, ${plan}: ${open.failure}`);
     }
+  }
+});
+
+// A panel over one text and one field the app turned off passed the covered text: only words to read counted as places a
+// view can hide, a field's value is none, and so no view held two places and no picture was asked for.
+const FIELD = 'Locked value';
+function textAndField({ panel, hides }: { panel: boolean; hides?: boolean }) {
+  const page = release({ before: panel ? [{ rect: WHOLE }] : [], hidden: hides ? [WHOLE] : [] });
+  const [row, other] = [1170, 1450].map((y) => rowAt(page, y));
+  const field = page.find(([, , , , , , words]) => words === other.text);
+  const on = page.map((node): Saved => {
+    const [parent, , id, rect, order, flags, words] = node;
+    if (node === field)
+      return [parent, 'view.View', id, rect, order, `d${flags.replace('t', 'f')}`, FIELD];
+    return !words || words === row.text ? node : [parent, 'widget.ImageView', id, rect, order, ''];
+  });
+  return { on, ...row };
+}
+
+test('a panel over one text and one turned-off field stops every line and never names the field', async () => {
+  const { on, id, text } = textAndField({ panel: true, hides: true });
+  for (const plan of [
+    '1. Scroll down until "row-59"\n',
+    `1. Scroll down until "${text}"\n`,
+    ...PLANS({ id, text }).map(([, line]) => line),
+  ]) {
+    const { outcome, drags, failure } = await walked(on, plan);
+    assert.deepEqual([outcome, drags], ['fail', 0], `${plan}: ${failure}`);
+    assert.match(failure, /(hides its words|is under a view that hides it)/, plan);
+    assert.ok(!failure.includes(FIELD), `${plan}: ${failure}`);
+  }
+});
+
+test('a text beside a turned-off field passes with nothing over them, and the words of the field are never read', async () => {
+  for (const panel of [false, true]) {
+    const { on, id, text } = textAndField({ panel });
+    for (const [line, plan] of PLANS({ id, text })) {
+      const { outcome, drags, asked, failure } = await walked(on, plan);
+      assert.deepEqual([outcome, drags], ['pass', 0], `${line}, panel ${panel}: ${failure}`);
+      assert.equal(asked > 0, panel, `${line}, panel ${panel}: ${asked} pictures`);
+    }
+    const other = await walked(on, '✓ "Another text"\n');
+    assert.equal(other.outcome, 'fail');
+    assert.ok(other.failure.includes(text) && !other.failure.includes(FIELD), other.failure);
+    const field = await walked(on, `✓ "${FIELD}"\n`);
+    assert.equal(field.outcome, 'fail', `panel ${panel}`);
+    assert.match(field.failure, /not counted as literal text/);
   }
 });
 

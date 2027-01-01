@@ -347,19 +347,24 @@ class QaHierarchyTest {
         assertFalse(out.nodes[0].heading)
     }
 
-    // A list whose words are all links could not be read as text: a link's words come in a plain view.
-    @Test fun onlyAViewsOwnWordsAreItsOwnText() {
+    // A list whose words are all links could not be read as text: a link's words come in a plain view. A panel over one
+    // text and one turned-off field hid both unseen, because nothing told the core that the field shows text there.
+    @Test fun onlyAViewsOwnWordsAreItsOwnTextAndATurnedOffFieldIsNamedApart() {
         val view = "android.view.View"
-        val words = mapOf(
+        val nodes = mapOf(
             "link" to node(view, text = "Row 4"),
             "link with a spoken name" to node(view, text = "Row 4", desc = "Open row 4"),
             "spoken name only" to node(view, text = "", desc = "Open row 4"),
             "field" to node(view, text = "Ada").copy(editable = true),
+            "field with an input type" to node(view, text = "Ada").copy(editable = true, textField = true),
             "disabled field" to node(view, text = "Ada", enabled = false).copy(textField = true),
+            "empty disabled field" to node(view, text = "", desc = "Name", enabled = false).copy(textField = true),
             "password" to node(view, text = "Ada", password = true),
-        ).mapValues { (_, raw) -> QaHierarchy.node(raw)!!.ownText }
+            "disabled password" to node(view, text = "Ada", password = true, enabled = false).copy(textField = true),
+        ).mapValues { (_, raw) -> QaHierarchy.node(raw)!! }
 
-        assertEquals(setOf("link", "link with a spoken name"), words.filterValues { it }.keys)
+        assertEquals(setOf("link", "link with a spoken name"), nodes.filterValues { it.ownText }.keys)
+        assertEquals(setOf("disabled field"), nodes.filterValues { it.fieldText }.keys)
     }
 
     // AI-489: the core reads input focus to type into an input the app keeps transparent.

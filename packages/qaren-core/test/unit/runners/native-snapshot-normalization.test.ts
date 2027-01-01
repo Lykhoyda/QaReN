@@ -289,6 +289,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
             identifierIsLabel: true,
             drawingOrder: 2,
             ownText: true,
+            fieldText: true,
             rect,
           },
           {
@@ -312,6 +313,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
             identifierIsLabel: 'false',
             drawingOrder: '3',
             ownText: 'true',
+            fieldText: 'true',
             rect,
           },
         ],
@@ -340,6 +342,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
         identifierIsLabel?: boolean;
         drawingOrder?: number;
         ownText?: boolean;
+        fieldText?: boolean;
       }[];
     }
   ).nodes;
@@ -365,6 +368,11 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
   // Without this fact the words of a React Native link, which Android reports as a plain view, are not read as text.
   assert.deepEqual(
     nodes.map((n) => n.ownText),
+    [undefined, true, undefined, undefined],
+  );
+  // Without this fact a view over a turned-off field and one text holds one word, and QaReN does not look for a cover.
+  assert.deepEqual(
+    nodes.map((n) => n.fieldText),
     [undefined, true, undefined, undefined],
   );
   assert.equal(Object.hasOwn(nodes[3], 'clickable'), false);
