@@ -7632,10 +7632,16 @@ grouping. Native non-input, nonsecure cells labelled by one character, including
 pressable cells, also qualify when their row spells at least two characters in
 order within a stored private value after whitespace removal. React-only cells
 do not qualify, and text-only rows retain the three-box rule independently.
-An Android link with words of its own is a text box here, so a code drawn as one link per
-digit renders as `[code]`, and so do three or more one-character page links in a row. An
-empty box drawn as a link does not count towards the three. A code split into two links of
-three digits is listed, as it is in plain text, unless it is a typed value.
+On Android, a link is a text box here too, and so is an empty view of the class
+`android.view.View`, because Android does not say whether it is an empty link. Rows are found
+with ordinary text alone, again with links, and again with the empty views, and every row
+found is hidden. So links and empty views never uncover a row of ordinary text, and a code
+drawn as one link per digit renders as `[code]`, also while digits are missing. The cost is
+that harmless one-character text is hidden too: three or more page links in a row, or numbers
+that each have an empty view beside or behind them. One limit remains: where an empty view of
+the same size lies exactly behind each link, one or two digits of an unfinished code that
+QaReN did not type are still listed. A code split into two links of three digits is listed, as
+it is in plain text, unless it is a typed value.
 Enclosing labels composed of the row's characters, including separated forms,
 are concealed too. Inputs are not code boxes. The shared
 screen-text projection also protects failure history (`failure.seen`, including

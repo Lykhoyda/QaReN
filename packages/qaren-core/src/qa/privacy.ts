@@ -1,7 +1,13 @@
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
-import { ancestorsOf, elementFrame, hasPlainViewWords, testIDIsLabel } from './screen.js';
+import {
+  ancestorsOf,
+  elementFrame,
+  hasPlainViewWords,
+  isPlainBox,
+  testIDIsLabel,
+} from './screen.js';
 import {
   lineEdges,
   type ListedCause,
@@ -769,11 +775,25 @@ function boxRows(boxes: Element[], frameOf: (element: Element) => Frame, gap: nu
   });
 }
 
+type TextBoxes = (element: Element) => boolean;
+const ordinaryText: TextBoxes = (element) => element.kind === 'text';
+// What counts as a text box in turn: ordinary text, then Android links too, then empty Android views too. Android does
+// not say which empty view is a link. A narrow link or an empty view behind a box can also split a row, so rows found by
+// one count are kept whatever the next one finds.
+const TEXT_BOXES: readonly TextBoxes[] = [
+  ordinaryText,
+  (element) => ordinaryText(element) || (isPlainBox(element) && boxText(element) !== ''),
+  (element) => ordinaryText(element) || isPlainBox(element),
+];
+
 // Text boxes by their own frames, plus cells measured by their container; a cell row spelling part of a filled value also counts.
-export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Element[][] {
+export function codeBoxRows(
+  screen: Screen,
+  filled: readonly string[] = [],
+  isText = ordinaryText,
+): Element[][] {
   const visible = (element: Element) =>
     !element.offscreen && (elementFrame(element)?.width ?? 0) > 0;
-  const isText = (element: Element) => element.kind === 'text' || hasPlainViewWords(element);
   const texts = screen.elements.filter(
     (element) => visible(element) && isText(element) && chars(boxText(element)) <= 1,
   );
@@ -808,6 +828,7 @@ export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Ele
     (element) =>
       visible(element) &&
       (element.kind === 'other' || element.kind === 'button') &&
+      !isText(element) &&
       !element.secure &&
       !element.ref.startsWith('react:') &&
       !boxText(element) &&
@@ -842,9 +863,7 @@ export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Ele
   // Evenly spread cells (space-between on a wide phone) can sit up to two cell widths apart.
   const originalCells = cellFrames(occupied);
   const original = boxRows(occupied, (element) => originalCells.get(element)!, 2).filter((row) => {
-    if (row.every((element) => element.kind === 'text')) return textRow(row);
-    // Two links can still spell a typed value, which the three-box rule alone would leave readable.
-    if (row.every(isText) && textRow(row)) return true;
+    if (row.every(isText)) return textRow(row);
     const spelled = row.map(boxText).join('');
     return (
       chars(spelled) >= 2 && filled.some((value) => subsequence(spelled, value.replace(/\s/gu, '')))
@@ -1239,6 +1258,26 @@ export class ObservedPrivacy {
     this.record(screen);
   }
 
+  private recordCodeRows(screen: Screen, rows: Element[][]): void {
+    for (const value of this.filledValues)
+      if (chars(value) < SHORT && rows.some((row) => row.map(boxText).join('') === value))
+        this.provenCodes.add(value);
+    const boxes = rows.flat();
+    for (const element of screen.elements) {
+      const members = boxes.filter((box) => ancestorsOf(box).includes(element));
+      const text = element.label || element.value || '';
+      const merged =
+        members.length > 0 &&
+        text.replace(new RegExp(DIGIT_GAP, 'gu'), '') ===
+          members.map((box) => box.label || box.value || '').join('');
+      const echo = boxes.some(
+        (box) => ancestorsOf(element).includes(box) && text === (box.label || box.value || ''),
+      );
+      if (boxes.includes(element) || echo || merged) this.codeElements.add(element);
+    }
+    if (rows.length > 0) this.mark({ reason: 'code-row' });
+  }
+
   private record(screen: Screen): void {
     for (const value of privateScreens.get(screen)?.secrets ?? []) this.secret.add(value);
     for (const value of inputValues(screen)) this.observed.add(value);
@@ -1248,28 +1287,13 @@ export class ObservedPrivacy {
     for (const value of [...(privateScreens.get(screen)?.secrets ?? []), ...inputValues(screen)])
       if (!names.includes(value)) this.reads.add(value);
     if (this.filled) {
-      const rows = codeBoxRows(screen, [
+      const filled = [
         ...this.filledValues,
         ...this.privateSet('durable', false).values.map((value) => value.text),
-      ]);
-      this.codeRows.set(screen, rows);
-      for (const value of this.filledValues)
-        if (chars(value) < SHORT && rows.some((row) => row.map(boxText).join('') === value))
-          this.provenCodes.add(value);
-      const boxes = rows.flat();
-      for (const element of screen.elements) {
-        const members = boxes.filter((box) => ancestorsOf(box).includes(element));
-        const text = element.label || element.value || '';
-        const merged =
-          members.length > 0 &&
-          text.replace(new RegExp(DIGIT_GAP, 'gu'), '') ===
-            members.map((box) => box.label || box.value || '').join('');
-        const echo = boxes.some(
-          (box) => ancestorsOf(element).includes(box) && text === (box.label || box.value || ''),
-        );
-        if (boxes.includes(element) || echo || merged) this.codeElements.add(element);
-      }
-      if (rows.length > 0) this.mark({ reason: 'code-row' });
+      ];
+      const found = TEXT_BOXES.map((isText) => codeBoxRows(screen, filled, isText));
+      this.codeRows.set(screen, found.flat());
+      for (const rows of found) this.recordCodeRows(screen, rows);
     }
     for (const element of screen.elements)
       if (element.secure) {
