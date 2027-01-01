@@ -33,6 +33,7 @@ import {
 import { DEVICE_LEASE_REQUIRED, leaseFromEnvironment } from './lease-env.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
 import {
+  CAPTURE_BUDGET_MS,
   measureTiming,
   observeTiming,
   RUNNER_MARKERS,
@@ -325,6 +326,10 @@ function cancelStartingRunner(child: ChildProcess): void {
 // caller can tell a READY-timeout apart from a failure before the launch step.
 let runnerLaunchCount = 0;
 let runnerState: FastRunnerState | null = null;
+// The newest command still without a reply, kept when a caller's deadline drops it: the runner serves one request at
+// a time and finishes that command first, so /health waits behind it. It is set at the send because the next probe
+// can start before the dropped call has unwound.
+let unanswered: { runner: FastRunnerState | null; sentAt: number } | undefined;
 let runnerPoisoned = false;
 let poisonReap: Promise<RunnerPostMortem> | null = null;
 let relaunchCapturePending = false;
@@ -1860,10 +1865,13 @@ export async function probeFastRunnerLivenessDetailed(
   const processAlive = deps.processAlive ?? defaultProcessAlive;
   const httpProbe = deps.httpProbe ?? defaultHttpProbe;
   const clearState = deps.clearState ?? clearStateFile;
-  const timeoutMs = deps.timeoutMs ?? 2000;
 
   const state = getState();
   if (!state) return { liveness: 'dead' };
+  // No screen older than CAPTURE_BUDGET_MS is usable, so a runner that needs longer counts as not answering.
+  const busyMs =
+    unanswered?.runner === state ? unanswered.sentAt + CAPTURE_BUDGET_MS - performance.now() : 0;
+  const timeoutMs = deps.timeoutMs ?? Math.max(2000, busyMs);
 
   if (!processAlive(state.pid)) {
     clearState();
@@ -2230,6 +2238,10 @@ async function sendCommandOnce(
   const now = qaTiming?.now ?? (() => performance.now());
   let typeStarted: number | undefined;
   let typeOutcome: 'ok' | 'failed' = 'failed';
+  let sent: typeof unanswered;
+  const settled = () => {
+    if (unanswered === sent) unanswered = undefined;
+  };
   try {
     const capability = runnerState?.port === port ? runnerState.capability : undefined;
     if (!capability) {
@@ -2248,6 +2260,7 @@ async function sendCommandOnce(
           at: typeStarted,
         });
       }
+      unanswered = sent = { runner: runnerState, sentAt: performance.now() };
       return readerFetch(
         fetchImpl,
         `http://${runnerHostForPort(port)}:${port}/command`,
@@ -2264,6 +2277,7 @@ async function sendCommandOnce(
         resend,
       );
     });
+    settled();
     if (!resp)
       return {
         ok: false,
@@ -2294,6 +2308,7 @@ async function sendCommandOnce(
     return parsed;
   } catch (err) {
     throwIfCancelled();
+    settled();
     if ((err as { name?: string } | undefined)?.name === 'AbortError') {
       throw new Error(
         `RUNNER_TIMEOUT: qaren-ios-runner did not respond to "${String(body.command)}" within ${timeoutMs}ms — listener may be wedged`,
