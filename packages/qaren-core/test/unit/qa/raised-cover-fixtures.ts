@@ -16,9 +16,11 @@ import type {
 } from '../../../dist/qa/screen.js';
 import {
   layout as layoutOf,
+  rawHosts,
   reading,
   recorded as listRecording,
   type Frame,
+  type HostFact,
   type Recorded,
 } from './paint-cover-fixtures.ts';
 import { createSandbox } from '../helpers/inject-harness.js';
@@ -68,7 +70,7 @@ export function place(shown: Shown, testID: string, frame: Frame): void {
   if (node) node.rect = rect(frame);
 }
 
-// iOS lists no row for a view it does not show, such as a faded one.
+// Native omission can mean a fade or an overhang. React evidence distinguishes the two.
 export function unlist(shown: Shown, testID: string): void {
   const at = shown.nodes.findIndex(({ identifier }) => identifier === testID);
   assert.ok(at >= 0 && !shown.nodes.some(({ parentIndex }) => parentIndex === at));
@@ -158,6 +160,51 @@ export interface Reads {
   everyView: Screen;
   presence: Screen;
   layout: ReactHostEvidence;
+}
+
+// The Test App on iOS 27.2: both presses reached the anonymous button. Keep the two branches at
+// the tap point, the keyboard bounds and the changing ref. Even the full read listed only the target there.
+export function overhang(field: boolean): Reads {
+  const testID = field ? 'note-pressable' : 'cover-target';
+  const target: Frame = [20, 470, 362, 44];
+  const layer = { order: 0, ownLayer: true } as const;
+  const hosts: HostFact[] = [
+    [null, 'RCTView', null, target, { order: 2 }],
+    [0, 'RCTView', 'cover-outer', [20, 470, 0, 44], { ...layer, order: 1 }],
+    [0, 'RCTView', testID, target, layer],
+    [1, 'RCTView', 'cover-zero', [20, 470, 0, 0], { ...layer, zIndex: 10 }],
+    field
+      ? [2, 'RCTView', null, target, { order: 0 }]
+      : [2, 'RCTText', null, [20, 483, 362, 18], { ...layer, clips: true }],
+    [3, 'RCTView', null, [110, 462, 180, 60], layer],
+  ];
+  if (field) hosts.push([4, 'RCTSinglelineTextInputView', 'note', target, layer]);
+  const raw = rawHosts({ hosts });
+  raw.hosts[2].capabilities = { press: true };
+  raw.hosts[5].capabilities = { press: true };
+  if (field) raw.hosts[6].capabilities = { press: true, fill: true };
+  const layout = validateReactHostEvidence(raw);
+  assert.ok(layout?.typography?.complete);
+  const both = { native: 'complete', react: 'complete' } as const;
+  const app = { index: 0, type: 'Application', ref: '@e0', rect: rect([0, 0, 402, 874]) };
+  const label = field ? 'Focus note' : 'Save card';
+  const button = { type: 'Button', identifier: testID, label, rect: rect(target), hittable: true };
+  const entry: DigestEntry = {
+    role: 'button',
+    testID,
+    hostIndex: 2,
+    capabilities: { press: true, fill: false },
+    ...(field && { inputHostIndices: [6] }),
+  };
+  const read = (ref: string, evidence: ReactHostEvidence): Screen => ({
+    ...join([app, { ...button, index: 1, parentIndex: 0, ref }], [entry], 'app', both, evidence),
+    captureCoverage: both,
+    keyboardVisible: true,
+    keyboardFrame: rect([0, 590, 402, 226]),
+    keyboardDrawnTop: field ? 573 : 546,
+  });
+  const ordinary = read(field ? '@e51' : '@e58', { complete: true, hosts: layout.hosts });
+  return { ordinary, everyView: read('@e17', layout), layout, presence: ordinary };
 }
 
 /** The four reads a Tap or a Fill may take of the recorded screen, [edit]ed before any of them. */

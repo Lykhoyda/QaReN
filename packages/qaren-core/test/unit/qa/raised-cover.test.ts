@@ -37,7 +37,10 @@ const OPEN: Record<string, (shown: Shown) => void> = {
   'nothing tells how its native type takes touches': (shown) =>
     (shown.layout[hostOf(shown, 'offer-cover')].hostType = 'RNSVGSvgView'),
   'the target is raised higher': (shown) => (shown.hosts[hostOf(shown, 'pay-now')].zIndex = 3),
-  'iOS does not show it': (shown) => unlist(shown, 'offer-cover'),
+  'it faded out': (shown) => {
+    unlist(shown, 'offer-cover');
+    banner(shown).fade = 'out';
+  },
   'it ends above the middle of the target': (shown) =>
     place(shown, 'offer-cover', [16, 508, 220, 40]),
 };
@@ -45,6 +48,67 @@ for (const [reason, edit] of Object.entries(OPEN))
   test(`a raised view takes no tap from the target when ${reason}`, async () => {
     assert.equal(await coverOf(edit), 'clear');
   });
+
+// The missing row alone says neither that a view faded nor that it receives presses.
+test('an unlisted child can take the tap for a button outside the point, but not through a faded holder', async () => {
+  const outside = (press: boolean, fade?: 'out' | 'unknown') =>
+    coverOf((shown) => {
+      unlist(shown, 'offer-cover');
+      banner(shown).capabilities = {};
+      if (press) holder(shown).capabilities.press = true;
+      if (fade) holder(shown).fade = fade;
+    });
+  assert.equal(await outside(true), 'unlisted');
+  assert.equal(await outside(false), 'clear');
+  assert.equal(await outside(true, 'out'), 'clear');
+  assert.equal(await outside(true, 'unknown'), 'clear');
+});
+
+test('an unlisted button on a sibling page holds the tap only on a later stack screen', async () => {
+  const beside = (type: string, page: string) =>
+    coverOf((shown) => {
+      place(shown, 'offer-cover', [82, 157, 240, 40]);
+      unlist(shown, 'offer-cover');
+      const field = shown.layout[holderAt(shown, 'lab-field')];
+      const other = shown.layout[holderAt(shown, 'pay-now')];
+      assert.equal(field.parentHostIndex, other.parentHostIndex);
+      shown.layout[field.parentHostIndex!].hostType = type;
+      field.hostType = page;
+      other.hostType = page;
+    }, 'lab-field');
+  assert.equal(await beside('RNSTabsHostIOS', 'RNSTabsScreenIOS'), 'clear');
+  assert.equal(await beside('RNSScreenStack', 'RNSScreen'), 'unlisted');
+});
+
+test('a listed banner keeps its owner, and an uncertain sibling cannot clear another button', async () => {
+  const pair = (listed: boolean) =>
+    coverOf((shown) => {
+      const button = banner(shown);
+      const hostIndex = shown.hosts.length;
+      shown.layout.push({ ...shown.layout[hostOf(shown, 'offer-cover')], hostIndex });
+      shown.hosts.push({ ...button, order: 1, testID: 'second-offer' });
+      if (!listed) {
+        unlist(shown, 'offer-cover');
+        button.fade = 'unknown';
+      }
+    });
+  assert.equal(await pair(true), 'offer-cover');
+  assert.equal(await pair(false), 'unlisted');
+});
+
+test('a raised button listed elsewhere has moved, not disappeared', async () => {
+  const move = (shown: Shown) => {
+    shown.nodes.find(({ identifier }) => identifier === 'offer-cover')!.rect!.y = 470;
+  };
+  assert.equal(await coverOf(move), 'clear');
+  assert.equal(
+    await coverOf((shown) => {
+      move(shown);
+      unlist(shown, 'offer-cover');
+    }),
+    'unlisted',
+  );
+});
 
 // A view found just before is forgotten on `clear` alone, so a read that cannot tell must not say it.
 test('a read that is cut short or cannot place the target tells nothing about a raised view', async () => {
@@ -86,6 +150,7 @@ test('a label raised over a field takes its tap, unless the button that holds bo
 test('a view behind the target is not named for a raised view that iOS does not show', async () => {
   const { everyView } = await bannerReads((shown) => {
     unlist(shown, 'offer-cover');
+    banner(shown).fade = 'out';
     delete banner(shown).testID;
     place(shown, 'lab-title', [16, 529, 220, 40]);
   });
@@ -101,9 +166,12 @@ test('no recorded screen has a raised view over a target that was open', async (
   for (const file of readdirSync(folder).sort()) {
     const name = file.replace('.json', '');
     const screen = await reading(recorded(name), true);
-    for (const element of screen.elements)
-      if (element.testID && typeof raisedCover(element, screen) === 'object')
+    for (const element of screen.elements) {
+      if (!element.testID) continue;
+      const cover = raisedCover(element, screen);
+      if (cover === 'unlisted' || typeof cover === 'object')
         covered.push(`${name}: ${element.testID}`);
+    }
   }
   assert.deepEqual(covered, [
     'full-modal-header: t-raisedearlier',
