@@ -479,18 +479,19 @@ jobs:
             echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: the Expo fixture did not install; next: read this step's log; a registry or network error: re-run once; a lockfile error: regenerate packages/qaren-cli/tests/fixtures/metro-smoke-app/pnpm-lock.yaml with pnpm 11.5.2 (pnpm install --lockfile-only) and commit it"
             exit 1
           }
-      # Releases that move a command without a terminal. pnpm 12 refuses the committed lockfile while packageManager
-      # names another pnpm, so its copy of the fixture goes without that line.
+      # Releases that move a command without a terminal, installed globally, each under a folder of its own: QaReN looks
+      # in a node_modules/.bin folder last, so a pnpm there would lose to Corepack's. pnpm 12 refuses the committed
+      # lockfile while packageManager names another pnpm, so its copy of the fixture goes without that line.
       - name: Install the newer pnpm releases and their copy of the fixture
         timeout-minutes: 8
         run: |
           for v in 11.27.1 12.6.0 12.16.1; do
-            npm install --prefix "$RUNNER_TEMP/pnpm-$v" --no-audit --no-fund "pnpm@$v"
+            npm install --global --prefix "$RUNNER_TEMP/pnpm-$v" --no-audit --no-fund "pnpm@$v"
           done
           cp -R packages/qaren-cli/tests/fixtures/metro-smoke-app "$RUNNER_TEMP/metro-smoke-app-newer-pnpm"
           cd "$RUNNER_TEMP/metro-smoke-app-newer-pnpm"
           npm pkg delete packageManager
-          PATH="$RUNNER_TEMP/pnpm-12.16.1/node_modules/.bin:$PATH" pnpm install --frozen-lockfile
+          PATH="$RUNNER_TEMP/pnpm-12.16.1/bin:$PATH" pnpm install --frozen-lockfile
       # What can move with no diff in this repository; the Expo and Metro versions are the committed lockfile's.
       - name: Versions
         timeout-minutes: 2
@@ -546,15 +547,18 @@ jobs:
             echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
             exit 1
           }
+      # The test reads the release from the Metro it started, and fails when that is another one or a package registry
+      # was asked.
       - name: QaReN's Metro under pnpm 12.16.1 without a terminal answers on 127.0.0.1 and is removed
         timeout-minutes: 25
         env:
+          QAREN_METRO_SMOKE_PNPM: 12.16.1
           QAREN_METRO_SMOKE_SHAPE: android
           QAREN_METRO_SMOKE_APP: ${{ runner.temp }}/metro-smoke-app-newer-pnpm
           QAREN_METRO_SMOKE_OUT: ${{ runner.temp }}/metro-smoke/newer-pnpm
         run: |
           mkdir -p "$QAREN_METRO_SMOKE_OUT"
-          export PATH="$RUNNER_TEMP/pnpm-12.16.1/node_modules/.bin:$PATH"
+          export PATH="$RUNNER_TEMP/pnpm-12.16.1/bin:$PATH"
           version=$(cd "$QAREN_METRO_SMOKE_APP" && pnpm --version)
           if [ "$version" != 12.16.1 ] || (: < /dev/tty) 2>/dev/null; then
             echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: this step needs pnpm 12.16.1 and no terminal; it has pnpm $version"
@@ -568,7 +572,7 @@ jobs:
             exit 1
           }
           # The test calls the stop done only after it found the port free.
-          for line in shape=android bind=127.0.0.1 cleanup_metro=removed failure=; do
+          for line in shape=android bind=127.0.0.1 cleanup_metro=removed pnpm=12.16.1 registry=unasked failure=; do
             grep -qx "$line" "$result" || {
               echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says $line; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
               exit 1
