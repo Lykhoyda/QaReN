@@ -1,6 +1,7 @@
 // The asked rule: a failed quoted Wait of the plan says that a read showed its words only inside a longer text,
 // whatever ended it. It says nothing when a read showed them whole, when only a prompt or an alert showed them,
-// or when the failed line is not the plan's own quoted Wait. The streamed rows never carry the sentence.
+// or when the failed line is not the plan's own quoted Wait. The ledger's failed row carries it, no retry row
+// does, and the streamed rows never carry it.
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,7 +57,7 @@ const then =
     age < from ? partial() : later();
 
 interface Seen {
-  ledger?: Ledger;
+  ledger: Ledger;
   rows: LedgerRow[];
   names: string[];
   captures: number[];
@@ -73,40 +74,33 @@ async function walk(story: Story, store?: BlockStore): Promise<Seen> {
   const names: string[] = [];
   const rows: LedgerRow[] = [];
   const captures: number[] = [];
-  let ledger: Ledger | undefined;
-  try {
-    const result = await walkAfterTap(
-      {
-        plan: PLAN,
-        android: true,
-        ...story,
-        setup: (deps) => {
-          // Without it the walker recovers from nothing, and no case with a retry would get one.
-          deps.hideDevMenu = async () => ({ ok: true, proven: true });
-          const { row } = deps;
-          deps.row = (written) => {
-            rows.push(written);
-            row(written);
-          };
-          deps.screenshot = async (name) => {
-            names.push(name);
-            return name;
-          };
-          story.setup?.(deps);
-          const capture = deps.captureScreen;
-          deps.captureScreen = (options) => {
-            captures.push(deps.now());
-            return capture(options);
-          };
-        },
+  const { ledger } = await walkAfterTap(
+    {
+      plan: PLAN,
+      android: true,
+      ...story,
+      setup: (deps) => {
+        // Without it the walker recovers from nothing, and no case with a retry would get one.
+        deps.hideDevMenu = async () => ({ ok: true, proven: true });
+        const { row } = deps;
+        deps.row = (written) => {
+          rows.push(written);
+          row(written);
+        };
+        deps.screenshot = async (name) => {
+          names.push(name);
+          return name;
+        };
+        story.setup?.(deps);
+        const capture = deps.captureScreen;
+        deps.captureScreen = (options) => {
+          captures.push(deps.now());
+          return capture(options);
+        };
       },
-      store,
-    );
-    ledger = result.ledger;
-  } catch (error) {
-    // A cancelled run writes no ledger.
-    if ((error as { code?: string }).code !== 'RUN_CANCELLED') throw error;
-  }
+    },
+    store,
+  );
   return { ledger, rows, names, captures };
 }
 
@@ -130,7 +124,7 @@ async function replayed(seed: () => Screen, later: Story): Promise<Seen> {
   mkdirSync(join(appRoot, '.qaren'));
   const store = { appRoot, platform: 'android', appId: 'com.example.app' } as const;
   const first = await walk({ after: seed }, store);
-  assert.equal(first.ledger!.verdict, 'PASS', JSON.stringify(first.ledger!.failure));
+  assert.equal(first.ledger.verdict, 'PASS', JSON.stringify(first.ledger.failure));
   return walk(later, store);
 }
 
@@ -139,8 +133,8 @@ async function onReportingRead(screen: () => Screen, story: Story = {}): Promise
   const at = (last: number) => {
     let reads = 0;
     return walk({
-      ...story,
       after: partial,
+      ...story,
       setup: (deps) => {
         const capture = deps.captureScreen;
         deps.captureScreen = async (options) => {
@@ -153,7 +147,44 @@ async function onReportingRead(screen: () => Screen, story: Story = {}): Promise
   return at((await at(0)).captures.length);
 }
 
+// A field's whole line, `label: value`, which the keyboard covers, beside a longer text that stays in view.
+const LINE = 'Reminder: at nine';
+const covered = (): Screen =>
+  phone([list, node('TextField', 'Reminder', LOW, { value: 'at nine' }), keyboard]);
+
 const ENDINGS: Ending[] = [
+  {
+    name: "a field's whole line under the keyboard, then inside a longer text",
+    said: false,
+    reached: /ITEM_DEADLINE_EXCEEDED|did not appear/,
+    run: () =>
+      walk({
+        plan: `${TAP}\n2. Wait for "${LINE}" to appear`,
+        after: (age) => (age < 4_000 ? covered() : phone([list, words(`${LINE} today`)])),
+      }),
+  },
+  {
+    name: 'words whole while the Tap settled, longer ones already on the screen before it',
+    said: false,
+    reached: /"line":2,[^}]*"outcome":"fail"/,
+    run: () =>
+      walk({
+        before: () => phone([save, words(LONGER)]),
+        after: (age) => (age < 1_000 ? whole() : partial()),
+      }),
+  },
+  {
+    name: 'a replay miss the re-walk passes',
+    said: false,
+    reached: /"verdict":"PASS".*replay→walk/,
+    run: () => replayed(whole, { after: (age) => (age < 15_500 ? partial() : whole()) }),
+  },
+  {
+    name: "words first read inside a longer text by recovery's own read",
+    said: true,
+    reached: /Reminders \| Reminder set for 9:00/,
+    run: () => onReportingRead(partial, { after: gone }),
+  },
   {
     name: 'words only a system prompt showed',
     said: false,
@@ -605,15 +636,22 @@ test('a failed quoted Wait says its words showed only inside a longer text', asy
   for (const ending of ENDINGS)
     await t.test(ending.name, async () => {
       const { ledger, rows } = await ending.run();
-      const receipt = JSON.stringify([ledger ?? null, rows]);
+      const receipt = JSON.stringify([ledger, rows]);
       assert.match(receipt, ending.reached);
       assert.doesNotMatch(JSON.stringify(rows), SAID);
       // A saved login numbers its own lines, so its rows must not borrow the plan's sighting.
-      const support = ledger?.steps.filter((row) => row.origin === 'support') ?? [];
+      const support = ledger.steps.filter((row) => row.origin === 'support');
       assert.doesNotMatch(JSON.stringify(support), SAID);
-      if (!ending.said) return assert.doesNotMatch(JSON.stringify(ledger) ?? '', SAID);
-      const { step, seen } = ledger!.failure!;
+      if (!ending.said) return assert.doesNotMatch(JSON.stringify(ledger), SAID);
+      const { step, seen } = ledger.failure!;
       assert.match(seen, SAID);
+      // The failed row of the durable ledger says it too, and no retry row does.
+      assert.deepEqual(
+        ledger.steps
+          .filter((row) => SAID.test(String(row.reason)))
+          .map((row) => [row.line, row.outcome]),
+        [[step, 'fail']],
+      );
       assert.ok(rows.some((row) => row.line === step && row.outcome === 'fail'));
     });
 });

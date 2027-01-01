@@ -6698,7 +6698,7 @@ failed row's reason and `failure.seen` add `a read showed the quoted words only 
 longer text`. Reads taken while the Tap before the Wait settled count. The sentence states
 what was read and names no cause and no edit: the failure keeps its suggestion, code and
 screenshots. A saved login's Wait does not say it, and neither does a Wait whose words a
-read also showed whole, even as a label the keyboard or the screen edge hid. QaReN takes
+read also showed whole, even where the keyboard or the screen edge hid it. QaReN takes
 no extra screenshot, so a short message which vanished before the Wait ended may have no
 picture.
 
