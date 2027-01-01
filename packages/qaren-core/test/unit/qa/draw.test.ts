@@ -25,6 +25,7 @@ import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { type BarRow, barReading, recordedBar, unheld } from './docked-bar-fixtures.ts';
 import { inMock } from './judgment-fixtures.ts';
 import { layout, reading, recorded } from './paint-cover-fixtures.ts';
 import type { HostFact, Recorded, RowFact } from './paint-cover-fixtures.ts';
@@ -1426,7 +1427,7 @@ const STROKES = [
   ['Sign', 8],
   ['Draw on', 4],
 ] as const;
-// One read binds the pad, one goes before each stroke, one follows the last stroke and one follows the pictures.
+// One read binds the pad, one goes before each stroke, one follows the last stroke and one goes between the pictures.
 const readsUntil = (strokes: number, arrival: 'before' | 'during') =>
   1 + strokes + (arrival === 'during' ? 1 : 0);
 
@@ -1493,6 +1494,169 @@ test('a keyboard that opens after the last stroke takes no proof from a pad it d
     const replied = await drawOn([...before(unanswered), answered], { text });
     assert.equal(replied.proof, 'surface', `${line}: ${replied.message}`);
     assert.deepEqual([inked.sent.length, replied.sent.length], [strokes, strokes]);
+  }
+});
+
+// Intent: a keyboard that opens after the last stroke and closes again is no ink, whichever reads and pictures it falls
+// on. Each read and each picture takes one tick. The keyboard is there from one tick to another, for both alike.
+test('a keyboard that opens after the last stroke and closes again never makes a blank pad pass', async () => {
+  const area = { x: 16, y: 500, width: 370, height: 100 };
+  const [closed, open] = [capture([pad(area)]), keyboardOver(area)];
+  for (const [line, strokes] of STROKES) {
+    // The binding read, the start picture and a read before each stroke; then a read, and twice two pictures and a read.
+    const drawn = 2 + strokes;
+    const end = drawn + 7;
+    for (let from = drawn; from < end; from++)
+      for (let to = from + 1; to <= end; to++) {
+        let tick = 0;
+        const isOpen = () => {
+          const now = tick++;
+          return now >= from && now < to;
+        };
+        const f = fake([closed], { text: `${line} "Sign here"` });
+        f.port.capture = async () => ({ screen: isOpen() ? open : closed, id: tick });
+        f.port.pixels = async () => ({ kind: 'crop', crop: crop(isOpen() ? 400 : 0) });
+        const result = await runDrawLine(f.port);
+        assert.equal(result.kind, 'refuse', `${line}, open from ${from} to ${to}`);
+        assert.equal(f.sent.length, strokes);
+      }
+  }
+});
+
+// A pad whose lower part an app's own bar takes once the keyboard is open. Under a scrolling bar iOS leaves out the view
+// that holds the bar and the keyboard, so such a bar is not `held`.
+async function padBehindBar(phone: 'iphone-17' | 'iphone-se', held: boolean) {
+  const bar = recordedBar('tools', phone);
+  const rows = held ? bar.short : unheld(bar.short);
+  const top = rows.find(([, , , label]) => label === 'Previous')![4][1];
+  const root = rows.findIndex(([, , id]) => id === 'app-root');
+  // Between the bar's Previous and Field 3 of 6: iOS lists a word inside the area as the area's own answer.
+  const area = { x: 76, y: top - 140, width: 72, height: 180 };
+  const reading = (page: BarRow[]) => {
+    const [x, y, width, height] = [area.x, area.y, area.width, area.height];
+    const onPage: BarRow = [
+      page.length - 1,
+      'Other',
+      null,
+      'Sign here',
+      [x, y, width, height],
+      true,
+    ];
+    return barReading({ ...bar, short: [...page, onPage] }, 'short');
+  };
+  return {
+    which: `${phone}, ${held ? 'held' : 'scrolling'} bar`,
+    top,
+    shown: { ...area, height: top - area.y },
+    open: await reading(rows.slice(0, root + 1)),
+    closed: await reading([rows[0]!, rows[root]!]),
+  };
+}
+
+// The white pad in `box`, with a bar of one colour from `bar.top` down and a dark line when it is inked.
+function padPicture(box: Rect, bar?: { top: number; colour: number }, inked = false): DrawPixels {
+  const [width, height] = [Math.round(box.width), Math.round(box.height)];
+  const rgb = new Uint8Array(width * height * 3).fill(255);
+  if (inked) rgb.fill(0, 10 * width * 3, 14 * width * 3);
+  if (bar) rgb.fill(bar.colour, Math.round(bar.top - box.y) * width * 3);
+  return { kind: 'crop', crop: { ...crop(), width, height, rgb } };
+}
+
+// Intent: an app's own bar on the open keyboard is no ink when it changes its colour after the strokes, or when it still
+// slides in at the start while iOS already lists it in its final place. Ink above the bar still is ink.
+test("an app's bar that changes its colour or still slides in is no ink, and ink above it is", async () => {
+  for (const phone of ['iphone-17', 'iphone-se'] as const)
+    for (const held of [true, false]) {
+      const { which, top, shown, open } = await padBehindBar(phone, held);
+      for (const [line, strokes] of STROKES)
+        for (const [does, atStart] of [
+          ['changes its colour', { top, colour: 60 }],
+          ['slides in', { top: top + 30, colour: 180 }],
+        ] as const)
+          for (const inked of [false, true]) {
+            const what = `${which} ${does}, ${line}, ${inked ? 'ink' : 'blank'}`;
+            const f = fake([open], { text: `${line} "Sign here"` });
+            let shots = 0;
+            f.port.pixels = async (box) =>
+              shots++ ? padPicture(box, { top, colour: 180 }, inked) : padPicture(box, atStart);
+            const result = await runDrawLine(f.port);
+            assert.equal(f.sent.length, strokes, what);
+            assert.ok(strokesInside(f.sent, shown), what);
+            if (inked) assert.equal(result.kind === 'pass' && result.proof, 'ink', what);
+            else assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', what);
+          }
+    }
+});
+
+// Intent: an app's own bar that opens with the keyboard once the line has started is no ink, also while it still slides
+// into the place iOS already lists. Seen on an iPhone SE with a plain bar that opened after the start picture, and with a
+// scrolling bar that opened there and between the first two strokes. Ink above the bar still is ink.
+test("an app's bar that opens with the keyboard after the line started is no ink", async () => {
+  for (const phone of ['iphone-17', 'iphone-se'] as const)
+    for (const held of [true, false]) {
+      const { which, top, shown, open, closed } = await padBehindBar(phone, held);
+      const bar = { top, colour: 180 };
+      for (const [line, strokes] of STROKES) {
+        for (const inked of [false, true]) {
+          const what = `${which}, ${line}, opens after the start picture, ${inked ? 'ink' : 'blank'}`;
+          // Closed for the first read and picture, and still sliding in when the line takes its next picture.
+          const f: Fake = fake((n) => (n ? open : closed), { text: `${line} "Sign here"` });
+          f.port.pixels = async (box) => {
+            if (f.reads() < 2) return padPicture(box);
+            return f.sent.length
+              ? padPicture(box, bar, inked)
+              : padPicture(box, { top: top + 30, colour: 180 });
+          };
+          const result = await runDrawLine(f.port);
+          assert.equal(f.sent.length, strokes, what);
+          assert.ok(strokesInside(f.sent, shown), what);
+          if (inked) assert.equal(result.kind === 'pass' && result.proof, 'ink', what);
+          else assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', what);
+        }
+        for (let sent = 1; sent <= strokes; sent++) {
+          const what = `${which}, ${line}, opens after stroke ${sent}`;
+          const f: Fake = fake(() => (f.sent.length < sent ? closed : open), {
+            text: `${line} "Sign here"`,
+          });
+          f.port.pixels = async (box) => padPicture(box, f.sent.length < sent ? undefined : bar);
+          const result = await runDrawLine(f.port);
+          assert.equal(result.kind, 'refuse', what);
+          assert.match(result.kind === 'refuse' ? result.message : '', /\bkeyboard\b/, what);
+        }
+      }
+    }
+});
+
+// Intent: real ink above the keyboard still passes. An app's page that ends where the keyboard starts is listed like a
+// bar that iOS gives no holder, and the area can stand on that page or be that page.
+test('ink in an area on a page that ends where the keyboard starts still passes', async () => {
+  for (const phone of ['iphone-17', 'iphone-se'] as const) {
+    const bar = recordedBar('tools', phone);
+    const rows = unheld(bar.short);
+    const keys = rows.findIndex(([, , id]) => id === 'inputView');
+    const [window, , , , [, top, width]] = rows[keys]!;
+    const bound = rows.findIndex(([on, , , label]) => on === window && label === 'Previous');
+    const page = [0, 100, width, top - 100] as const;
+    for (const isPage of [false, true]) {
+      const area: BarRow[] = isPage
+        ? [
+            [window, 'Other', null, 'Sign here', [...page], true],
+            [bound, 'Image', 'hint', null, [20, 110, 40, 40], false],
+          ]
+        : [
+            [window, 'Other', 'page', null, [...page], true],
+            [bound, 'Other', null, 'Sign here', [16, 120, width - 32, top - 140], true],
+          ];
+      const short = [...rows.slice(0, bound), ...area, [window, ...rows[keys]!.slice(1)] as BarRow];
+      const result = await runDrawLine(
+        fake([await barReading({ ...bar, short }, 'short')], {
+          text: 'Sign "Sign here"',
+          pixels: ink(),
+        }).port,
+      );
+      const which = `${phone}, the area ${isPage ? 'is' : 'stands on'} the page`;
+      assert.equal(result.kind === 'pass' && result.proof, 'ink', which);
+    }
   }
 });
 

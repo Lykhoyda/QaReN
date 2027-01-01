@@ -1962,8 +1962,9 @@ one, and strokes stay clear of it either way. Two areas side by side, a control
 carrying the same quote, or a backdrop covering almost the whole screen refuse
 `TARGET_AMBIGUOUS`. The strokes stay inside the part of the area shown on
 screen and in any scroll view around it, with a margin of 8% (at least 6
-points), clear of controls inside it, the keyboard and the system gesture
-edges. On iOS a keyboard as wide as the screen counts down to its bottom edge,
+points), clear of controls inside it, the keyboard with an app's bar docked on
+it and the system gesture edges.
+On iOS a keyboard as wide as the screen counts down to its bottom edge,
 because an iPhone without a Home button draws the globe and the microphone below
 the frame it reports. With an iPhone's keyboard open in landscape, or iOS's
 typing tip in its place, QaReN cannot tell which part of the screen is covered,
@@ -2024,11 +2025,13 @@ it and could not be one already there coming into view, so a child hidden by
 its own scroll view, reported hidden by Android, or of no size does not.
 Elements carrying the area's quote that are not the area's own children, such
 as a prompt drawn over it or a heading elsewhere, are never its contents,
-wherever they move. A prompt or hint that moves or comes into view inside the
-pictured part before the first stroke is pictured again; after the strokes it
-leaves the pictures no proof when the read after the strokes or the read after
-the pictures shows it there. One that comes and goes between those reads is
-not seen. At the read after the pictures, only the area's own children count as
+wherever they move. When a prompt or hint moves or comes into view inside the
+pictured part before the first stroke, or the iOS keyboard opens there, the line
+starts again with a new plan and picture, at most twice; after the strokes it
+leaves the pictures no proof when the read after the strokes or the read between
+the two pictures shows it there. One that comes and goes between those reads is
+in one picture at most, so the pictures differ. At the read between the
+pictures, only the area's own children count as
 its contents changing; anything else drawn inside it is judged as such a move. An all-black picture counts as one the screen
 withheld, as Android does for a secure window, so pictures never prove ink on
 an area that is fully black before the strokes: unless its native contents
@@ -2049,19 +2052,23 @@ with `DRAW_SURFACE_CHANGED:` and `failure.subreason` is `blocker-on-path`.
 When QaReN cannot place the open keyboard, only the pad and its native
 children can prove a change, not a control drawn beside the pad in the tree.
 
-When the read after the strokes or the one after the pictures shows that the
-keyboard, or an app bar iOS identifies as docked on it, opened over the
+When the read after the strokes or the one between the pictures shows that the
+keyboard, or an app's bar docked on it, opened over the
 pictured part without crossing a stroke still to come, as it can after the last
 one, the pictures prove nothing, even where they also show ink. The line then
 passes only when the pad itself responds, and otherwise refuses
-`DRAW_PROOF_UNAVAILABLE` (`contents-moved`). A keyboard that opens there after
-the last stroke and closes again about a second later can be in both pictures
-but in neither read, so a blank pad can still pass as ink.
+`DRAW_PROOF_UNAVAILABLE` (`contents-moved`). A keyboard that closes again soon
+is no ink either: one that both pictures show is there for the read between them.
 A keyboard does not affect this
 proof when QaReN can tell that it leaves the pictured part free. When no view
 iOS lists shows how high the keyboard is drawn, QaReN also counts the 48 points
 above the frame iOS reports. When it cannot place the keyboard, it counts the
 whole area.
+
+The strokes and the pictures leave out an app's bar on the open iOS keyboard, so
+a bar that changes its colour, or still slides in as the line starts, is no ink.
+That includes a scrolling bar, where iOS can omit the view that holds the bar
+and keyboard together.
 
 When iOS identifies an app bar as docked on the keyboard, a change on that bar
 does not count as the pad responding.
@@ -2092,7 +2099,7 @@ hides the keyboard, because QaReN does not replay a block that holds
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), another view, a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`, which names up to three of them), or QaReN could no longer prove what lies over the area (`cover-unproven`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls; for `cover-unproven` as in the next row |
-| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `keyboard-and-others` when the keyboard is one of several elements that leave no room, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. With `keyboard-and-others` or no subreason, the reason ends with `blocked by` and up to three elements that leave no room: an open keyboard as `the keyboard`, however many views iOS lists for it, and any other with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise close the keyboard with a step before the line: tap a control QaReN can press with the keyboard open, or plain text if that closes it in the app, or use [`Hide the keyboard`](#hide-the-keyboard-on-android) where that line runs, which is only an Android development build and never a saved login block; remove what the reason names, or name a larger area; for `cover-unproven` close any sheet, message or overlay over the area, give the area a testID of its own, or use a development build |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons and an app's bar docked on it included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `keyboard-and-others` when the keyboard is one of several elements that leave no room, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. With `keyboard-and-others` or no subreason, the reason ends with `blocked by` and up to three elements that leave no room: an open keyboard as `the keyboard`, however many views iOS lists for it, and any other with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | If the area is ready and the order still tests the same thing, move the drawing and its check before the keyboard opens. Otherwise close the keyboard with a step before the line: tap a control QaReN can press with the keyboard open, or plain text if that closes it in the app, or use [`Hide the keyboard`](#hide-the-keyboard-on-android) where that line runs, which is only an Android development build and never a saved login block; remove what the reason names, or name a larger area; for `cover-unproven` close any sheet, message or overlay over the area, give the area a testID of its own, or use a development build |
 | `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, React's layout under an empty iOS `Toolbar` could not be read twice in a row (`layout-unread`), or the iOS keyboard, a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | For `contents-moved`, wait for the area to settle before the line, or name an area the keyboard does not cover; otherwise re-run once, and if it repeats, report the code with the run id. For `layout-unread` a re-run does not help while a text on the page has no size, since one such text makes every read of the layout incomplete ([examples](#ios-wait-cover-check)) |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
