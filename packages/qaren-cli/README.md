@@ -2037,7 +2037,22 @@ how many strokes were sent. Drawing stops as soon as a read between strokes
 shows that the area's contents changed: the strokes so far are proven, and the
 rest are not sent to an area that is no longer the one QaReN read. A pad that
 swaps its prompt for a Clear button at the first ink therefore passes with
-`1 of 8 strokes sent` and holds one stroke, not the letters QA. When screenshots are withheld for privacy, such as
+`1 of 8 strokes sent` and holds one stroke, not the letters QA.
+
+On iOS, a key appearing inside the area or a change in the windows iOS lists
+does not prove a stroke. If the keyboard opens across the remaining strokes,
+QaReN stops and names the keyboard in `DRAW_SURFACE_CHANGED` (`blocker-on-path`)
+unless the pad itself responds, for example by showing its own Clear button.
+When QaReN cannot place the open keyboard, only the pad and its native
+children can prove a change, not a control drawn beside the pad in the tree.
+
+When iOS identifies an app bar as docked on the keyboard, the bar cannot prove
+a stroke. QaReN names its controls separately if they block a stroke. If iOS
+omits the view that holds the bar and keyboard together, as it can for a
+scrolling bar, a change on the bar inside the area can still count as a pad
+response.
+
+When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
 and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
 lists it beside `unverified_presses`. The next step must then be a Tap, Fill,

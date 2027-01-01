@@ -98,12 +98,15 @@ const recordedRead = (file: string, read: string): ProjectedNode[] =>
     }),
   );
 const KEYBOARD_READ = recordedRead('ios-profile.json', 'wait').slice(0, 46);
-const keyboardOver = (rect: Rect): Screen =>
+const keyboardOver = (rect: Rect, rows = KEYBOARD_READ): Screen =>
   Object.assign(
     join(
-      [...KEYBOARD_READ, { ...pad(rect), parentIndex: KEYBOARD_READ.length - 1 }].map(
-        (node, index) => ({ hittable: true, ...node, index, ref: `@${index}` }),
-      ),
+      [...rows, { ...pad(rect), parentIndex: rows.length - 1 }].map((node, index) => ({
+        hittable: true,
+        ...node,
+        index,
+        ref: `@${index}`,
+      })),
       [],
     ),
     { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
@@ -939,6 +942,7 @@ const drawOn = async (
     refused: refusal && [refusal.code, refusal.subreason, refusal.sent],
     message: refusal?.message ?? '',
     result: result.kind,
+    proof: result.kind === 'pass' ? result.proof : undefined,
     sent: f.sent,
     reads: f.reads(),
     layoutReads,
@@ -1234,7 +1238,11 @@ test('a pad blocked by the keyboard and something else says so in its subreason,
 
 // The recorded page with its pad at [area] on the phone of [keys], whose first row is that phone's application; the page
 // is laid out at its size. The rows after that one are a recorded keyboard, listed before the page as iOS does.
-const underKeys = (area: Recorded['app'], keys: ProjectedNode[], cleared = false) =>
+const underKeys = (
+  area: Recorded['app'],
+  keys: ProjectedNode[],
+  change?: (page: Recorded, pad: number) => void,
+) =>
   pageOf('draw-plain', (page) => {
     const { width, height } = keys[0]!.rect!;
     const [, , wide, high] = page.app;
@@ -1243,12 +1251,10 @@ const underKeys = (area: Recorded['app'], keys: ProjectedNode[], cleared = false
       if (frame[2] >= 370) frame[2] -= wide - width;
       if (frame[3] >= 758) frame[3] -= high - height;
     }
-    page.rows[page.rows.findIndex(([, , id]) => id === 'flat-pad')]![3] = area;
+    const pad = page.rows.findIndex(([, , id]) => id === 'flat-pad');
+    page.rows[pad]![3] = area;
     page.hosts[hostOf(page, 'flat-pad')]![3] = area;
-    if (cleared) {
-      page.rows.push([9, 'Button', 'clear', area]);
-      later(page, [contentOf(page), 'RCTView', 'clear', area, { order: 3 }]);
-    }
+    change?.(page, pad);
     const [app, ...own] = page.rows;
     const listed = keys.slice(1).map(({ parentIndex, type, identifier, rect }): RowFact => {
       const { x, y, width, height } = rect!;
@@ -1264,14 +1270,145 @@ const IPHONE_17_KEYS = KEYBOARD_READ.slice(0, 45);
 const SE_PASSWORDS = seRead('password', 15);
 const SE_BAR = seRead('bar', 13);
 
-// Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, and else a refusal that
-// names what else is in the way. On a stack page the views iOS lists for its keyboard counted as views of their own: the
-// keyboard alone never got its reason, and they filled the three names, so a Clear button went unsaid.
+const keyboardCases: [string, ProjectedNode[], Recorded['app'], Recorded['app']][] = [
+  ['iPhone 17', IPHONE_17_KEYS, [16, 610, 370, 180], [16, 500, 370, 100]],
+  ['iPhone SE, Passwords bar', SE_PASSWORDS, [40, 407, 295, 44], [40, 370, 295, 60]],
+];
+
+// The binding read and the read just before stroke one see the bare pad. Only the next read sees the keys.
+async function openAfterStroke(area: Recorded['app'], keys: ProjectedNode[], text: string) {
+  const before = await underKeys(area, keys.slice(0, 1));
+  const opened = await drawOn([before, before, await underKeys(area, keys)], { text });
+  assert.equal(opened.sent.length, 1);
+  return opened;
+}
+
+// The pad must not get credit for a whole key or Passwords icon appearing inside its bounds.
+for (const [phone, keys, area] of keyboardCases)
+  for (const text of ['Draw on "flat-pad"', 'Sign "flat-pad"'])
+    test(`${phone}: ${text} stops at a keyboard entry wholly inside the pad`, async () => {
+      const opened = await openAfterStroke(area, keys, text);
+      assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1]);
+      assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard');
+    });
+
+// In a short reading iOS can replace the app's childless window with only the keyboard windows.
+test('a full-screen pad cannot answer by losing the app window when the keyboard opens', async () => {
+  const area: Recorded['app'] = [0, 0, 402, 874];
+  const before = await underKeys(area, IPHONE_17_KEYS.slice(0, 1));
+  const after = await underKeys(area, IPHONE_17_KEYS, (page) => {
+    const window = page.rows.findIndex(([, type]) => type === 'Window');
+    page.rows.splice(window, 1);
+    for (const row of page.rows) if (row[0] !== null && row[0] > window) row[0]--;
+  });
+  const opened = await drawOn([before, before, after]);
+  assert.equal(opened.sent.length, 1);
+  assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1], opened.proof);
+  assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard');
+});
+
+// iOS can list the keyboard directly under its window, with no view around it to identify its children.
+test('a key or button under the bare Keyboard stops the drawing as the keyboard alone', async () => {
+  // The second drag crosses the f key, so its blocker name matters too.
+  const key = IPHONE_17_KEYS.find((row) => row.label === 'f')!;
+  for (const child of [key, { ...key, type: 'Button', identifier: 'undo' }]) {
+    const keys = [
+      ...IPHONE_17_KEYS.slice(0, 2),
+      { ...IPHONE_17_KEYS.find((row) => row.type === 'Keyboard')!, parentIndex: 1 },
+      { ...child, parentIndex: 2 },
+    ];
+    const opened = await openAfterStroke([21, 625, 360, 198], keys, 'Draw on "flat-pad"');
+    assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1]);
+    assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard');
+  }
+});
+
+// The SE bar's text fits inside the pad. An Undo there belongs to the bar, not to the drawing.
+test('a docked app bar cannot prove a stroke and keeps its own blocker name', async () => {
+  const undo = SE_BAR.map((row) =>
+    row.type === 'StaticText' ? { ...row, type: 'Button', identifier: 'undo' } : row,
+  );
+  for (const keys of [SE_BAR, undo]) {
+    const opened = await openAfterStroke([16, 386, 343, 180], keys, 'Sign "flat-pad"');
+    assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1]);
+    assert.match(opened.message, /the keyboard; other no-id frame=0,390,375,44 native/);
+    if (keys === undo) assert.match(opened.message, /button id=undo/);
+  }
+});
+
+// The README permits a pad to answer after one stroke. Neither the opening keyboard nor an app's choice
+// of an iOS layer name for its own view takes that answer away.
+test('a new pad control in the app window still proves the stroke when the keyboard opens', async () => {
+  const app = (keys: ProjectedNode[], id?: string) =>
+    underKeys([21, 625, 360, 198], keys, (page, pad) => {
+      // Keep the page in its app window: a small button alone in another window is a dev overlay.
+      page.rows[2]![0] = 1;
+      if (!id) return;
+      const frame: Recorded['app'] = [300, 635, 70, 40];
+      // Insert beside the pad, before it so pageOf keeps the pad's label unchanged.
+      page.rows.splice(pad, 0, [page.rows[pad]![0], 'Button', id, frame]);
+      later(page, [contentOf(page), 'RCTView', id, frame, { order: 3 }]);
+    });
+  const before = await app(IPHONE_17_KEYS.slice(0, 1));
+  for (const id of ['clear', 'undo', 'inputView', 'SystemInputAssistantView']) {
+    const after = await app(IPHONE_17_KEYS, id);
+    assert.equal(after.screen.front, 'app', id);
+    const opened = await drawOn([before, before, after], { text: 'Sign "flat-pad"' });
+    assert.equal(opened.sent.length, 1, id);
+    assert.equal(opened.proof, 'surface', id);
+  }
+});
+
+// Without the shared parent, a bar looks like an app page ending where the keyboard begins.
+test('text on a bar iOS does not identify as docked can still count as a pad response', async () => {
+  const unheld = [
+    ...SE_BAR.slice(0, 9),
+    { ...SE_BAR[10], parentIndex: 0 },
+    { ...SE_BAR[11], parentIndex: 9 },
+    { ...SE_BAR[12], parentIndex: 0 },
+  ];
+  const opened = await openAfterStroke([16, 386, 343, 180], unheld, 'Sign "flat-pad"');
+  assert.equal(opened.proof, 'surface');
+});
+
+// Keys inside the pad but below its free drawing space can change or disappear without ink.
+test('off-path keyboard changes neither prove ink nor interrupt the remaining strokes', async () => {
+  const area = { x: 20, y: 314, width: 362, height: 560 };
+  const open = keyboardOver(area);
+  const shifted = KEYBOARD_READ.map((row) =>
+    row.type === 'Key' ? { ...row, label: row.label?.toUpperCase() } : row,
+  );
+  for (const after of [keyboardOver(area, shifted), capture([pad(area)])])
+    for (const [text, count] of [
+      ['Sign "Sign here"', 8],
+      ['Draw on "Sign here"', 4],
+    ] as const) {
+      const f = fake([open, open, after], { text });
+      const result = await runDrawLine(f.port);
+      assert.equal(f.sent.length, count);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED');
+    }
+});
+
+// A key that arrives on the first read after the last stroke can also explain the changed pixels.
+test('a late key in the ink picture invalidates picture proof without proving a pad reply', async () => {
+  const area = { x: 21, y: 625, width: 360, height: 198 };
+  const before = capture([pad(area)]);
+  const after = keyboardOver(area);
+  const f = fake((read) => (read <= 4 ? before : after), {
+    text: 'Draw on "Sign here"',
+    pixels: ink(),
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(f.sent.length, 4);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+});
+
+// The README promises the keyboard reason whenever the keyboard alone leaves no room, and a refusal that
+// names other blockers separately, even on a stack page with many keyboard views.
 test('the views iOS lists for its keyboard count as the keyboard, on a page whose layout React proves', async () => {
-  for (const [phone, keys, area, crossed] of [
-    ['iPhone 17', IPHONE_17_KEYS, [16, 610, 370, 180], [16, 500, 370, 100]],
-    ['iPhone SE, Passwords bar', SE_PASSWORDS, [40, 407, 295, 44], [40, 370, 295, 60]],
-  ] as [string, ProjectedNode[], Recorded['app'], Recorded['app']][])
+  for (const [phone, keys, area, crossed] of keyboardCases)
     for (const text of ['Draw on "flat-pad"', 'Sign "flat-pad"']) {
       const which = `${phone}, ${text}`;
       const closed = await underKeys(area, keys.slice(0, 1));
@@ -1282,7 +1419,11 @@ test('the views iOS lists for its keyboard count as the keyboard, on a page whos
         ['DRAW_AREA_TOO_SMALL', 'keyboard', 0],
         `${which}: ${alone.message}`,
       );
-      const both = await drawOn(await underKeys(area, keys, true), { text });
+      const covered = await underKeys(area, keys, (page, pad) => {
+        page.rows.push([page.rows[pad]![0], 'Button', 'clear', area]);
+        later(page, [contentOf(page), 'RCTView', 'clear', area, { order: 3 }]);
+      });
+      const both = await drawOn(covered, { text });
       assert.deepEqual(both.refused, ['DRAW_AREA_TOO_SMALL', 'keyboard-and-others', 0], which);
       assert.equal(
         both.message.split('; blocked by ')[1],
@@ -1290,9 +1431,7 @@ test('the views iOS lists for its keyboard count as the keyboard, on a page whos
           `view id=clear frame=${area} (drawn over the area)`,
         which,
       );
-      // The binding read and the read before stroke 1, then the keyboard over the lower part.
-      const before = await underKeys(crossed, keys.slice(0, 1));
-      const opened = await drawOn([before, before, await underKeys(crossed, keys)], { text });
+      const opened = await openAfterStroke(crossed, keys, text);
       assert.deepEqual(opened.refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1], which);
       assert.equal(opened.message.split('; blocked by ')[1], 'the keyboard', which);
     }
@@ -1388,6 +1527,20 @@ test('an iOS keyboard that opens in landscape stops the remaining strokes', asyn
   assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
   assert.equal(f.sent.length, 3);
 });
+
+// The pad contains the entire input layer, but iOS gives the keys in portrait coordinates or lists none.
+for (const read of ['open-left', 'open-right', 'tip'] as const)
+  test(`landscape ${read}: an unplaced keyboard layer cannot prove a stroke`, async () => {
+    const area = { x: 40, y: 212, width: 794, height: 190 };
+    const before = landscape('parked-right', area);
+    const f = fake([before, before, landscape(read, area)], { text: 'Sign "Lab pad"' });
+    const result = await runDrawLine(f.port);
+    assert.equal(f.sent.length, 1);
+    assert.equal(result.kind, 'refuse');
+    assert.equal(result.code, 'DRAW_SURFACE_CHANGED');
+    assert.equal(result.subreason, 'blocker-on-path');
+    assert.equal(result.message.split('; blocked by ')[1], 'the keyboard');
+  });
 
 test('a parked iOS keyboard in landscape leaves the pad free', async () => {
   // In landscape left iOS lists the parked keyboard from x 402 on, which leaves too little of this pad.
