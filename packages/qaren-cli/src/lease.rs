@@ -363,6 +363,17 @@ fn led_group() -> Option<i32> {
     (unsafe { libc::getpgrp() } == pid).then_some(pid)
 }
 
+// A lease or a working record that names no process can never be proven abandoned, and `qaren cleanup` cannot tell that
+// its run is still going.
+pub(crate) fn owner_unproven() -> Failure {
+    Failure::new(
+        "lease",
+        FailureCode::OwnershipUnproven,
+        "this qaren process's birth identity could not be proven, so it cannot hold a device lease",
+        "ensure ps can read this process's start time, then re-run",
+    )
+}
+
 // A refused claim, with the holder and the liveness the claim already observed.
 #[derive(Debug)]
 pub struct Busy {

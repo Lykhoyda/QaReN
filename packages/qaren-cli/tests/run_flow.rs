@@ -22900,6 +22900,24 @@ fn remove_runner_refuses_an_emulator_a_held_lease_or_a_contended_claim_before_to
     assert_eq!(mock.remaining(), 0);
 }
 
+// Intent: cleanup tells a live run from an ended one by its recorded process, and this command works under a record too.
+#[test]
+fn remove_runner_without_a_provable_process_identity_refuses_before_its_lease_and_record() {
+    let (req, _repo) = remove_runner_request();
+    let mut mock = android_mock();
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    mock.expect_run("-o lstart=", CmdOutput::failed(1, "ps: cannot fork"));
+    mock.expect_run("-o command=", CmdOutput::success("qaren cleanup --remove-runner\n"));
+
+    let receipt = remove_runner(&mut mock, &req, PHONE);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::OwnershipUnproven);
+    assert_eq!(mock.remaining(), 0);
+    assert!(!req.lock_root.exists());
+    assert!(std::fs::read_dir(&req.runs_root).map_or(true, |mut dir| dir.next().is_none()));
+}
+
 #[test]
 fn remove_runner_keeps_its_claim_and_lease_while_a_runner_app_remains_and_cleanup_finishes_it() {
     let (req, _repo) = remove_runner_request();

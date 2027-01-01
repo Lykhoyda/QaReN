@@ -10662,6 +10662,32 @@ fn an_npm_run_without_a_provable_process_identity_refuses_before_claiming_the_in
     assert!(record.resources.build_lock.is_none());
 }
 
+// Intent: cleanup answers for a run without a recorded process as for an ended one, so while such a prepare still works
+// its record must not be there. Here the run is cancelled as soon as its record exists, so an earlier one ends it as
+// RUN_CANCELLED instead of with its own refusal.
+#[test]
+fn a_prepare_without_a_provable_process_identity_saves_its_refusal_as_its_first_record() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let run_id = format!("ios-simulator-{}", qaren::timefmt::compact_utc(1_770_000_000_000));
+    let mut mock = MockRunner::new();
+    mock.cancel_once_exists = Some(RunRecord::path(&repo, &run_id));
+    script_validation(&mut mock, &repo, NPM_IOS_TOOLS);
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("-o lstart=", CmdOutput::failed(1, "ps: cannot fork"));
+    mock.expect_run("-o command=", CmdOutput::success("qaren prepare\n"));
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+
+    assert_eq!(receipt.run_id, run_id);
+    let failure = receipt.failure.unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
+    assert_eq!(mock.remaining(), 0);
+    let saved = RunRecord::load(&repo, &run_id).unwrap();
+    assert_eq!(saved.phase, Phase::Failed);
+    assert_eq!(saved.failure.unwrap().code, FailureCode::OwnershipUnproven);
+}
+
 // A granted registry variable reaches the real installer, yet neither its value nor anything the installer prints
 // on either stream reaches the receipt, run.json or any file in the run folder. The same install with nothing
 // listed logs the markers, which shows the scan reads what the install route writes.

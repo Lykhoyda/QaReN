@@ -1007,7 +1007,8 @@ prewarm's process is proven gone, including one stopped before its first pnpm gr
 started. A run stopped between starting its npm installer and recording that
 installer's group never lets the installer start, so `qaren cleanup` settles it and
 the next run installs once. A run or prewarm whose own process identity `ps` cannot
-read refuses `OWNERSHIP_UNPROVEN` before installing and leaves the lock alone.
+read refuses `OWNERSHIP_UNPROVEN` before installing and leaves the lock alone; a check
+or `qaren pr` refuses even before it claims the device.
 
 npm's `ignore-scripts`, `os`, `cpu` and `libc` settings (with Node's own platform
 where one of the last three is unset) are part of what QaReN's last `npm ci`
@@ -8855,8 +8856,12 @@ External cleanup asks for the run's recorded qaren process before anything else.
 that process is alive, or when the computer gives no clear answer about it, cleanup
 refuses the whole run without teardown or saving, whatever the run holds and also when
 it holds nothing yet; the next step names the process and says to wait for the run or
-to end it. Once the process is proven gone, cleanup reads the record again, so what the
-run saved last is freed as well. A record that names no qaren process refuses core and
+to end it, asks for a look at the process and its start time before a `kill`, and
+repeats an app removal the caller confirmed. Once the process is proven gone, cleanup
+reads the record again, so what the run saved last is freed as well. No run works under
+a record that names no process: a `qaren prepare` that `ps` cannot read saves its
+refusal as its first record, and a check refuses before it saves one.
+A record that names no qaren process, such as an older QaReN's, refuses core and
 driver cleanup and keeps the lease and the build lock; other legs retain their own
 ownership gates. While such a record's build lock is a dependency install's lock, the
 whole run is refused too, so the installer is never signaled.

@@ -78,20 +78,23 @@ fn remove(
     )?;
     let run_id = claim.run_id.clone();
     *run_id_out = Some(run_id.clone());
-    let identity = crate::runrecord::capture_pid_identity(runner, std::process::id() as i32);
+    let Some(identity) = crate::runrecord::capture_pid_identity(runner, std::process::id() as i32)
+    else {
+        return Err(crate::lease::owner_unproven());
+    };
     let lease = crate::lease::try_acquire(
         runner,
         lock_root,
         Platform::Android,
         &device.id,
         &run_id,
-        identity.clone(),
+        Some(identity.clone()),
     )
     .map_err(|busy| busy.failure)?;
     let mut record = runner_removal_record(
         &run_id,
         started_ms,
-        identity,
+        Some(identity),
         &device.name,
         &borrowed,
         android_home,

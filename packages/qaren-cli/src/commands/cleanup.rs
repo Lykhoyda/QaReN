@@ -292,7 +292,14 @@ pub fn cleanup_with_orphan_locks_policy(
     // This entry belongs to command-line cleanup; cleanup invoked by a run stays unchanged.
     let os = runner.host_os();
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
-    name_unclear_processes(&mut cleanup_runner, &mut receipt, runs_root, lock_root, run_id);
+    name_unclear_processes(
+        &mut cleanup_runner,
+        &mut receipt,
+        runs_root,
+        lock_root,
+        run_id,
+        remove_app,
+    );
     let helpers = crate::device_helpers::stop_orphans(&mut cleanup_runner, os, true);
     super::attach_device_helpers(&mut receipt, &helpers);
     receipt.commands_executed = cleanup_runner.commands_executed();
@@ -307,6 +314,7 @@ fn name_unclear_processes(
     runs_root: &Path,
     lock_root: Option<&Path>,
     run_id: &str,
+    remove_app: Option<&str>,
 ) {
     if receipt.result == ReceiptResult::Cleaned {
         return;
@@ -335,8 +343,9 @@ fn name_unclear_processes(
         .map(i32::to_string)
         .collect::<Vec<_>>()
         .join(",");
+    let retry = cleanup_command(run_id, remove_app);
     let advice = format!(
-        "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `qaren cleanup {run_id}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
+        "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `{retry}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
     );
     let with_advice = |next: &str| format!("{}. {advice}", next.trim_end_matches('.'));
     receipt.next_action = with_advice(&receipt.next_action);
@@ -477,15 +486,38 @@ pub fn cleanup_with_policy(
     )
 }
 
+// The next step repeats the removal the caller confirmed, or following it would clean the run up and keep the app.
+fn cleanup_command(run_id: &str, remove_app: Option<&str>) -> String {
+    match remove_app {
+        Some(confirmation) => {
+            format!("qaren cleanup {run_id} --remove-app --confirm-remove-app {confirmation}")
+        }
+        None => format!("qaren cleanup {run_id}"),
+    }
+}
+
 // A refusal's own next step sends the reader to resolve the resources by hand, which would end a run that still uses them.
-fn name_owner_step(receipt: &mut Receipt, owner: PidLiveness, pid: i32) {
+fn name_owner_step(
+    receipt: &mut Receipt,
+    owner: PidLiveness,
+    prepare: &crate::runrecord::PidIdentity,
+    remove_app: Option<&str>,
+) {
     let run_id = &receipt.run_id;
+    let pid = prepare.pid;
+    let retry = cleanup_command(run_id, remove_app);
+    // The number can be another program's by the time someone follows this step, so the start time decides there too.
+    let (zone, started) = match &prepare.started_utc {
+        Some(utc) => ("TZ=UTC0 LC_ALL=C ", utc),
+        None => ("", &prepare.started_at),
+    };
+    let look = format!("`{zone}ps -p {pid} -o pid=,lstart=,command=`");
     let next = match owner {
         PidLiveness::AliveMatching => format!(
-            "run {run_id} is still going in its qaren process {pid}: wait until it ends, or end it with Ctrl+C in its terminal or `kill {pid}`; then run qaren cleanup {run_id} --json"
+            "run {run_id} is still going in its qaren process {pid}: wait until it ends, or end it with Ctrl+C in its terminal; if you cannot reach that terminal, use `kill {pid}` only right after {look} still shows the run's qaren, started {started}; then run {retry} --json"
         ),
         _ => format!(
-            "qaren could not tell whether process {pid} is still run {run_id}, so it left the run alone: look with `ps -p {pid} -o pid=,lstart=,command=`; if it is the run, wait until it ends or end it; then run qaren cleanup {run_id} --json again"
+            "qaren could not tell whether process {pid} is still run {run_id}, so it left the run alone: look with {look}; if it shows the run's qaren, started {started}, wait until it ends or end it; then run {retry} --json again"
         ),
     };
     if let Some(failure) = &mut receipt.failure {
@@ -494,7 +526,6 @@ fn name_owner_step(receipt: &mut Receipt, owner: PidLiveness, pid: i32) {
     receipt.next_action = next;
 }
 
-// Whether the run's recorded qaren still runs; None when the record names no process.
 fn ask_owner(
     runner: &mut dyn Runner,
     runs_root: &Path,
@@ -659,7 +690,7 @@ fn cleanup_with_authority(
         let mut receipt =
             finish_cleanup(runner, runs_root, run_id, remove_app, &mut record, legs, false);
         if let (Some(owner), Some(prepare)) = (owner, &record.prepare) {
-            name_owner_step(&mut receipt, owner, prepare.pid);
+            name_owner_step(&mut receipt, owner, prepare, remove_app);
         }
         return receipt;
     }

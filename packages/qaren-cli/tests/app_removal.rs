@@ -2,7 +2,7 @@ mod common;
 
 use common::owner_gone;
 use qaren::buildplan::{ArtifactKind, CachedArtifact};
-use qaren::commands::cleanup::{cleanup, cleanup_with};
+use qaren::commands::cleanup::{cleanup, cleanup_with, cleanup_with_orphan_locks};
 use qaren::exec::{CmdOutput, CmdSpec, MockRunner, Spawned};
 use qaren::failure::FailureCode;
 use qaren::receipt::ReceiptResult;
@@ -354,6 +354,38 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
         })
     );
     std::fs::remove_dir_all(repo).unwrap();
+}
+
+// Intent: the next step of a refused cleanup repeats the command that was refused. Without its removal part it would
+// clean the run up and keep the app the caller asked to remove.
+#[test]
+fn a_refused_confirmed_removal_repeats_its_confirmation_in_the_next_step() {
+    // The recorded start, no answer, and a start whole hours away: an older record's own process in another time zone.
+    for (started, commands) in [
+        (CmdOutput::success("Wed Aug 12 15:00:00 2026"), 1),
+        (CmdOutput::failed(1, "ps: cannot fork"), 1),
+        (CmdOutput::success("Wed Aug 12 18:00:00 2026"), 2),
+    ] {
+        let repo = common::temp_repo();
+        owned_record(&repo).save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        mock.expect_run("ps -p 999 -o lstart=", started.clone());
+        if commands == 2 {
+            mock.expect_run("ps -p 999 -o lstart=", started.clone());
+        } else if started.ok() {
+            mock.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
+        }
+
+        let receipt = cleanup_with_orphan_locks(&mut mock, &repo, None, "androidrun1", Some(CONFIRM));
+
+        let next = receipt.next_action;
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{next}");
+        assert_eq!(next.matches("qaren cleanup ").count(), commands, "{next}");
+        let whole = format!("qaren cleanup androidrun1 --remove-app --confirm-remove-app {CONFIRM}");
+        assert_eq!(next.matches(&whole).count(), commands, "{next}");
+        assert_eq!(receipt.failure.unwrap().next_action, next);
+        assert_eq!(mock.remaining(), 0, "{next}");
+    }
 }
 
 #[test]

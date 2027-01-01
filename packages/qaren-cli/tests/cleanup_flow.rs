@@ -1068,7 +1068,7 @@ fn assert_core_kept_for(mut mock: MockRunner, edit: impl FnOnce(&mut RunRecord),
 }
 
 fn waits_for_owner(run_id: &str, pid: i32) -> String {
-    format!("run {run_id} is still going in its qaren process {pid}: wait until it ends, or end it with Ctrl+C in its terminal or `kill {pid}`; then run qaren cleanup {run_id} --json")
+    format!("run {run_id} is still going in its qaren process {pid}: wait until it ends, or end it with Ctrl+C in its terminal; if you cannot reach that terminal, use `kill {pid}` only right after `ps -p {pid} -o pid=,lstart=,command=` still shows the run's qaren, started Wed Aug 12 15:00:00 2026; then run qaren cleanup {run_id} --json")
 }
 
 fn assert_live_owner_refusal(
@@ -1413,6 +1413,13 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
 
     let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
     run.assert_kept(&serde_json::to_value(&receipt).unwrap(), &before);
+    // The look the next step asks for before `kill` shows the start time it names, in every time zone.
+    let (_, after_kill) = receipt.next_action.split_once("`kill ").unwrap();
+    let look = after_kill.split('`').nth(2).unwrap();
+    let started = after_kill.split_once("started ").unwrap().1.split_once(';').unwrap().0;
+    let shown = std::process::Command::new("sh").args(["-c", look]).env("TZ", "WEST12").output().unwrap();
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.contains(started) && shown.contains("sleep 120"), "{look}: {shown}");
 
     run.end_owner();
     let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
@@ -1503,8 +1510,7 @@ fn a_live_run_that_holds_only_one_lock_keeps_it_and_its_metro() {
 }
 
 // A prepare on a warm start takes no build lock, so its phone claim, its farm lease or the simulator it created can be
-// all it holds, and a prepare that just started holds nothing. Cleanup freed the first three under the live run, and
-// answered cleaned to the last one.
+// all it holds, and a prepare that just started holds nothing.
 #[test]
 fn a_live_prepare_keeps_whatever_it_holds_and_cleanup_says_to_wait_for_it_or_end_it() {
     for (leg, owner) in ["usb_device_claim", "farm_lease", "simulator", "metro", "run"]
@@ -1577,7 +1583,7 @@ fn a_live_prepare_keeps_whatever_it_holds_and_cleanup_says_to_wait_for_it_or_end
         let next = if owner == "alive" {
             waits_for_owner("core-run", 999)
         } else {
-            "qaren could not tell whether process 999 is still run core-run, so it left the run alone: look with `ps -p 999 -o pid=,lstart=,command=`; if it is the run, wait until it ends or end it; then run qaren cleanup core-run --json again".to_string()
+            "qaren could not tell whether process 999 is still run core-run, so it left the run alone: look with `ps -p 999 -o pid=,lstart=,command=`; if it shows the run's qaren, started Wed Aug 12 15:00:00 2026, wait until it ends or end it; then run qaren cleanup core-run --json again".to_string()
         };
         assert_eq!(receipt.next_action, next, "{case}");
         assert_eq!(receipt.failure.unwrap().next_action, next, "{case}");
@@ -1585,66 +1591,52 @@ fn a_live_prepare_keeps_whatever_it_holds_and_cleanup_says_to_wait_for_it_or_end
     }
 }
 
-// A run can save its next resource after cleanup read its record. Cleanup saved that older view over it, so the lock was
-// on no record any more and nothing freed it. Here the stand-in ps is that moment: it puts the run's newer record in
-// place and then answers about the run's qaren.
+// A run can save its next resource after cleanup read its record. The question about its qaren comes after that read, so
+// the newer record is put in place there.
 #[test]
 fn a_lock_saved_while_cleanup_asks_about_the_owner_stays_in_the_record_or_is_freed() {
-    use std::os::unix::fs::PermissionsExt;
     for alive in [true, false] {
         let repo = common::temp_repo();
-        let runs = repo.join("runs");
         let mut record = common::base_record(
             &repo,
             &common::android_scenario_yaml(8792),
             "core-run",
             Phase::Created,
         );
-        let path = RunRecord::path(&runs, "core-run");
+        record.save(&repo).unwrap();
+        let path = RunRecord::path(&repo, "core-run");
         let lock = claim_build_lock(&mut record, &repo, "native-build-android");
-        record.save(&runs).unwrap();
-        let newer = std::fs::read(&path).unwrap();
-        std::fs::write(repo.join("newer.json"), &newer).unwrap();
-        record.resources.build_lock = None;
-        record.save(&runs).unwrap();
-        let bin = repo.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let answer = if alive {
-            "case \"$*\" in *lstart=*) echo 'Wed Aug 12 15:00:00 2026';; *) echo S;; esac"
-        } else {
-            "exit 1"
-        };
-        let ps = bin.join("ps");
-        std::fs::write(
-            &ps,
-            format!(
-                "#!/bin/sh\n[ \"$1 $2\" = '-p 999' ] || exit 1\ncp '{}' '{}'\n{answer}\n",
-                repo.join("newer.json").display(),
-                path.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"))
-            .args(["cleanup", "core-run", "--json"])
-            .env("QAREN_HOME", &*repo)
-            .env("QAREN_LOCK_ROOT", repo.join("locks"))
-            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
-            .output()
-            .unwrap();
-        let receipt: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stderr)));
-
+        let newer = serde_json::to_vec_pretty(&record).unwrap();
+        let mut runner = common::IosBuildRunner::default();
         if alive {
-            assert_eq!(receipt["result"], "refused", "{receipt}");
-            assert_eq!(std::fs::read(&path).unwrap(), newer, "{receipt}");
-            assert!(lock.exists());
+            runner.inner.expect_run(
+                "ps -p 999 -o lstart=",
+                CmdOutput::success("Wed Aug 12 15:00:00 2026"),
+            );
+            runner.inner.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
         } else {
-            assert_eq!(receipt["result"], "cleaned", "{receipt}");
-            assert_eq!(receipt["cleanup"]["build_lock"], "removed", "{receipt}");
-            assert!(!lock.exists());
+            owner_gone(&mut runner.inner);
         }
+        let (run, runs) = (record, repo.to_path_buf());
+        runner.observe = Some(Box::new(move |spec| {
+            if spec.rendered().contains("ps -p 999 -o lstart=") {
+                run.save(&runs).unwrap();
+            }
+        }));
+
+        let receipt = cleanup(&mut runner, &repo, "core-run");
+
+        let case = format!("alive {alive}: {:?}", receipt.cleanup);
+        if alive {
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+            assert_eq!(std::fs::read(&path).unwrap(), newer, "{case}");
+            assert!(lock.exists(), "{case}");
+        } else {
+            assert_eq!(receipt.result, ReceiptResult::Cleaned, "{case}");
+            assert_eq!(receipt.cleanup["build_lock"], "removed", "{case}");
+            assert!(!lock.exists(), "{case}");
+        }
+        assert_eq!(runner.inner.remaining(), 0, "{case}");
     }
 }
 
