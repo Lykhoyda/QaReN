@@ -5040,6 +5040,8 @@ async function walkBlockScoped(
     found?: RaisedHold,
   ): Promise<RaisedHold | 'looked' | undefined> => {
     raisedCovers.delete(item.line);
+    // That iOS cut a list short counts only for the tap it was read for, and for that tap's checks at the same place.
+    if (mayLook && !found) everyViewCut = false;
     const reads = deps.coverReads;
     const evidence = screen.reactHostEvidence;
     const raises = evidence?.hosts.some(

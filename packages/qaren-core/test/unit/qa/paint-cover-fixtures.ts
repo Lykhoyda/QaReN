@@ -15,6 +15,7 @@ interface Facts {
   fade?: 'out' | 'unknown';
   order?: number;
   hidden?: true;
+  capabilities?: { press: true };
 }
 export type RowFact = [
   parent: number | null,

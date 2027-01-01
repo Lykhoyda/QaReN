@@ -32,7 +32,7 @@ type Screens = Pick<Reads, 'ordinary' | 'everyView' | 'presence'> & {
 async function run(
   line: string,
   reads: Screens | ((sent: number, looks: number, kind: string) => Screens),
-  phone?: (actions: string[]) => Partial<WalkerDeps>,
+  phone?: (actions: string[], deps: WalkerDeps) => Partial<WalkerDeps>,
 ) {
   const { deps, rows, actions } = walker(
     [],
@@ -89,7 +89,7 @@ async function run(
   };
   deps.reactFocused = async () => true;
   deps.blurFocusedInput = async () => true;
-  Object.assign(deps, phone?.(actions));
+  Object.assign(deps, phone?.(actions, deps));
   // A line deep in a walk: walkBlock gives it no first-step launch allowance.
   const result = await walkBlock(parsePlan(line).blocks![0], deps);
   const seen = result.failure?.seen;
@@ -131,6 +131,21 @@ const occluded = (sent: string[]): Partial<WalkerDeps> => ({
     };
   },
 });
+
+// The evidence of the first Fill after [sent] actions expires unsent, so the step reads the page again and tries once more.
+const expiring = (sent = 0) => {
+  const first = { expired: false };
+  const phone = (actions: string[], { fill }: WalkerDeps): Partial<WalkerDeps> => ({
+    fill: async (...args) => {
+      if (!first.expired && actions.length >= sent) {
+        first.expired = true;
+        args[2].refuse('EVIDENCE_EXPIRED');
+      }
+      return fill(...args);
+    },
+  });
+  return { first, phone };
+};
 
 const ref = ({ ordinary }: Reads, testID: string) =>
   ordinary.elements.find((element) => element.testID === testID)!.ref;
@@ -508,8 +523,8 @@ for (const [tap, { line, on, open }] of Object.entries(CUT_THEN))
     assert.ok(gone.actions.length > held.actions.length, gone.reason);
   });
 
-// The same bug for a Fill that an unlisted button already held: once that button was gone, the view beside it was not
-// looked for.
+// The same bug for a Fill that an unlisted button already held: once that button was gone, at once or after a try that
+// expired unsent, the view beside it was not looked for.
 test('a field tap held for an unlisted button stays unsent when only an unnamed view is left on a cut list', async () => {
   const button = (shown: Shown) => shown.hosts[hostOf(shown, 'offer-cover')];
   const reads = (edit: (shown: Shown) => void) =>
@@ -521,11 +536,51 @@ test('a field tap held for an unlisted button stays unsent when only an unnamed 
     });
   const held = await reads((shown) => (shown.hosts.at(-1)!.fade = 'out'));
   const left = await reads((shown) => (button(shown).capabilities = {}));
-  const { outcome, reason, actions, looks } = await run(FILL, (_, taken) =>
-    taken ? left : unreadable(held, CUT),
-  );
-  assert.deepEqual([outcome, looks, actions], ['fail', 1, []]);
-  assert.match(reason, /without a testID at 82,157,240,40, and iOS listed only part of this page/);
+  for (const retried of [false, true]) {
+    const { first, phone } = expiring();
+    const { outcome, reason, actions, looks } = await run(
+      FILL,
+      (_, taken) => ((retried ? first.expired : taken) ? left : unreadable(held, CUT)),
+      retried ? phone : undefined,
+    );
+    assert.deepEqual([first.expired, outcome, looks, actions], [retried, 'fail', 1, []], reason);
+    assert.match(
+      reason,
+      /without a testID at 82,157,240,40, and iOS listed only part of this page/,
+    );
+  }
+});
+
+// The bug: a later Fill that an unlisted button held without a reading of every view took over the cut list of an earlier
+// Tap when its first try expired unsent. It then refused or blamed a page that iOS lists in full.
+test('a list that iOS cut short for one tap says nothing about the page of the next', async () => {
+  const page = (edit?: (shown: Shown) => void) =>
+    bannerReads((shown) => {
+      overField(shown);
+      unlist(shown, 'offer-cover');
+      edit?.(shown);
+    });
+  const away = await bannerReads(faded);
+  const button = await page();
+  const both = await page((shown) => unlistedChild(shown));
+  const viewOnly = await page((shown) => {
+    shown.hosts[hostOf(shown, 'offer-cover')].capabilities = {};
+    unlistedChild(shown);
+  });
+  for (const [refreshed, sent] of [
+    [both, 1],
+    [viewOnly, 2],
+  ] as const)
+    for (const error of [CUT, new CaptureDeadline()]) {
+      const { first, phone } = expiring();
+      const { reason, actions, looks } = await run(
+        `${TAP}\n${FILL.replace('1.', '2.')}`,
+        (taps) => (!taps ? unreadable(away, error) : first.expired ? refreshed : button),
+        phone,
+      );
+      assert.deepEqual([looks, actions.length], [1, sent], `${error.name}: ${reason}`);
+      if (sent === 1) assert.match(reason, /React shows a pressable view that iOS does not list/);
+    }
 });
 
 test('a target in a list is scrolled out from under an unnamed raised view, then pressed once', async () => {
@@ -588,6 +643,35 @@ const over =
     state.hosts.push([screen, 'RCTView', testID, at, { order: 9, ...facts }]);
     if (!facts.hidden) state.rows.push([state.rows.find(isBar)![0], 'Other', testID, at]);
   };
+
+// The same bug inside one Fill: the cut list read before its scroll told about the place the field was scrolled to.
+test('a list that iOS cut short before a scroll says nothing about the place after it', async () => {
+  const [start, end]: Frame[] = [
+    [0, 480, 402, 60],
+    [0, 280, 402, 60],
+  ];
+  const page = (up: number, facts: HostFact[4], testID: string | null = null) =>
+    listReads(up, {
+      bar: [0, 120, 402, 20],
+      edit: over({ zIndex: 200, ownLayer: true, ...facts }, testID, up ? end : start),
+    });
+  const away = await page(0, { fade: 'out' });
+  const barred = await listReads(0, { bar: start });
+  const button = await page(200, { hidden: true, capabilities: { press: true } }, 'offer');
+  const viewOnly = await page(200, {});
+  for (const error of [CUT, new CaptureDeadline()]) {
+    const { first, phone } = expiring(1);
+    const { actions, looks, reason } = await run(
+      NOTES,
+      (sent, looked) =>
+        sent ? (first.expired ? viewOnly : button) : looked ? barred : unreadable(away, error),
+      (...args) => ({ ...hittable(), ...phone(...args) }),
+    );
+    const filled = `fill ${ref(viewOnly, 'profile-notes-input')} Milk`;
+    assert.deepEqual([looks, actions], [1, ['scroll down', filled]], `${error.name}: ${reason}`);
+  }
+});
+
 const holding = (state: Recorded) => {
   state.rows.find(([, , testID]) => testID === 'profile-notes-input')![4] = 'bread';
 };
