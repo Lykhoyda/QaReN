@@ -428,7 +428,7 @@ async function replay(
     // Quotes the testID: a line in other words replays by its words and cannot miss its testID.
     line = '1. Scroll down until "alert_title"',
     first = alert,
-    stored = /alert_title/,
+    stored = /id: "alert_title"/,
     refused = 0,
   } = {},
 ) {
@@ -446,7 +446,7 @@ test('a saved step whose testID is gone is walked again and passes on the words'
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.deepEqual(actions, []);
   assert.deepEqual(rows, ['retry', 'pass']);
-  assert.match(now, /dialog_heading/);
+  assert.match(now, /id: "dialog_heading"/);
 });
 
 test('a saved step walked again without its words names the alert and keeps its file', async () => {
@@ -484,14 +484,15 @@ test('a saved step that passes behind the alert is walked again and repaired', a
         : node,
     ),
   };
-  const { result, actions, now } = await replay([over(renamed), after], {
+  const { result, actions, now, rows } = await replay([over(renamed), after], {
     line: '1. Scroll down until "qa-ea-draft-answer"',
     first: page,
-    stored: /qa-ea-draft-answer/,
+    stored: /id: "qa-ea-draft-answer"/,
   });
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.deepEqual(actions, []);
-  assert.match(now, /draft-state/);
+  assert.deepEqual(rows, ['retry', 'pass']);
+  assert.match(now, /id: "draft-state"/);
 });
 
 test('after a sent drag the alert is named, not the stored testID', async () => {
@@ -509,7 +510,7 @@ test('a drag refused before it was sent still lets the saved step be walked agai
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.deepEqual(actions, []);
   assert.deepEqual(rows, ['retry', 'pass']);
-  assert.match(now, /dialog_heading/);
+  assert.match(now, /id: "dialog_heading"/);
 });
 
 // A saved login block acts on stored testIDs in a walk that cannot start over.
@@ -518,7 +519,7 @@ test('a saved login whose testID is gone names the alert', async () => {
   fixture.deps.platform = 'android';
   fixture.deps.presenceUnavailable = true;
   fixture.deps.captureScreen = () => read(alert);
-  const [block] = parsePlan('1. Scroll down until "The draft will be deleted."').blocks!;
+  const [block] = parsePlan('1. Scroll down until "login-heading"').blocks!;
   const login = replayBlock(block, {
     steps: [{ until: { id: 'login-heading' } }],
   } as unknown as Parameters<typeof replayBlock>[1]);
