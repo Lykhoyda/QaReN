@@ -1830,7 +1830,7 @@ async function walkBlockScoped(
   // The iOS system prompt whose button this item first chose, and the first reply that tapped nothing. From then on
   // the item presses that button through the runner's proof or fails: no later read may send an ordinary press.
   let promptPress: { title?: string; label: string; refusal?: string } | undefined;
-  // The item's own Tap or dialog answer may have reached the app; a scroll that only cleared its target has not.
+  // Only the item's own action counts, not a scroll that cleared its target.
   let actionSent = false;
   let pressReadbackStarted = false;
   let pressOutcomeRead = false;
@@ -9202,7 +9202,14 @@ async function walkBlockScoped(
           let selectionStartedAt = 0;
           const settling = (item.kind === 'press' || item.kind === 'fill') && sequence.momentum;
           // An armed unnamed press is proven on a read of its own, never on a held one.
-          const held = cached?.item === item && !settling && !unnamedArmed() ? cached : undefined;
+          let held = cached?.item === item && !settling && !unnamedArmed() ? cached : undefined;
+          // A phrase check's presence read calls for the same privacy check, not a motion baseline.
+          const inheritedPresence =
+            item.kind === 'scroll' &&
+            !item.until &&
+            deps.platform === 'ios' &&
+            held?.observation.platformPresence;
+          if (inheritedPresence) held = undefined;
           let before: Observation = held?.needsLabelProvenance
             ? await enrichLabelProvenance(held.observation, item)
             : (held?.observation ?? (await captureBeforeDispatch()));
@@ -9255,6 +9262,7 @@ async function walkBlockScoped(
           const keyboardAfterScroll = (phrase: string) =>
             `${scrollError ? `${scrollError}; ` : ''}"${phrase}" stayed off screen after ${scrolled === 1 ? 'one scroll' : `${scrolled} scrolls`}; covered by keyboard`;
           let scrollPresenceRead = false;
+          let scrollPrivacyRead = false;
           let keyboardMarginPresenceRead = false;
           // The target that settled after this attempt's keyboard dismissal; the tap goes to it or nowhere.
           let keyboardBound: { target: Element; frame: string; scrolled: number } | undefined;
@@ -10525,6 +10533,12 @@ async function walkBlockScoped(
                       'the scroll view is hidden behind a fixed element at this text size or state; use `Scroll down until <target>` so the walk reports the covering element, or remove the step';
                   break;
                 }
+                // Keep the proven band, but exclude movement while the slow cover check was running.
+                scrollPrivacyRead = deps.platform === 'ios' && before.platformPresence;
+                if (scrollPrivacyRead) {
+                  before = await captureBeforeDispatch();
+                  if (before.screen.front === 'dialog') throw dialogInFront();
+                }
               }
               alertAction = undefined;
               if (item.kind === 'press' && deps.platform === 'ios' && element)
@@ -11166,6 +11180,9 @@ async function walkBlockScoped(
             passToRestart(item, attempt);
             break;
           }
+          // A changed capture proves a plain scroll only when it dispatched cleanly; proven alone never does.
+          const scrollDispatched =
+            item.kind === 'scroll' && act!.ok && !act!.error && act!.executed !== false;
           if (item.kind === 'press') pressReadbackStarted = true;
           const readback = () =>
             captureOnce(item, false, false, before.platformPresence ? 'provenance' : 'resolve');
@@ -11275,9 +11292,22 @@ async function walkBlockScoped(
             after = observed;
             selectionProven = current?.selected === true;
           } else {
+            let changedFront: Observation | undefined;
+            if (scrollPrivacyRead || (inheritedPresence && !scrollPresenceRead)) {
+              // A secure field or dialog may disappear before the ordinary motion read.
+              try {
+                const read = await captureOnce(item, false, false, 'provenance');
+                usable(read, item);
+                if (read.screen.front !== before.screen.front) changedFront = read;
+              } catch (error) {
+                const sent = actionSent && dispatchedOn === before.id && scrollDispatched;
+                if (!sent || !(error instanceof NativeSnapshotIncomplete)) throw error;
+                sequence.captureUnknown = true;
+              }
+            }
             pressOutcomeRead = item.kind === 'press' && !selectionTarget && pressMayHaveActed;
             try {
-              after = await readback();
+              after = changedFront ?? (await readback());
             } finally {
               pressOutcomeRead = false;
             }
@@ -11500,8 +11530,6 @@ async function walkBlockScoped(
               : undefined;
           const alertOnly = alertEffect !== undefined && alertEffect !== 'changed';
           const fillReason = item.kind === 'fill' ? handlerReason(item, act!) : undefined;
-          // A changed capture proves a plain scroll only when it dispatched cleanly; proven alone never does.
-          const scrollDispatched = act!.ok && !act!.error && act!.executed !== false;
           if (item.kind === 'scroll') {
             const error = act!.error ? `${act!.error}; ` : '';
             if (after.screen.front !== before.screen.front) {

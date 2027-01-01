@@ -6,14 +6,16 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import {
+  applyNativePrivateInputs,
   NativeSnapshotIncomplete,
   ReactCaptureIncomplete,
 } from '../../../dist/qa/private-input.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { plainScrollBand } from '../../../dist/qa/resolve.js';
 import { join, type Screen, validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { listStayed } from '../../../dist/qa/scroll-motion.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
-import { walkBlock } from '../../../dist/qa/walker.js';
+import { runPlan, walkBlock } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 type PointerEvents = 'none' | 'box-none';
@@ -43,8 +45,10 @@ interface AppState {
   scrolled: number;
   presses: number;
   layers?: Layer[];
-  // What the first row of the iOS 26.5 list is called once the drag renamed it.
   firstRow?: string;
+  lowerBy?: number;
+  header?: string;
+  secureField?: boolean;
   // A button that iOS does not list, as in p9-obs27-presence.json.
   reactOnlyButton?: true;
 }
@@ -113,7 +117,12 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
   const bar = (n: any) => /scroll bar/.test(n.label ?? '');
   for (const node of nodes) {
     if (isInside(nodes, list, node) && !bar(node)) node.rect.y -= state.scrolled;
-    if (node.label?.startsWith('Presses: ')) node.label = `Presses: ${state.presses}`;
+    if (node.label?.startsWith('Presses: '))
+      node.label = state.header ?? `Presses: ${state.presses}`;
+    if (state.lowerBy && (node === list || isInside(nodes, list, node)))
+      node.rect.y += state.lowerBy;
+    if (state.firstRow && node.type === 'StaticText' && node.label === 'Plans')
+      node.label = state.firstRow;
   }
   const host = (extra: object) =>
     react.hosts.push({ role: null, roleSource: 'none', capabilities: {}, ...extra }) - 1;
@@ -175,6 +184,23 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
     const hostIndex = host({ testID, ...pressableHost('button') });
     place(hostIndex, null, { x: 16, y: 900, width: 120, height: 44 });
     args.digest.push({ ...pressableEntry('button', hostIndex, testID), text: 'Open popup' });
+  }
+  if (state.secureField) {
+    const index = nodes.length;
+    nodes.push({
+      ref: `@e${index}`,
+      index,
+      parentIndex: list.index,
+      depth: list.depth + 1,
+      type: 'SecureTextField',
+      identifier: 'pin',
+      value: '••••',
+      enabled: true,
+      hittable: true,
+      rect: { x: 24, y: 500, width: 300, height: 44 },
+    });
+    args.nativePresence?.nodes.push({ status: 'observed', labelSource: 'direct' });
+    return applyNativePrivateInputs(screenOf(args), nodes);
   }
   if (mode === 'late') {
     args.digest = [];
@@ -298,6 +324,234 @@ const TOOLBAR: Layer = {
   rect: { x: 0, y: 0, width: 402, height: 874 },
   last: true,
 };
+
+// The plain Scroll and video publication contracts apply to the whole walk, not just the drag's row.
+const THROUGH: Layer[] = [{ ...TAGGED, pointerEvents: 'box-none' }, TOOLBAR];
+type Read = (app: AppState, mode: 'ordinary' | 'presence', drags: number) => Screen;
+async function journey(
+  plan: string,
+  read: Read,
+  {
+    layers = THROUGH,
+    drag,
+    policy,
+    privacy,
+  }: {
+    layers?: Layer[];
+    drag?: (app: AppState) => void;
+    policy?: 'strict' | 'non-strict';
+    privacy?: ObservedPrivacy;
+  } = {},
+) {
+  const app: AppState = { scrolled: 0, presses: 0, layers };
+  const events: string[] = [];
+  const { deps } = walker(
+    [],
+    scriptedJudge(() => {
+      assert.ok(plan.startsWith('✓ The list is shown'));
+      return { check_1: { type: 'noul', noul: 0.9 } };
+    }),
+  );
+  deps.platform = 'ios';
+  deps.videoPolicy = policy;
+  deps.privacy = privacy;
+  let drags = 0;
+  deps.captureScreen = async (options) => {
+    const mode = options?.platformPresence ? 'presence' : 'ordinary';
+    events.push(mode);
+    return read(app, mode, drags);
+  };
+  deps.scroll = async (direction, context) => {
+    context!.authorize();
+    events.push(direction);
+    drags++;
+    if (drag) drag(app);
+    else app.scrolled += direction === 'down' ? 230 : -150;
+    return { ok: true, proven: true };
+  };
+  deps.screenshot = async (name) => {
+    events.push('picture');
+    return name;
+  };
+  deps.comparisonScreenshot = async () => {
+    events.push('comparison');
+    return undefined;
+  };
+  const result = await runPlan(parsePlan(plan).blocks!, deps);
+  return { result, events, drags };
+}
+
+// A changing page exhausted the native reader after a moving drag, not during the cover decision.
+function incompleteAfterDrag(): Read {
+  let failed = false;
+  return (app, mode, drags) => {
+    if (!failed && drags === 1 && mode === 'presence') {
+      failed = true;
+      throw new NativeSnapshotIncomplete(
+        210,
+        ['read=presence', 'verdict=degraded', 'retry-deadline'],
+        2,
+        11_430,
+      );
+    }
+    return reading(app, mode);
+  };
+}
+
+for (const direction of ['down', 'up'] as const) {
+  test(`Scroll ${direction} continues after an incomplete presence read and never resumes media`, async () => {
+    for (const policy of [undefined, 'strict', 'non-strict'] as const) {
+      const { result, events } = await journey(
+        `### List\n1. Scroll ${direction}\n### Header\n✓ "Presses: 0"`,
+        incompleteAfterDrag(),
+        { policy },
+      );
+      assert.equal(result.verdict, 'PASS');
+      assert.deepEqual(events, [
+        'ordinary',
+        'presence',
+        'ordinary',
+        direction,
+        'presence',
+        'ordinary',
+        'ordinary',
+      ]);
+      assert.equal(result.steps.at(-1)?.line, 4);
+      assert.ok(result.steps.every((row) => !row.screenshot && !row.scrollDetail));
+      assert.equal(result.videoPublication, 'unknown');
+      assert.equal(Object.hasOwn(result, 'nonStrictPublication'), false);
+    }
+  });
+}
+
+test('a phrase before a plain Scroll keeps the privacy read but not the motion baseline', async () => {
+  for (const covered of [false, true]) {
+    const { result, events } = await journey(
+      '✓ The list is shown\n1. Scroll down',
+      incompleteAfterDrag(),
+      { layers: covered ? THROUGH : [TOOLBAR] },
+    );
+    assert.equal(result.verdict, 'PASS');
+    assert.deepEqual(events, [
+      'presence',
+      'picture',
+      'ordinary',
+      ...(covered ? ['presence', 'ordinary'] : []),
+      'down',
+      'presence',
+      'ordinary',
+    ]);
+    assert.equal(result.videoPublication, 'unknown');
+  }
+  const clean = await journey('✓ "Presses: 0"\n1. Scroll down', reading, { layers: [TOOLBAR] });
+  assert.deepEqual(clean.events, [
+    'ordinary',
+    'picture',
+    'ordinary',
+    'down',
+    'ordinary',
+    'picture',
+  ]);
+  assert.equal(clean.result.videoPublication, 'eligible');
+});
+
+test('an incomplete ordinary read after a covered Scroll still refuses the sent step', async () => {
+  const { result, drags } = await journey('1. Scroll down', (app, mode, sent) => {
+    if (sent && mode === 'ordinary') throw new NativeSnapshotIncomplete(210, ['read=ordinary']);
+    return reading(app, mode);
+  });
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.equal(result.refusedLineSent, true);
+  assert.equal(drags, 1);
+});
+
+test('an incomplete read on a still list allows one quiet retry without restoring media', async () => {
+  const { result, drags, events } = await journey('1. Scroll down', incompleteAfterDrag(), {
+    drag: () => {},
+  });
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(drags, 2);
+  assert.equal(result.steps.at(-1)?.scrollDetail?.status, 'no_visible_change_content_remains');
+  assert.ok(!events.includes('picture'));
+  assert.equal(result.videoPublication, 'unknown');
+  assert.equal(Object.hasOwn(result, 'nonStrictPublication'), false);
+});
+
+test('a later privacy refusal still ends the walk without restoring media', async () => {
+  const first = incompleteAfterDrag();
+  const { result, events } = await journey('1. Scroll down\n2. Scroll up', (app, mode, sent) => {
+    if (sent === 2 && mode === 'presence') throw new ReactCaptureIncomplete('deadline');
+    return first(app, mode, sent);
+  });
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'PRIVATE_INPUT_CAPTURE_UNKNOWN');
+  assert.equal(result.refusedPlanLine, 2);
+  assert.ok(!events.includes('picture'));
+  assert.equal(result.videoPublication, 'unknown');
+});
+
+// Loading or settling while the cover is checked must not count as a successful drag.
+for (const [change, state] of [
+  ['settles', { scrolled: 40 }],
+  ['loads text', { firstRow: 'Loaded text' }],
+  ['shifts down', { lowerBy: 20 }],
+] as const) {
+  test(`a list that ${change} before dispatch still warns when the drag moves nothing`, async () => {
+    const reacts = change === 'settles';
+    const { result, drags, events } = await journey(
+      '1. Scroll down',
+      (app, mode) => {
+        if (mode === 'presence') Object.assign(app, state);
+        return reading(app, mode);
+      },
+      reacts ? { layers: [{}], drag: layerTakesIt } : { drag: () => {} },
+    );
+    assert.equal(result.verdict, 'PASS');
+    assert.equal(drags, reacts ? 1 : 2);
+    assert.equal(
+      result.steps.at(-1)?.scrollDetail?.status,
+      reacts ? 'list_did_not_move' : 'no_visible_change_content_remains',
+    );
+    assert.equal(events[events.indexOf('down') - 1], 'ordinary');
+  });
+}
+
+test('a secure field seen before or only during the slower post-drag read vetoes pictures and video', async () => {
+  for (const policy of ['strict', 'non-strict'] as const) {
+    for (const initial of [true, false]) {
+      for (const next of ['', '\n✓ "Presses: 0"']) {
+        const { events, result } = await journey(
+          `1. Scroll down${next}`,
+          (app, mode, sent) =>
+            reading({ ...app, secureField: initial || (sent > 0 && mode === 'presence') }, mode),
+          { policy },
+        );
+        assert.equal(result.verdict, 'PASS');
+        assert.ok(!events.includes('picture'));
+        assert.equal(result.videoPublication, 'withheld-privacy');
+        assert.equal(result.nonStrictPublication, 'withheld-secret');
+        assert.equal(events[events.indexOf('down') + 2], 'ordinary');
+      }
+    }
+  }
+});
+
+test('a listed name seen only during the final slower read still withholds strict video', async () => {
+  const privacy = new ObservedPrivacy();
+  const name = 'Mara Sample';
+  privacy.listTexts([name]);
+  const { result, events } = await journey(
+    '1. Scroll down',
+    (app, mode, sent) =>
+      reading(sent && mode === 'presence' ? { ...app, header: name } : app, mode),
+    { privacy, policy: 'strict' },
+  );
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(result.videoPublication, 'withheld-privacy');
+  assert.equal(result.nonStrictPublication, 'eligible');
+  assert.deepEqual(events.slice(-3), ['presence', 'ordinary', 'picture']);
+});
 
 for (const cutOff of [false, true]) {
   const when = cutOff ? 'after a second read cut short' : 'after a complete second read';

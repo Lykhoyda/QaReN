@@ -86,9 +86,10 @@ export function scrollMotion(
 ): 'moved' | 'still' | 'still-overflow' | 'unknown' {
   const frame = elementFrame(container);
   if (!frame) return 'unknown';
+  const was = listsAt(container, frame, before);
   const rebound = listsAt(container, frame, after);
-  if (listsAt(container, frame, before).length !== 1 || rebound.length !== 1) return 'unknown';
-  const previous = contentOf(container, before);
+  if (was.length !== 1 || rebound.length !== 1) return 'unknown';
+  const previous = contentOf(was[0], before);
   const current = contentOf(rebound[0], after);
   if (!previous.length || previous.length !== current.length) return 'unknown';
   const group = (elements: Element[]) => {

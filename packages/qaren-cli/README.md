@@ -4044,9 +4044,20 @@ it, in the same parent, that is the list or holds it:
 A capture refused as
 `NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
 [withheld](#why-were-my-screenshots-withheld). A complete presence capture
-replaces the pre-scroll observation and recalculates the band, even if a cover
-stays unproven. A system dialog in the read the drag would use blocks dispatch.
-A side rail that leaves the centre clear still permits a drag.
+recalculates the band, even if a cover stays unproven. On iOS, QaReN then
+checks the screen again just before the drag, so a list settling during the
+slower capture does not count as movement by the drag. A system dialog in
+either reading blocks dispatch. A side rail that leaves the centre clear still
+permits a drag.
+
+After a plain iOS Scroll that used a presence capture, including one carried
+from a phrase check, QaReN keeps the slower post-drag reading for privacy.
+If that reading returns `NATIVE_SNAPSHOT_INCOMPLETE` after a clean dispatch,
+QaReN withholds subsequent screenshots and the video but continues the check.
+It compares ordinary readings from just before and after the drag. An
+incomplete ordinary reading still stops the run. The incomplete presence
+reading alone never triggers another drag.
+
 Incomplete native captures, a missing application/window frame, no captured
 container, or an empty container frame keep the viewport gesture with
 `scrollBand.status: "no-geometry"`; a band too small for the handler's actual
@@ -6707,8 +6718,9 @@ starting line. `videoPublication` retains the strict verdict;
 `nonStrictPublication` supplies the separate non-strict verdict. A walk refused
 after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
-If a Wait, a [drawn-text confirming read](#drawn-text-on-ios), the one presence
-capture that decides whether to scroll, the [cover check](#covered-target-recovery) of a
+If a Wait, a [drawn-text confirming read](#drawn-text-on-ios), the presence
+capture that decides whether to scroll, the slower privacy reading after a
+plain iOS Scroll, the [cover check](#covered-target-recovery) of a
 refused iOS Tap or Fill or of an iOS Tap just above the open keyboard, or an iOS reading
 of every view for a Tap, Fill, Wait or `Expect field` line absorbs an incomplete
 native read, or a confirming read or that cover check cannot tell whether a private input is on screen,
@@ -6822,10 +6834,12 @@ The privacy boundary is unchanged: an incomplete native snapshot is never walked
 or masked. A Wait re-reads on its normal poll cadence within its existing deadline;
 if a complete read recovers but the quoted target stays absent, the Wait retains
 `TARGET_NOT_FOUND` with the observed screen, even if a later recovery capture is
-incomplete. The one presence capture before a scroll is optional: when it is
-incomplete, the step decides on a complete ordinary read. So are the cover check of a
-refused iOS Tap or Fill, or of an iOS Tap just above the open keyboard, and an iOS reading
-of every view: the step goes on without them.
+incomplete. The presence capture before a scroll is optional. On iOS, so is
+the slower privacy reading after QaReN confirms it sent the drag for a plain
+`Scroll down` or `Scroll up`. If either reading is incomplete, the step still
+requires a complete ordinary read. The cover check of a refused iOS Tap or Fill,
+or of an iOS Tap just above the open keyboard, and an iOS reading of every view
+are also optional: the step goes on without them.
 [Later screenshots and the video are withheld](#why-were-my-screenshots-withheld) after
 any of these. Other steps refuse
 incomplete native evidence after any eligible capture retries described below.
