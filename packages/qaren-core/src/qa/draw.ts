@@ -26,6 +26,7 @@ import {
   type Screen,
   ancestorsOf,
   applicationFrame,
+  dockedBarOf,
   elementFrame,
   elementViewport,
   isWindow,
@@ -224,6 +225,16 @@ interface Unproven {
   why: string;
 }
 
+// iOS can list Keyboard directly under a window, without the container that identifies its
+// keys in keyboardViews. The rest of that window can still belong to the app.
+function drawingKeyboard(screen: Screen, platform: DrawLinePort['platform']) {
+  const views = keyboardViews(screen);
+  const nativeKeyboard = (e: Element) => nativeTypeOf(e) === 'Keyboard';
+  return (e: Element) =>
+    views.has(e) ||
+    (platform === 'ios' && (nativeKeyboard(e) || ancestorsOf(e).some(nativeKeyboard)));
+}
+
 // Elements a stroke must not touch: hittable controls in front of the surface or inside it, the
 // same-label elements drawn over it, the keyboard, and the system gesture areas.
 export function drawBlockers(
@@ -241,7 +252,7 @@ export function drawBlockers(
   const drawable = innerFrame(frame, scale);
   const shown = shownPart(screen, surface, frame);
   const gestures = 'a screen edge kept for system gestures';
-  const ofKeyboard = keyboardViews(screen);
+  const ofKeyboard = drawingKeyboard(screen, platform);
   for (const [i, e] of screen.elements.entries()) {
     if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
     const rect = elementFrame(e);
@@ -273,7 +284,7 @@ export function drawBlockers(
     // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
     if (!reason || (inside && within(drawable, rect))) continue;
     blockers.push({
-      ...(ofKeyboard.has(e)
+      ...(ofKeyboard(e)
         ? { kind: 'keyboard', what: 'the keyboard' }
         : { kind: 'control', what: `${describeCandidate(e)} (${reason})` }),
       frame: pad(rect, BLOCKER_PADDING * scale),
@@ -495,13 +506,17 @@ function padContents(
   screen: Screen,
   surface: Element,
   frame: Rect,
-  target: Target,
+  { target, platform }: Pick<DrawLinePort, 'target' | 'platform'>,
   region: Rect,
   descendantsOnly: boolean,
 ): PadContents {
   const entries = new Map<string, { count: number; shown: number }>();
+  // Neither the keys nor a bar docked on them can answer for the pad. Both can still change
+  // the ink picture, and controls on the app's bar remain blockers in their own right.
+  const ofKeyboard = platform === 'ios' && drawingKeyboard(screen, platform);
   for (const e of padMembers(screen, surface, frame, target).contents) {
     if (descendantsOnly && !ancestorsOf(e).includes(surface)) continue;
+    if (ofKeyboard && (ofKeyboard(e) || dockedBarOf(e))) continue;
     const rect = elementFrame(e)!;
     const key = JSON.stringify([e.kind, e.label, e.testID, e.value, e.disabled]);
     const entry = entries.get(key) ?? { count: 0, shown: 0 };
@@ -628,8 +643,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       shownPart(screen, surface, frame),
     );
     return padAnswered(
-      padContents(start.screen, start.surface, start.frame, port.target, region, descendantsOnly),
-      padContents(screen, surface, frame, port.target, region, descendantsOnly),
+      padContents(start.screen, start.surface, start.frame, port, region, descendantsOnly),
+      padContents(screen, surface, frame, port, region, descendantsOnly),
     );
   };
   // Scrolling around a pad leaves its frame alone, yet can clip the strokes, the pad's children and
