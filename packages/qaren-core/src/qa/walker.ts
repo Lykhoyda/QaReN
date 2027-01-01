@@ -2259,6 +2259,8 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
+      // Noted on arrival: a look for a cover may replace a read before the Wait judges it.
+      if (step?.kind === 'wait') seePartial(step, latest);
       // Not every read is one a step decides on, and any of them can tell that a view hid the words of an early reading.
       if (sequence.seenAfterTap) sightingOn(sequence.seenAfterTap.item, latest);
       const observation = {
@@ -8692,13 +8694,13 @@ async function walkBlockScoped(
           }
           cached = undefined;
           const heldRead = observation;
+          // A held read was not made for this Wait, so nothing has noted it yet.
+          seePartial(item, observation.screen);
           if (look) observation = await lookAgain(look, deadline, observation);
           const heldDecision = observation === heldRead ? held?.decision : undefined;
-          // Each read a probe judges, its refreshed ones included, is noted as it arrives.
-          const note = (screen: Screen): void => seePartial(item, screen);
-          const probe = visibilityProbe(item, deadline, note);
+          const probe = visibilityProbe(item, deadline);
           // A read that finished in time is decided after the deadline when a later look for a cover used that up.
-          const lateProbe = look && visibilityProbe(item, undefined, note);
+          const lateProbe = look && visibilityProbe(item);
           let replayMiss: ResolutionError | undefined;
           let unsure = false;
           // The observation that passed counted a text input hidden in place (hiddenInputPresence).
