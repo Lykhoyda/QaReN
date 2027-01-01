@@ -324,7 +324,7 @@ class QaHierarchyInstrumentedTest {
         )
         assertEquals(
             setOf(QaHierarchyFixtureActivity.OWN_TEXT_VALUE, QaHierarchyFixtureActivity.OWN_TEXT_HINT),
-            plain.filter { it.optBoolean("fieldText") }.map { it.getString("label") }.toSet(),
+            plain.filter { it.optBoolean("frameOnlyText") }.map { it.getString("label") }.toSet(),
         )
     }
 

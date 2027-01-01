@@ -578,8 +578,9 @@ export function hasNativeSheet(screen: Screen): boolean {
 }
 
 /**
- * Whether an element paints text at its frame, whatever its class, so a view over it may hide something. Android only.
- * A text field the app turned off counts by its place alone: this never makes its value a word to read or to report.
+ * Whether an element paints text that nobody can type into, whatever its class, so a view over it may hide something.
+ * Android only. A password or a turned-off field's value counts by its place alone: this never makes it a word to read or
+ * to report, and it is no permission for a picture.
  */
 export function paintsText(element: Element): boolean {
   return textFrames.has(element);
@@ -722,8 +723,8 @@ export interface NativeNode {
   drawingOrder?: number;
   // Android only: the label is the node's own text, not an accessibility label or a text field's value.
   ownText?: boolean;
-  // Android only: the label is the value or placeholder of a text field the app turned off.
-  fieldText?: boolean;
+  // Android only: the node shows text that is not its own words, such as a password or a turned-off field's value.
+  frameOnlyText?: boolean;
   // Android only, on a read that asked for it: whether the screen shows this node's own text.
   textPainted?: boolean;
   secure?: boolean;
@@ -2152,7 +2153,7 @@ export function join(
     if (n.scrollable === false) notScrollable.add(elements[i]);
     if (n.textHandle === true) textHandles.add(elements[i]);
     if (n.identifierIsLabel === true) labelIdentities.add(elements[i]);
-    if (n.ownText === true || n.fieldText === true) textFrames.add(elements[i]);
+    if (n.ownText === true || n.frameOnlyText === true) textFrames.add(elements[i]);
     if (wordsOfPlainView(n)) plainViewWords.add(elements[i]);
     // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
     if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')

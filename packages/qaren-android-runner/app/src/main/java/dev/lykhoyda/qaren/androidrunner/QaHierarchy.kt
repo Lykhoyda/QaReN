@@ -137,8 +137,9 @@ object QaHierarchy {
         val identifierIsLabel: Boolean = false,
         // [label] is the view's own text: no content description, and no value or placeholder of a text field.
         val ownText: Boolean = false,
-        // [label] is the value or placeholder of a field the app turned off: a place a view can cover, not words to read.
-        val fieldText: Boolean = false,
+        // The view shows text that is no [ownText], such as a password or a turned-off field's value: a place a view can
+        // hide, not words to read. Every text a person cannot type into is one of the two, however strict [ownText] is.
+        val frameOnlyText: Boolean = false,
     )
 
     sealed interface Front {
@@ -662,6 +663,8 @@ object QaHierarchy {
         if (bounds == null || bounds.isInverted) return null
         val desc = raw.contentDescription.orEmpty()
         val resourceId = normalizeIdentifier(raw.viewIdResourceName.orEmpty())
+        val fixedText = !raw.text.isNullOrBlank() && !raw.editable
+        val ownText = fixedText && !raw.textField && !raw.password
         return QaNode(
             index = 0,
             depth = 0,
@@ -687,8 +690,8 @@ object QaHierarchy {
             scrollable = raw.scrollable,
             textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
             identifierIsLabel = resourceId.isBlank() && desc.isNotBlank(),
-            ownText = !raw.text.isNullOrBlank() && !raw.editable && !raw.textField && !raw.password,
-            fieldText = !raw.text.isNullOrBlank() && !raw.editable && raw.textField && !raw.password,
+            ownText = ownText,
+            frameOnlyText = fixedText && !ownText,
         )
     }
 }

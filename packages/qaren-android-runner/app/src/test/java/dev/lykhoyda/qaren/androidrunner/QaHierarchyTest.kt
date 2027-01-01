@@ -349,7 +349,7 @@ class QaHierarchyTest {
 
     // A list whose words are all links could not be read as text: a link's words come in a plain view. A panel over one
     // text and one turned-off field hid both unseen, because nothing told the core that the field shows text there.
-    @Test fun onlyAViewsOwnWordsAreItsOwnTextAndATurnedOffFieldIsNamedApart() {
+    @Test fun aTextNoOneCanTypeIntoIsAViewsOwnWordsOrCountsByItsPlaceOnly() {
         val view = "android.view.View"
         val nodes = mapOf(
             "link" to node(view, text = "Row 4"),
@@ -364,7 +364,10 @@ class QaHierarchyTest {
         ).mapValues { (_, raw) -> QaHierarchy.node(raw)!! }
 
         assertEquals(setOf("link", "link with a spoken name"), nodes.filterValues { it.ownText }.keys)
-        assertEquals(setOf("disabled field"), nodes.filterValues { it.fieldText }.keys)
+        assertEquals(
+            setOf("disabled field", "password", "disabled password"),
+            nodes.filterValues { it.frameOnlyText }.keys,
+        )
     }
 
     // AI-489: the core reads input focus to type into an input the app keeps transparent.

@@ -289,7 +289,6 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
             identifierIsLabel: true,
             drawingOrder: 2,
             ownText: true,
-            fieldText: true,
             rect,
           },
           {
@@ -313,7 +312,19 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
             identifierIsLabel: 'false',
             drawingOrder: '3',
             ownText: 'true',
-            fieldText: 'true',
+            frameOnlyText: 'true',
+            rect,
+          },
+          {
+            index: 4,
+            depth: 1,
+            parentIndex: 0,
+            type: 'android.widget.EditText',
+            label: '••••••••',
+            visibleToUser: true,
+            enabled: false,
+            secure: true,
+            frameOnlyText: true,
             rect,
           },
         ],
@@ -342,7 +353,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
         identifierIsLabel?: boolean;
         drawingOrder?: number;
         ownText?: boolean;
-        fieldText?: boolean;
+        frameOnlyText?: boolean;
       }[];
     }
   ).nodes;
@@ -353,27 +364,27 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
   assert.equal(nodes.find((n) => n.label === 'Body')?.scrollable, false);
   assert.deepEqual(
     nodes.map((n) => n.clickable),
-    [undefined, true, false, undefined],
+    [undefined, true, false, undefined, undefined],
   );
   assert.equal(Object.hasOwn(nodes[0], 'clickable'), false);
   // Without this fact the core would take a label that several fields share for the testID of one.
   assert.deepEqual(
     nodes.map((n) => n.identifierIsLabel),
-    [undefined, true, undefined, undefined],
+    [undefined, true, undefined, undefined, undefined],
   );
   assert.deepEqual(
     nodes.map((n) => n.drawingOrder),
-    [undefined, 2, 0, undefined],
+    [undefined, 2, 0, undefined, undefined],
   );
   // Without this fact the words of a React Native link, which Android reports as a plain view, are not read as text.
   assert.deepEqual(
     nodes.map((n) => n.ownText),
-    [undefined, true, undefined, undefined],
+    [undefined, true, undefined, undefined, undefined],
   );
-  // Without this fact a view over a turned-off field and one text holds one word, and QaReN does not look for a cover.
+  // Without this fact a view over one text and a turned-off field holds one place, and QaReN does not look for a cover.
   assert.deepEqual(
-    nodes.map((n) => n.fieldText),
-    [undefined, true, undefined, undefined],
+    nodes.map((n) => n.frameOnlyText),
+    [undefined, undefined, undefined, undefined, true],
   );
   assert.equal(Object.hasOwn(nodes[3], 'clickable'), false);
 });

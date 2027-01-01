@@ -5781,13 +5781,13 @@ capability makes an older runner stale in the same way, because the rule for
 
 An Android QA snapshot node carries `ownText` only when its label is the view's own text:
 not an `accessibilityLabel`, not a password, and not the value or placeholder of a text
-field, also one the app turned off. Such a turned-off field carries `fieldText` instead
-when it shows a value or placeholder that is not a password. The required `OWN_TEXT_V1`
-capability makes an older runner stale in the same way.
-[Literal evidence](#plan-checks-and-screen-evidence) uses `ownText` alone to read the words
-of a link. The rule for [views over an Android list](#views-over-an-android-list) uses the
-places of both, so a view over a turned-off field is looked at too, and never the field's
-text.
+field, also one the app turned off. A view that shows other text which nobody can type
+into, such as a password or the value or placeholder of a turned-off field, carries
+`frameOnlyText` instead. The required `OWN_TEXT_V1` capability makes an older runner stale
+in the same way. [Literal evidence](#plan-checks-and-screen-evidence) uses `ownText` alone
+to read the words of a link. The rule for
+[views over an Android list](#views-over-an-android-list) counts the places of both and
+never uses the text of the second.
 
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
@@ -6557,12 +6557,13 @@ are missing. Words that a smaller view hides, or a sticky header of the list its
 not charged to the page behind them. A picker's list counts whole when its rows hide
 them. A word is text that an element of the list paints itself, also in a button or a
 link. An accessibility label is not one, because no screen shows it. A text field the app
-turned off counts by its place alone: a view over it can ask for a picture, but that does
-not turn its value or placeholder into text for a step or a report. A field a person can
-type into does not ask for one. This works the same with and without Expo's layer, so
-also in an [installed release build](#test-an-installed-release-build). A screen without
-such a view costs no picture. Android can list a page background as a separate view beside
-the list. When it spans two or more list words, QaReN may request a picture even without a
+turned off counts by its place alone, also one with a password: it helps to tell that a
+view may hide the list, but its value or placeholder does not become text for a step or a
+report. QaReN takes no picture while a password is on the screen. A field a person can
+type into does not count here. This works the same with and without Expo's layer, so also
+in an [installed release build](#test-an-installed-release-build). A screen without such a
+view costs no picture. Android can list a page background as a separate view beside the
+list. When it spans two or more list words, QaReN may request a picture even without a
 cover.
 
 - Scroll until starts no drag on such a cover or within 4 dp of it, apart from the

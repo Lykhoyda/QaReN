@@ -1390,7 +1390,7 @@ class CommandDispatcher(
         if (node.textHandle) json.put("textHandle", true)
         if (node.identifierIsLabel) json.put("identifierIsLabel", true)
         if (node.ownText) json.put("ownText", true)
-        if (node.fieldText) json.put("fieldText", true)
+        if (node.frameOnlyText) json.put("frameOnlyText", true)
         node.drawingOrder?.let { json.put("drawingOrder", it) }
         return json
     }
