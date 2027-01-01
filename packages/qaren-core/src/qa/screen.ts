@@ -98,6 +98,13 @@ export interface DevErrorOverlay {
   dismissRef?: string;
 }
 
+export const PAINT_MISSED = ['picture-failed', 'moved', 'bar-place-unknown'] as const;
+export type PaintMissed = (typeof PAINT_MISSED)[number];
+
+export function isPaintMissed(value: unknown): value is PaintMissed {
+  return PAINT_MISSED.some((reason) => reason === value);
+}
+
 export type AndroidToast =
   | { state: 'absent' }
   | {
@@ -145,6 +152,13 @@ export interface Screen {
   statusBarBottom?: number;
   // Android only: the app's active/queued toast state from NotificationManagerService.
   toast?: AndroidToast;
+  // Android, on a read that asked for it: whether the screen shows an element's own words. A word without an answer
+  // is not in it.
+  wordPaint?: ReadonlyMap<Element, boolean>;
+  // Why such a read has words without an answer that another read may bring.
+  paintMissed?: PaintMissed;
+  // On a read without an answer: per list, the views an earlier read of the step showed to hide its words.
+  keptCovers?: ReadonlyMap<Element, readonly Element[]>;
   renderError?: boolean;
   elements: Element[];
   // Set on a copy without the elements a user cannot reach: a field it does not list is still in the app.
@@ -277,6 +291,7 @@ const scrollContainers = new WeakMap<Element, string>();
 const notScrollable = new WeakSet<Element>();
 const textHandles = new WeakSet<Element>();
 const labelIdentities = new WeakSet<Element>();
+const ownTexts = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
@@ -537,6 +552,13 @@ export function contributesLiteralText(element: Element): boolean {
   return literalTextContributors.has(element);
 }
 
+// The line an element adds to the screen's literal text.
+export function literalLine(e: Element): string | undefined {
+  return e.kind === 'input' && e.value !== undefined
+    ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
+    : e.label;
+}
+
 export function isScrollContainer(element: Element): boolean {
   return scrollContainers.has(element);
 }
@@ -547,6 +569,11 @@ export function reportsNotScrollable(element: Element): boolean {
 
 export function hasNativeSheet(screen: Screen): boolean {
   return screen.elements.some((element) => sheets.has(element) && !element.offscreen);
+}
+
+/** Whether an element's label is text it paints itself, whatever its class: a button can hold its words. Android only. */
+export function hasOwnText(element: Element): boolean {
+  return ownTexts.has(element);
 }
 
 export function isWindow(element: Element): boolean {
@@ -579,6 +606,11 @@ export function inEmptyDevMenuLayer(element: Element): boolean {
 
 // Android: React Native's own debugging overlay beside that layer. It is drawn over the app and takes no touch.
 const debuggingOverlays = new WeakSet<Element>();
+
+export function isDebuggingOverlay(element: Element): boolean {
+  return debuggingOverlays.has(element);
+}
+
 const drawingOrders = new WeakMap<Element, number>();
 
 /**
@@ -679,6 +711,10 @@ export interface NativeNode {
   identifierIsLabel?: boolean;
   // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
   drawingOrder?: number;
+  // Android only: the label is the node's own text, which it paints, and not an accessibility label or a typed value.
+  ownText?: boolean;
+  // Android only, on a read that asked for it: whether the screen shows this node's own text.
+  textPainted?: boolean;
   secure?: boolean;
   value?: string;
   rect?: { x: number; y: number; width: number; height: number };
@@ -2013,12 +2049,7 @@ export function join(
     // A React role can re-kind a label-only native row; its label still came from accessibility.
     const merged = e.kind !== 'input' && mergedLabel(n, e, i);
     if (e.kind === 'other' && !merged) continue;
-    const line =
-      e.kind === 'input'
-        ? e.value !== undefined
-          ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
-          : e.label
-        : e.label;
+    const line = literalLine(e);
     if (!line) continue;
     if (e.visibilityEvidence === 'unresolved') {
       unresolvedText.push(line);
@@ -2057,6 +2088,7 @@ export function join(
       for (const i of layer) emptyDevMenuLayers.add(elements[i]);
       for (const i of debugging) debuggingOverlays.add(elements[i]);
     }
+  const wordPaint = new Map<Element, boolean>();
   const textDescendants = new Map<number, number[]>();
   // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
   // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
@@ -2100,9 +2132,11 @@ export function join(
     if (n.scrollable === false) notScrollable.add(elements[i]);
     if (n.textHandle === true) textHandles.add(elements[i]);
     if (n.identifierIsLabel === true) labelIdentities.add(elements[i]);
+    if (n.ownText === true) ownTexts.add(elements[i]);
     // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
     if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
       drawingOrders.set(elements[i], n.drawingOrder);
+    if (n.textPainted !== undefined) wordPaint.set(elements[i], n.textPainted);
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
@@ -2143,6 +2177,7 @@ export function join(
     paintedText,
     ...(labelText.length ? { labelText } : {}),
     ...(unresolvedText.length ? { unresolvedText } : {}),
+    ...(wordPaint.size ? { wordPaint } : {}),
     front,
     semanticUnassociatedReact,
     ...(coverage ? { coverage } : {}),

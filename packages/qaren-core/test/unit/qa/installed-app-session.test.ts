@@ -574,6 +574,28 @@ for (const entry of androidCases) {
   });
 }
 
+// Whether a view lies over an Android list is decided by the paint of its words, and only a read that asks for it has it.
+test("an Android step's read asks the device for the paint of the words only when told to", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const session = await start(
+    async (args) => {
+      if (args.action !== 'snapshot') return okResult({});
+      asked.push(args.textPaint);
+      return androidTree();
+    },
+    async () => 41,
+    { platform: 'android' },
+  );
+  try {
+    asked.length = 0;
+    await session.deps.captureScreen({ textPaint: true });
+    await session.deps.captureScreen();
+    assert.deepEqual(asked, [true, undefined]);
+  } finally {
+    await session.close();
+  }
+});
+
 test("Android installed-app start refuses QaReN's own runner app before any device read", async () => {
   const calls: string[] = [];
   await assert.rejects(

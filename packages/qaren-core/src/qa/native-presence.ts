@@ -141,7 +141,7 @@ export function validateNativePresence(
     : { source: 'xcui-live', nodes: observations };
 }
 
-type Rect = NonNullable<NativeNode['rect']>;
+export type Rect = NonNullable<NativeNode['rect']>;
 
 function validRect(rect: Rect | undefined): rect is Rect {
   return (
@@ -190,6 +190,18 @@ export function clip(a: Rect, b: Rect | undefined): Rect {
     height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y),
   };
 }
+
+export const sameRect = (a: Rect | undefined, b: Rect | undefined): boolean =>
+  !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+// Number noise allowed when one frame must hold another whole.
+export const HOLDS_SLACK = 0.01;
+export const holds = (outer: Rect | undefined, inner: Rect): boolean =>
+  !!outer &&
+  outer.x <= inner.x + HOLDS_SLACK &&
+  outer.y <= inner.y + HOLDS_SLACK &&
+  outer.x + outer.width >= inner.x + inner.width - HOLDS_SLACK &&
+  outer.y + outer.height >= inner.y + inner.height - HOLDS_SLACK;
 
 // Texts of a verified capture indistinguishable from their parent text, as XCUI reports React Native text.
 export function duplicateNodes(

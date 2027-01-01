@@ -88,6 +88,8 @@ object QaHierarchy {
         val sampled: Boolean = false,
         // The traversal parent's live node, kept with [handle] for the presence pass.
         val sampledParent: Any? = null,
+        // [bounds] shows the node's full size, not the strip a viewport left of it.
+        val whole: Boolean = true,
     )
 
     data class RawWindow(

@@ -6,13 +6,17 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -144,14 +148,21 @@ class QaHierarchyFixtureActivity : Activity() {
         root.addView(inputSheet, rowParams(4, 1))
         // The input never starts focused, so every fill needs its focus tap.
         root.isFocusableInTouchMode = true
+        if (intent.hasExtra(SECURE)) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(root)
         root.requestFocus()
+        if (intent.hasExtra(FULL_SCREEN) && Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.hide(WindowInsets.Type.statusBars())
+        }
     }
 
     private fun sheetInput(): EditText {
         val input = EditText(this)
         input.contentDescription = SHEET_INPUT_IDENTIFIER
         input.showSoftInputOnFocus = false
+        if (intent.hasExtra(PASSWORD)) {
+            input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
         input.setText(COVERED_INPUT_TEXT)
         return input
     }
@@ -231,6 +242,12 @@ class QaHierarchyFixtureActivity : Activity() {
                     column.id = if (column.id == rowId) View.NO_ID else rowId
                     true
                 }
+                COUNTER_MOVE_ROWS -> {
+                    // View.setTop and setBottom send no accessibility event.
+                    column.bottom = column.bottom + COUNTER_ROW_HEIGHT * 3
+                    column.top = column.top + COUNTER_ROW_HEIGHT * 3
+                    true
+                }
                 COUNTER_CLOSE -> {
                     finish()
                     isFinishing
@@ -277,6 +294,9 @@ class QaHierarchyFixtureActivity : Activity() {
         const val SCROLLED_OUT_IDENTIFIER = "qa-scrolled-out"
         const val COVERED_INPUT_TEXT = "before"
         const val PAINT_ORDER = "paint-order"
+        const val PASSWORD = "password"
+        const val SECURE = "secure"
+        const val FULL_SCREEN = "full-screen"
         const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
         const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"
@@ -294,6 +314,7 @@ class QaHierarchyFixtureActivity : Activity() {
         const val COUNTER_REPLACE = 3
         const val COUNTER_CLOSE = 4
         const val COUNTER_TOGGLE_ROW_ID = 5
+        const val COUNTER_MOVE_ROWS = 6
         const val COUNTER_ID = "qa_counter"
         const val COUNTER_SIBLING_ID = "qa_counter_sibling"
         const val COUNTER_ROW_ID = "qa_counter_row"

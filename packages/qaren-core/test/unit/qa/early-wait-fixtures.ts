@@ -155,8 +155,9 @@ export const screens = {
 
 export interface Story {
   before?: () => Screen;
-  // The screen `age` ms after the send; `settle` when a settle read asks, not the walk's own capture.
-  after: (age: number, settle: boolean) => Screen;
+  // The screen `age` ms after the send; `settle` when a settle read asks, not the walk's own capture, and `picture`
+  // when that capture also takes one.
+  after: (age: number, settle: boolean, picture: boolean) => Screen;
   // A reading handed over before the send is authorized.
   presend?: () => Screen;
   plan?: string;
@@ -182,19 +183,19 @@ export async function walkAfterTap(story: Story, store?: BlockStore) {
   let sentAt: number | undefined;
   let sends = 0;
   const captures: number[] = [];
-  const at = (settle: boolean): Screen =>
+  const at = (settle: boolean, picture = false): Screen =>
     sentAt === undefined
       ? (story.before ?? (() => phone([save])))()
-      : story.after(now - sentAt, settle);
+      : story.after(now - sentAt, settle, picture);
   const { deps } = f;
   deps.platform = story.android ? 'android' : 'ios';
   deps.now = () => now;
   deps.sleep = async (ms) => {
     now += ms;
   };
-  deps.captureScreen = async () => {
+  deps.captureScreen = async (read) => {
     now += READ_MS / 2;
-    const seen = at(false);
+    const seen = at(false, read?.textPaint === true);
     now += READ_MS / 2;
     captures.push(sentAt === undefined ? -1 : now - sentAt);
     return seen;

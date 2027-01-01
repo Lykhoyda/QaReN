@@ -3,8 +3,11 @@ import {
   scrollBandTooSmall,
   computeScrollFromDirection,
   androidVerticalInsets,
+  scrollAxis,
+  FINGER_DIRECTION,
   HORIZONTAL_EDGE_INSET,
   MIN_SCROLL_BAND_HEIGHT,
+  type ScrollDirection,
 } from '../domain/scroll-gesture.js';
 import { pointInside } from '../domain/stroke-path.js';
 import type { OverlayHits } from './live-hit.js';
@@ -98,7 +101,19 @@ import {
   literalTextProjection,
   type LiteralVerdict,
 } from './evidence.js';
-import { clip } from './native-presence.js';
+import { clip, holds, HOLDS_SLACK, sameRect } from './native-presence.js';
+import {
+  coversByPicture,
+  hiddenBy,
+  type EarlySighting,
+  type ListView,
+  nearestList,
+  viewHolds,
+  viewsInDoubt,
+  viewsNow,
+  withoutPaint,
+} from './painted-cover.js';
+import { literalCarriers } from './rendered-text.js';
 
 export { ACT, CHECK } from './questions.js';
 export const MAX_CANDIDATES = 30;
@@ -1354,6 +1369,7 @@ function presenceCovered(
 ): boolean {
   return (
     behindAppAlert(element, screen) ||
+    hiddenBy(element, screen, shown) !== undefined ||
     (centreCovered(element, screen, undefined, shown) &&
       !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)) &&
       !(shown === undefined && seenInKeyboardMargin(element, screen)))
@@ -1962,9 +1978,6 @@ export function keyboardClearance(element: Element, screen: Screen): number | un
   return distance > 0 && (centre < band.y || centre >= band.y + band.height) ? distance : undefined;
 }
 
-export const sameRect = (a: NativeNode['rect'], b: NativeNode['rect']): boolean =>
-  !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-
 // shortcut: 48 clears the ~17 pt measured on iOS between the keyboard's visible top and its reported frame, so a drag never starts on the keyboard; read the keyboard window frame from the runner if a cut band still misses.
 export const KEYBOARD_EDGE_INSET = 48;
 
@@ -2115,13 +2128,16 @@ function frontOverlayFrames(
   const padding = 4 * (screen.pointScale ?? 1);
   const listFrame = elementFrame(container);
   const listClip = listFrame && clip(listFrame, elementViewport(container));
-  // Where Expo's empty layer is ignored, nothing else stops a drag over a view this read passes over elsewhere: one
-  // listed before the list, a disabled one, or a text over the whole list. Such a view counts here.
+  // Where Expo's empty layer is ignored, nothing else stops a drag over a view that no picture has judged and that
+  // this read passes over elsewhere: one listed before the list, a disabled one, or a text over the whole list. Such a
+  // view counts here.
   const layerIgnored = !touch && underEmptyDevMenuLayer(container, screen);
+  const pictured = touch ? [] : coversByPicture(container, screen);
   for (const [i, other] of screen.elements.entries()) {
     if (
       i === behind ||
-      ((i < behind || other.kind === 'text' || !other.hittable) &&
+      (!pictured.includes(other) &&
+        (i < behind || other.kind === 'text' || !other.hittable) &&
         (!layerIgnored || drawnBelow(other, container))) ||
       leaveOut?.has(other) ||
       isWindow(other) ||
@@ -2312,7 +2328,8 @@ function aboveKeyboard(rect: NativeNode['rect'], screen: Screen): NativeNode['re
   return rect.width > 0 && height > 0 ? { ...rect, height } : undefined;
 }
 
-export function scrollUntilContainer(target: Target, screen: Screen): Element | undefined {
+export function scrollUntilContainer(target: Target, read: Screen): Element | undefined {
+  const screen = withoutSheetPaint(target, read);
   const matches = exactIdentities(screen, target, 'scroll');
   if (matches.length === 1) {
     const element = matches[0].element;
@@ -2336,18 +2353,64 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
   return holding && !coveredWithin(last, holding, screen) ? holding : last;
 }
 
-// Whether a view beside a nested list, in the list that holds both, lies over it under Expo's empty layer. The holding
-// list's own drag would land on that view.
+// The read that decides a scroll-until drag. A sheet or picker can have a long list of its own over a page whose list
+// Android names last. The drag on the page's list then lands on the sheet's and scrolls it, and only that brings an
+// option Android does not name yet. So the picture takes no room from such a drag, except in two cases where the page's
+// list names the target. It shows the row: no drag brings that out from under the sheet. Or it has room for a drag beside
+// the sheet, which can bring the row. Any other row may only share its words with an option of the sheet. The target tells
+// no direction, so the start of either drag counts.
+function withoutSheetPaint(target: Target, screen: Screen): Screen {
+  if (!screen.wordPaint && !screen.keptCovers) return screen;
+  const bare = withoutPaint(screen);
+  const page = scrollUntilContainer(target, bare);
+  const covers = page ? coversByPicture(page, screen) : [];
+  if (!page || !covers.length) return screen;
+  const named = exactIdentities(screen, target, 'scroll').filter(({ element }) =>
+    ancestorsOf(element).includes(page),
+  );
+  if (named.some(({ element }) => !element.offscreen || hostsUntilDrag(page, screen)))
+    return screen;
+  const { band } = containerBand(page, bare);
+  const starts = (['down', 'up'] as const).flatMap((direction) => {
+    const drag = untilDrag(band, bare, direction);
+    return drag ? { x: drag.x1, y: drag.y1, width: 0, height: 0 } : [];
+  });
+  const scrolls = screen.elements.some((list) => {
+    const shown = isScrollContainer(list) && listClip(list, screen);
+    return (
+      shown &&
+      !horizontalOnlyContainer(scrollContainerType(list)) &&
+      covers.some((view) => view === list || ancestorsOf(list).includes(view)) &&
+      fillsToEdge(list, shown, screen) &&
+      starts.some(
+        (start) =>
+          holds(shown, start) &&
+          !coversByPicture(list, screen).some((over) => holds(elementFrame(over), start)),
+      )
+    );
+  });
+  return scrolls ? bare : screen;
+}
+
+// React Native calls every list scrollable, also one whose rows all fit and end above its lower edge.
+const fillsToEdge = (list: Element, band: Rect, screen: Screen): boolean =>
+  screen.elements.some((element) => {
+    const rect = ancestorsOf(element).includes(list) && elementFrame(element);
+    return rect && rect.y + rect.height >= band.y + band.height - HOLDS_SLACK;
+  });
+
+// Whether a view beside a nested list, in the list that holds both, lies over it: any view in front of it under Expo's
+// empty layer, and one a picture shows there on every read. The holding list's own drag would land on that view.
 function coveredWithin(nested: Element, holding: Element, screen: Screen): boolean {
   const band = listClip(nested, screen);
-  return (
-    !!band &&
-    underEmptyDevMenuLayer(nested, screen) &&
-    frontOverlayFrames(nested, band, screen).some(({ element, rect }) => {
-      const over = clip(rect, band);
-      return over.width > 0 && over.height > 0 && ancestorsOf(element).includes(holding);
-    })
-  );
+  if (!band) return false;
+  const over = underEmptyDevMenuLayer(nested, screen)
+    ? frontOverlayFrames(nested, band, screen).map(({ element }) => element)
+    : coversByPicture(nested, screen);
+  return over.some((element) => {
+    const shared = clip(elementFrame(element)!, band);
+    return shared.width > 0 && shared.height > 0 && ancestorsOf(element).includes(holding);
+  });
 }
 
 function underEmptyDevMenuLayer(container: Element, screen: Screen): boolean {
@@ -2356,18 +2419,100 @@ function underEmptyDevMenuLayer(container: Element, screen: Screen): boolean {
 
 // Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.
 function hostsUntilDrag(container: Element, screen: Screen): boolean {
-  const band = containerBand(container, screen).band;
+  return !!untilDrag(containerBand(container, screen).band, screen);
+}
+
+// The drag a band gives a scroll-until, none when the band is too small for one.
+function untilDrag(
+  band: NativeNode['rect'],
+  screen: Screen,
+  direction: ScrollDirection = 'down',
+): ReturnType<typeof computeScrollFromDirection> {
   const root =
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
-  if (!band || !root) return false;
+  if (!band || !root) return undefined;
   const keyboardTop = screen.keyboardVisible !== false ? (screen.keyboardFrame?.y ?? null) : null;
   // Only Android captures carry a point scale; the drag keeps those edges clear, not the iOS ones.
   const insets =
     screen.pointScale === undefined
       ? undefined
       : androidVerticalInsets(screen.pointScale, screen.statusBarBottom);
-  const gesture = trimScrollBand(band, root, keyboardTop, insets);
-  return !scrollBandTooSmall(gesture) && !!computeScrollFromDirection('down', 0.5, gesture);
+  const axis = scrollAxis(direction);
+  const sideInset =
+    axis === 'horizontal' ? HORIZONTAL_EDGE_INSET * (screen.pointScale ?? 1) : undefined;
+  const gesture = trimScrollBand(band, root, keyboardTop, insets, sideInset);
+  return scrollBandTooSmall(gesture, axis)
+    ? undefined
+    : computeScrollFromDirection(FINGER_DIRECTION[direction], 0.5, gesture);
+}
+
+// Android gives a whole touch to the view under its first point. So a drag that starts beside every view a picture
+// shows over the list, with the margin any cover gets, may pass over them and keeps its full length.
+function startsBeside(
+  views: readonly Element[],
+  { x1, y1 }: NonNullable<ReturnType<typeof untilDrag>>,
+  screen: Screen,
+): boolean {
+  const margin = 4 * (screen.pointScale ?? 1);
+  return views.every((view) => {
+    const { x, y, width, height } = elementFrame(view)!;
+    return (
+      Math.abs(x1 - x - width / 2) >= width / 2 + margin ||
+      Math.abs(y1 - y - height / 2) >= height / 2 + margin
+    );
+  });
+}
+
+export interface NextUntilDrag {
+  direction: 'up' | 'down';
+  // The read the drag takes its room from: without the picture it keeps its full length.
+  room: Screen;
+  // Whether this drag and every later one of the step have to stay in the free part of the list.
+  short: boolean;
+  // The view only a picture shows over the list, when it leaves the step no drag.
+  blockedBy?: Element;
+}
+
+// The next drag of a scroll-until. A target under a view only the picture shows goes on when short drags that way carry it
+// into the open. Otherwise it goes toward the free part of the list that takes the drag, which can mean turning back: that
+// drag is shorter than the part, so the target cannot jump over it. Going on comes first, because a list at its start or
+// end cannot move back. From then on the drags stay short, because a full one could carry the target over that part again.
+export function nextUntilDrag(
+  target: Target,
+  screen: Screen,
+  heading: 'up' | 'down',
+  short = false,
+): NextUntilDrag {
+  const bare = withoutPaint(screen);
+  const list = scrollUntilContainer(target, bare);
+  const covers = list ? coversByPicture(list, screen) : [];
+  const ahead = scrollUntilDirection(target, screen, heading);
+  if (!list || !covers.length) return { direction: ahead, room: screen, short };
+  const named = exactIdentities(screen, target, 'scroll');
+  const element = named.length === 1 ? named[0].element : undefined;
+  const hidden =
+    element &&
+    !element.offscreen &&
+    !scrollTargetCovered(element, bare) &&
+    covers.some((view) => viewHolds(view, element))
+      ? elementFrame(element)
+      : undefined;
+  const room = scrollUntilBand(target, screen);
+  const free = untilDrag(room, screen, ahead);
+  const shown = listClip(list, bare);
+  let direction = ahead;
+  if (element && hidden && room && free && shown) {
+    const at = { ...hidden };
+    do at.y += free.y2 - free.y1;
+    while (holds(shown, at) && covers.some((view) => viewHolds(view, element, at)));
+    if (!holds(shown, at))
+      direction = hidden.y + hidden.height / 2 > room.y + room.height / 2 ? 'down' : 'up';
+  }
+  const full = untilDrag(scrollUntilBand(target, bare), bare, direction);
+  if (full && !hidden && !short && startsBeside(covers, full, screen))
+    return { direction, room: bare, short };
+  const blockedBy = full && !free ? covers[0] : undefined;
+  return { direction, room: screen, short: short || !!hidden, blockedBy };
 }
 
 // The visible part of a list's frame above the keyboard.
@@ -2575,9 +2720,33 @@ export function horizontalScrollBand(
   return { status: sameRect(band, best) ? 'clear' : 'overlay-cut', band: best };
 }
 
+// The part of a sideways list a sideways scroll-until drags across.
+export function sidewaysUntilBand(
+  target: Target,
+  owner: Element,
+  screen: Screen,
+  planned: 'left' | 'right',
+): ScrollBandReceipt {
+  const free = horizontalScrollBand(owner, screen);
+  const covers = coversByPicture(owner, screen);
+  if (!covers.length) return free;
+  const bare = withoutPaint(screen);
+  const whole = horizontalScrollBand(owner, bare);
+  const direction = horizontalPlacement(target, screen, owner, planned)?.direction ?? planned;
+  const full = untilDrag(sidewaysDragBand(whole), bare, direction);
+  return full && startsBeside(covers, full, screen) ? whole : free;
+}
+
 export interface ScrollBandReceipt {
   status: 'no-geometry' | 'overlay-cut' | 'clear' | 'unreachable' | 'too-small';
   band?: NonNullable<NativeNode['rect']>;
+}
+
+// The band when it can take a drag. A list covered whole still reports one, of height 0, as `overlay-cut`.
+export function sidewaysDragBand({ status, band }: ScrollBandReceipt): NativeNode['rect'] {
+  return band && status !== 'too-small' && !scrollBandTooSmall(band, 'horizontal')
+    ? band
+    : undefined;
 }
 
 export function containerBand(
@@ -2871,19 +3040,11 @@ export function scrollUntilBand(
     return undefined;
   }
   const { container, band, inferredCut } = start;
-  const receipt = containerBand(container, screen, band, false, leaveOut);
+  const drawn = withoutSheetPaint(target, screen);
+  const receipt = containerBand(container, drawn, band, false, leaveOut);
   observe?.({ ...receipt, status: inferredCut ? 'overlay-cut' : receipt.status });
   return receipt.band;
 }
-
-// Number noise allowed when one frame must hold another whole.
-const HOLDS_SLACK = 0.01;
-const holds = (outer: NativeNode['rect'], inner: Rect): boolean =>
-  !!outer &&
-  outer.x <= inner.x + HOLDS_SLACK &&
-  outer.y <= inner.y + HOLDS_SLACK &&
-  outer.x + outer.width >= inner.x + inner.width - HOLDS_SLACK &&
-  outer.y + outer.height >= inner.y + inner.height - HOLDS_SLACK;
 
 // Plain layers on a list's band, by native facts only: views outside the list's lineage, not windows,
 // of native type Other or Toolbar, holding the whole band, under which every view anywhere is again
@@ -3117,13 +3278,7 @@ function textIdentities(quoted: string, screen: Screen): number {
 
 // The single elements whose own text is the quoted text.
 function equalTextCarriers(quoted: string, screen: Screen): Element[] {
-  const carriers = literalTextProjection(screen).elements.filter(
-    (e) =>
-      contributesLiteralText(e) &&
-      (e.kind === 'input' && e.value !== undefined
-        ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
-        : e.label) === quoted,
-  );
+  const carriers = literalCarriers(screen, quoted, 'equals');
   return [...new Set(carriers.flatMap((carrier) => wordsOnBar(carrier, screen)))];
 }
 
@@ -3723,9 +3878,155 @@ export function judgeCheck(
   // One read cannot pass an absence check: its pass needs the walker's settled reads of the intended screen.
   if (check.absent)
     return absenceEvidence(screen, check.text).verdict === 'present' ? 'fail' : 'unsure';
-  return check.literal
-    ? literalEvidence(screen, check.text, 'contains').verdict
-    : checkVerdict(checkQuestion(check), answer);
+  if (!check.literal) return checkVerdict(checkQuestion(check), answer);
+  const { verdict } = literalEvidence(screen, check.text, 'contains');
+  if (verdict !== 'pass' || !checkHiddenBy(check.text, screen)) return verdict;
+  return screen.unresolvedText?.some((line) => line.includes(check.text)) ? 'unsure' : 'fail';
+}
+
+// A text under a view is still on the screen, so an absence check never asks this.
+function checkHiddenBy(text: string, screen: Screen): Element | undefined {
+  const carriers = literalCarriers(screen, text);
+  const covers = carriers.map((e) => hiddenBy(e, screen));
+  return covers.every(Boolean) ? covers[0] : undefined;
+}
+
+// What Android's picture of the list's words adds to a quoted Wait, a literal check or a Scroll until.
+export interface PictureRule {
+  // Each view only a picture can judge whose answer the line needs, with its list.
+  doubts(screen: Screen): ListView[];
+  // The view a picture shows in the line's way; undefined when the line's answer is the same without the picture.
+  hidden(screen: Screen): Element | undefined;
+  // Scroll until: such a view that leaves no room for a drag on its list. `short` is that of the step's last drag.
+  blocks?(screen: Screen, short?: boolean): Element | undefined;
+}
+
+// The part idInView reads of an element longer than its visible area; undefined for any other element.
+const partInView = (element: Element): Rect | undefined =>
+  element.offscreen ? oversizedView(element)?.shown : undefined;
+
+const doubtsOver = (carriers: readonly Element[], screen: Screen): ListView[] =>
+  carriers.flatMap((carrier) => {
+    const list = nearestList(carrier);
+    return list
+      ? viewsInDoubt(list, screen)
+          .filter((view) => viewHolds(view, carrier, partInView(carrier)))
+          .map((view): ListView => [list, view])
+      : [];
+  });
+
+// The one place that says when a picture can change a line's answer: today's rule passes it and the picture does not.
+function presenceRule(
+  passes: (screen: Screen) => boolean,
+  carriersOn: (screen: Screen) => Element[],
+): PictureRule {
+  return {
+    doubts: (screen) =>
+      passes(withoutPaint(screen)) ? doubtsOver(carriersOn(screen), screen) : [],
+    hidden: (screen) =>
+      passes(screen) || !passes(withoutPaint(screen))
+        ? undefined
+        : carriersOn(screen)
+            .map((carrier) => hiddenBy(carrier, screen, partInView(carrier)))
+            .find(Boolean),
+  };
+}
+
+export const checkPictureRule = (check: Check): PictureRule =>
+  presenceRule(
+    (screen) => judgeCheck(check, screen) === 'pass',
+    (screen) => literalCarriers(screen, check.text),
+  );
+
+// A target that is refused, such as one several views carry, is no pass, and no picture changes that.
+function settles(passes: () => boolean): boolean {
+  try {
+    return passes();
+  } catch (error) {
+    if (error instanceof ResolutionError) return false;
+    throw error;
+  }
+}
+
+export function waitPictureRule(target: Target): PictureRule {
+  const quoted = target.quoted!;
+  return presenceRule(
+    (screen) =>
+      settles(
+        () => targetEvidence(target, screen) === 'pass' || hiddenInputPresence(target, screen),
+      ),
+    (screen) => [
+      ...(target.exact === 'text'
+        ? []
+        : idIdentities(quoted, screen).map(({ element }) => element)),
+      ...(target.exact === 'id' ? [] : literalCarriers(screen, quoted, 'equals')),
+    ],
+  );
+}
+
+/**
+ * A Wait whose words a reading right after the Tap listed under views in doubt. That reading had no picture, so once the
+ * words are gone a later picture tells whether the list shows through those views.
+ */
+export function afterTapPictureRule(rule: PictureRule, sighting: EarlySighting): PictureRule {
+  return {
+    ...rule,
+    doubts: (screen) => {
+      const doubts = rule.doubts(screen);
+      if (doubts.length) return doubts;
+      return viewsNow(sighting, screen).filter((pair) => pair !== undefined);
+    },
+  };
+}
+
+export function scrollPictureRule(target: Target, direction: ScrollDirection): PictureRule {
+  const listOn = (screen: Screen): Element | undefined => {
+    if (scrollAxis(direction) === 'vertical') return scrollUntilContainer(target, screen);
+    const owner = horizontalScrollOwner(target, screen);
+    return typeof owner === 'string' ? undefined : owner;
+  };
+  const reached = (screen: Screen) => settles(() => scrollUntilEvidence(target, screen) === 'pass');
+  const blocks = (screen: Screen, short?: boolean) => {
+    if (direction === 'up' || direction === 'down')
+      return nextUntilDrag(target, screen, direction, short).blockedBy;
+    const bare = withoutPaint(screen);
+    const list = listOn(bare);
+    const takesDrag = (read: Screen) =>
+      list && sidewaysDragBand(sidewaysUntilBand(target, list, read, direction));
+    return list && !takesDrag(screen) && takesDrag(bare)
+      ? coversByPicture(list, screen)[0]
+      : undefined;
+  };
+  return {
+    blocks,
+    doubts: (screen) => {
+      const bare = withoutPaint(screen);
+      const matches = exactIdentities(screen, target, 'scroll');
+      const lists = [listOn(bare), ...matches.map(({ element }) => nearestList(element))];
+      return [...new Set(lists)].flatMap((list) => {
+        const frame = list && elementFrame(list);
+        if (!list || !frame) return [];
+        const counted = frontOverlayFrames(list, frame, bare).map(({ element }) => element);
+        return viewsInDoubt(list, screen)
+          .filter((view) => !counted.includes(view))
+          .map((view): ListView => [list, view]);
+      });
+    },
+    hidden: (screen) => {
+      const over = blocks(screen);
+      if (over || !reached(withoutPaint(screen)) || reached(screen)) return over;
+      return exactIdentities(screen, target, 'wait')
+        .map(({ element }) => hiddenBy(element, screen))
+        .find(Boolean);
+    },
+  };
+}
+
+// A view over a list in a failure's words, by testID or frame, never by label.
+export function coverWords(view: Element): string {
+  const id = shownIdentifier(view);
+  const { x, y, width, height } = elementFrame(view)!;
+  return id ? `testID ${id}` : `at ${[x, y, width, height].map(Math.round).join(',')}`;
 }
 
 export interface ScreenDecision {

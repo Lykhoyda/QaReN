@@ -2065,6 +2065,8 @@ async function dispatchNative(
     qaReadOnly?: boolean;
     includeToast?: boolean;
     presenceBudgetMs?: number;
+    /** Android: a QA snapshot that also tells which words the screen shows. */
+    textPaint?: boolean;
     skipSession?: boolean;
     platform?: 'ios' | 'android' | null;
     settle?: SettlePerCallOpts;
@@ -2349,6 +2351,7 @@ async function dispatchNative(
     android.qaReadOnly = opts.qaReadOnly;
     if (opts.includeToast) android.includeToast = true;
     if (android.platformPresence) android.presenceBudgetMs = opts.presenceBudgetMs;
+    if (opts.textPaint) android.textPaint = true;
     if ((android.command === 'type' || android.command === 'verifyInput') && opts.exactTarget) {
       const decorated = decorateExactTargetAndroid(android, opts.exactTarget);
       if (decorated) {

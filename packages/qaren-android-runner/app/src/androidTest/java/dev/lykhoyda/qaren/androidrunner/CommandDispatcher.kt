@@ -20,6 +20,7 @@ import android.util.Base64
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
@@ -240,6 +241,7 @@ class CommandDispatcher(
                         if (cmd.has("platformPresence")) cmd.getInt("presenceBudgetMs") else null,
                         includeToast = cmd.optBoolean("includeToast", false),
                         listedSince = listedSince,
+                        textPaint = cmd.optBoolean("textPaint", false),
                     )
                 }
             } else {
@@ -757,11 +759,13 @@ class CommandDispatcher(
     }
 
     // presenceBudgetMs: when set, the A11Y_PRESENCE_V2 pass runs after enumeration within that budget.
+    // textPaint: only the core knows whether the run withholds screenshots, so a read that does not ask takes none.
     private fun qaSnapshot(
         appPackage: String,
         presenceBudgetMs: Int?,
         includeToast: Boolean = false,
         listedSince: Long? = null,
+        textPaint: Boolean = false,
     ): JSONObject {
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
@@ -792,11 +796,14 @@ class CommandDispatcher(
             val fresh = presence?.requiresFreshGeneration == true
             val complete = !fresh && !sampleFailed && !exhausted && !assembled.truncated && assembled.droppedNodes == 0
             if (complete) publishBaseline(generation, assembled.nodes)
+            // A password field can be among the nodes an incomplete read lost.
+            val words = wordsShown(appPackage, windows, assembled.nodes, allowed = textPaint && complete)
             val nodes = JSONArray()
             if (!withheld) {
                 assembled.nodes.forEachIndexed { index, node ->
                     val json = qaNodeJson(node)
                     presence?.let { json.put("presence", it.node(index)) }
+                    words.painted[index]?.let { json.put("textPainted", it) }
                     nodes.put(json)
                 }
             }
@@ -822,10 +829,70 @@ class CommandDispatcher(
                             ?.let { put("focusedWindowId", it.id) }
                     }
                     presence?.let { put("presenceCapture", it.capture()) }
+                    words.missed?.let { put("paintMissed", it.wire) }
                 }
         } finally {
             if (Build.VERSION.SDK_INT < 33) handles?.forEach { it.recycle() }
         }
+    }
+
+    // QA_TEXT_PAINT_V1: which of the app's words the screen shows. The picture stays in this process's memory.
+    private fun wordsShown(
+        appPackage: String,
+        windows: List<QaHierarchy.RawWindow>,
+        nodes: List<QaHierarchy.QaNode>,
+        allowed: Boolean,
+    ): PaintedCover.Words {
+        val app = QaHierarchy.front(windows, appPackage) is QaHierarchy.Front.App
+        val layers = windows.associate { it.id to it.layer }
+        val again by lazy {
+            dropCachedNodes()
+            enumerateQa(appPackage, null)?.assembled?.nodes.orEmpty()
+        }
+        return PaintedCover.wordsShown(
+            nodes.map { node ->
+                PaintedCover.Node(
+                    // The synthetic root holds every window; below it each window is a tree of its own.
+                    parent = node.parentIndex?.takeIf { it != 0 },
+                    rect = node.rect,
+                    visible = node.visibleToUser,
+                    content = PaintedCover.contentOf(node.type, node.source?.text),
+                    whole = node.source?.whole ?: true,
+                    password = node.secure,
+                )
+            },
+            displayBounds(),
+            instrumentation.targetContext.resources.displayMetrics.density,
+            allowed = allowed && app,
+            inFront = { index ->
+                val own = layers[nodes[index].windowId]
+                windows.filter { own == null || it.layer > own }.map { it.bounds }
+            },
+            statusBar = ::statusBarPlace,
+            frameAfter = { index ->
+                val node = nodes[index]
+                again.getOrNull(index)
+                    ?.takeIf { it.type == node.type && it.identifier == node.identifier && it.label == node.label }
+                    ?.rect
+            },
+            capture = ::screenPixels,
+        )
+    }
+
+    // The window manager answers this from its own state, so it holds while System UI stands still and Android lists no
+    // window for its bar. Android 10 and earlier give insets only to a process with a window; they lay the bar out from
+    // this system size, which does not tell a hidden bar from a shown one.
+    internal fun statusBarPlace(): Int? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val manager = instrumentation.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            manager.maximumWindowMetrics.windowInsets.getInsets(WindowInsets.Type.statusBars()).top
+        } else {
+            val resources = instrumentation.context.resources
+            resources.getIdentifier("status_bar_height", "dimen", "android")
+                .takeIf { it != 0 }?.let(resources::getDimensionPixelSize)
+        }
+    } catch (e: RuntimeException) {
+        null
     }
 
     // Android refreshes a cached node only when the app sends an accessibility event for it. React Native
@@ -1168,7 +1235,15 @@ class CommandDispatcher(
             handle = handle,
             focused = node.isFocused,
             scrollable = node.isScrollable,
+            whole = wholeOnScreen(node, bounds),
         )
+    }
+
+    private fun wholeOnScreen(node: AccessibilityNodeInfo, onScreen: Rect): Boolean {
+        // The only size a node reports before its viewport clips it.
+        @Suppress("DEPRECATION")
+        val full = Rect().also { node.getBoundsInParent(it) }
+        return onScreen.width() >= full.width() - 1 && onScreen.height() >= full.height() - 1
     }
 
     private fun rawWindow(info: AccessibilityWindowInfo, packageName: String?): QaHierarchy.RawWindow {
@@ -1312,6 +1387,7 @@ class CommandDispatcher(
         if (node.focused) json.put("focused", true)
         if (node.textHandle) json.put("textHandle", true)
         if (node.identifierIsLabel) json.put("identifierIsLabel", true)
+        if (node.hasText && !node.editable) json.put("ownText", true)
         node.drawingOrder?.let { json.put("drawingOrder", it) }
         return json
     }
@@ -1765,22 +1841,18 @@ class CommandDispatcher(
         val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int?>>()
         stack.addLast(AccessibilityNodeInfo.obtain(root) to null)
         val onScreen = Rect()
-        val full = Rect()
         while (stack.isNotEmpty()) {
             val (node, parent) = stack.removeLast()
             val index = nodes.size
             if (node == target) targetIndex = index
             node.getBoundsInScreen(onScreen)
-            // The only size a node reports before its viewport clips it.
-            @Suppress("DEPRECATION")
-            node.getBoundsInParent(full)
             nodes.add(
                 PaintedCover.Node(
                     parent = parent,
                     rect = boundsOf(onScreen),
                     visible = node.isVisibleToUser,
                     content = PaintedCover.contentOf(node.className?.toString(), node.text?.toString()),
-                    whole = onScreen.width() >= full.width() - 1 && onScreen.height() >= full.height() - 1,
+                    whole = wholeOnScreen(node, onScreen),
                 ),
             )
             identifiers.add(node.viewIdResourceName)

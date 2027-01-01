@@ -5,6 +5,8 @@
 package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -204,11 +206,98 @@ class QaHierarchyInstrumentedTest {
         return pictures
     }
 
-    private fun launchPaintOrderFixture() {
+    // What the runner leaves out of its answers where Android lists no window for the bar.
+    @Test
+    fun theStatusBarsPlaceIsTheFrameOfItsListedWindow() =
+        assertEquals(qaSnapshot().getInt("statusBarBottom"), dispatcher.statusBarPlace())
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.R)
+    fun anAppThatHidesTheStatusBarHasNoPlaceForIt() {
+        launchPaintOrderFixture(QaHierarchyFixtureActivity.FULL_SCREEN)
+        awaitState("the status bar to leave the window list") { !qaSnapshot().has("statusBarBottom") }
+        assertEquals(0, dispatcher.statusBarPlace())
+    }
+
+    // "Under the sheet" shares its place with a picture, which could have painted what is there. Android's button style
+    // paints and lists a button's text in capitals.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aReadThatAsksTellsTheWordsUnderASheetFromThoseOnScreen() {
+        launchPaintOrderFixture()
+        assertEquals(
+            mapOf(
+                "Under the button" to false,
+                QaHierarchyFixtureActivity.COVERED_INPUT_TEXT to false,
+                "Spring campaign" to true,
+                "SEE THE OFFER" to true,
+                "UNDER THE LAYER" to true,
+            ),
+            painted(paintSnapshot()),
+        )
+    }
+
+    // A raised tab has a description beside its text. The picture has a description only, and an input holds a value.
+    @Test
+    fun aReadTellsTextThatIsPaintedFromAccessibilityLabelsAndValues() {
+        launchPaintOrderFixture()
+        val read = snapshotNodes(qaSnapshot())
+        val own = read.filter { it.optBoolean("ownText") }.map { it.getString("label") }.toSet()
+        assertEquals(setOf("UNDER THE SHEET", "Under the button", "Spring campaign", "SEE THE OFFER", "UNDER THE LAYER"), own)
+    }
+
+    // A window marked secure is black in the picture: none of its words is there, and none of them is hidden.
+    @Test
+    fun theWordsOfASecureWindowHaveNoAnswer() {
+        launchPaintOrderFixture(QaHierarchyFixtureActivity.SECURE)
+        assertEquals(emptyMap<String, Boolean>(), painted(paintSnapshot()))
+    }
+
+    @Test
+    fun aReadThatDoesNotAskOrShowsAPasswordFieldTakesNoPicture() {
+        launchPaintOrderFixture()
+        assertEquals(0, countingPictures { assertEquals(emptyMap<String, Boolean>(), painted(qaSnapshot())) })
+        assertEquals(1, countingPictures { paintSnapshot() })
+        launchPaintOrderFixture(QaHierarchyFixtureActivity.PASSWORD)
+        val pictures = countingPictures {
+            val read = paintSnapshot()
+            assertTrue(node(read, QaHierarchyFixtureActivity.SHEET_INPUT_IDENTIFIER).getBoolean("secure"))
+            assertEquals(emptyMap<String, Boolean>(), painted(read))
+        }
+        assertEquals(0, pictures)
+    }
+
+    // The picture is blank where the rows were. Android announces no move here, as it need not in an app.
+    @Test
+    fun wordsThatMoveBeforeThePictureAreNotReportedMissing() {
+        val visit = CounterVisit()
+        val take = dispatcher.takeCoverScreenshot
+        dispatcher.takeCoverScreenshot = {
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_MOVE_ROWS, 0)
+            take()?.let { Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888) }?.apply { eraseColor(Color.WHITE) }
+        }
+        val read = try {
+            paintSnapshot()
+        } finally {
+            dispatcher.takeCoverScreenshot = take
+        }
+        assertEquals(emptyMap<String, Boolean>(), painted(read))
+        assertEquals("moved", read.getString("paintMissed"))
+    }
+
+    private fun paintSnapshot(): JSONObject =
+        dispatcher.dispatch(snapshotCommand(presence = false).put("textPaint", true)).getJSONObject("data")
+
+    private fun painted(snapshot: JSONObject): Map<String, Boolean> =
+        snapshotNodes(snapshot).filter { it.has("textPainted") }
+            .associate { it.getString("label") to it.getBoolean("textPainted") }
+
+    private fun launchPaintOrderFixture(option: String? = null) {
         val intent = Intent()
             .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra(QaHierarchyFixtureActivity.PAINT_ORDER, true)
+            .apply { option?.let { putExtra(it, true) } }
         instrumentation.targetContext.startActivity(intent)
         val shown = Until.hasObject(By.desc(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER))
         assertTrue(UiDevice.getInstance(instrumentation).wait(shown, 10_000))

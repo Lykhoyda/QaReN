@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {
+  resetActiveSessionInMemoryForTest,
+  setActiveSessionInMemoryForTest,
+} from '../../../dist/agent-device-wrapper.js';
 import { clearRefMap, refCenter } from '../../../dist/fast-runner-ref-map.js';
+import { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
 import {
   _setFetchForTest,
   _setRunnerStateForTest,
@@ -355,6 +360,100 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
     [undefined, 2, 0, undefined],
   );
   assert.equal(Object.hasOwn(nodes[3], 'clickable'), false);
+});
+
+// The words of an Android list decide whether a view lies over it, and only the runner sees the picture they come from.
+test('an Android device snapshot asks the runner for the paint of the words only when told to and keeps each answer', async (t) => {
+  clearRefMap();
+  _setAndroidRunnerStateForTest({
+    hostPort: 22089,
+    devicePort: 22089,
+    pid: process.pid,
+    deviceId: 'test-emulator',
+    bundleId: 'com.test',
+    startedAt: 'now',
+  });
+  setActiveSessionInMemoryForTest({
+    name: 'word-paint',
+    platform: 'android',
+    deviceId: 'test-emulator',
+    appId: 'com.test',
+    openedAt: 'now',
+  });
+  t.after(() => {
+    resetActiveSessionInMemoryForTest();
+    _setAndroidFetchForTest(globalThis.fetch);
+    _setAndroidRunnerStateForTest(null);
+    clearRefMap();
+  });
+  const requests: { command?: string; textPaint?: boolean }[] = [];
+  let paintMissed: unknown = 'moved';
+  _setAndroidFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health'))
+      return Response.json({
+        ok: true,
+        protocolVersion: RUNNER_PROTOCOL_VERSION,
+        runnerVersion: getPluginVersion(),
+        commands: REQUIRED_ANDROID_COMMANDS,
+        capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
+      });
+    requests.push(JSON.parse(String(init?.body)));
+    const word = (index: number, textPainted?: unknown, ownText?: unknown) => ({
+      index,
+      depth: 1,
+      parentIndex: 0,
+      type: 'android.widget.TextView',
+      label: `Row ${index}`,
+      visibleToUser: true,
+      rect: { x: 0, y: index * 100, width: 1080, height: 80 },
+      ...(textPainted === undefined ? {} : { textPainted }),
+      ...(ownText === undefined ? {} : { ownText }),
+    });
+    return Response.json({
+      ok: true,
+      data: {
+        nodes: [
+          {
+            index: 0,
+            depth: 0,
+            type: 'Application',
+            rect: { x: 0, y: 0, width: 1080, height: 2340 },
+          },
+          word(1, true, true),
+          word(2, false, 'true'),
+          word(3),
+          word(4, 'true'),
+        ],
+        paintMissed,
+        truncated: false,
+        normalizationDroppedNodes: 0,
+        snapshotGeneration: 1,
+        keyboardVisible: false,
+      },
+    });
+  });
+  const snapshot = createDeviceSnapshotHandler();
+  const read = async (textPaint?: boolean) =>
+    parseEnvelope(await snapshot({ action: 'snapshot', qaReadOnly: true, textPaint })).data as {
+      nodes: { textPainted?: boolean; ownText?: boolean }[];
+      paintMissed?: string;
+    };
+  const { nodes, paintMissed: reason } = await read(true);
+  assert.deepEqual(
+    nodes.map((node) => node.textPainted),
+    [undefined, true, false, undefined, undefined],
+  );
+  assert.deepEqual(
+    nodes.map((node) => node.ownText),
+    [undefined, true, undefined, undefined, undefined],
+  );
+  assert.equal(reason, 'moved');
+  paintMissed = 'a reason of a newer runner';
+  assert.equal((await read()).paintMissed, undefined);
+  assert.deepEqual(
+    requests.map((request) => request.textPaint),
+    [true, undefined],
+  );
 });
 
 test('runAndroid only carries an integral app-alert window index on the QA snapshot surface', async (t) => {

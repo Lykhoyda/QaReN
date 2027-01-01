@@ -109,7 +109,8 @@ export const isFixedPressRetryDetail = (detail: string): boolean => FIXED_PRESS_
 const nativeComplete = (screen: Screen): boolean =>
   (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete';
 
-const appFront = (screen: Screen): boolean =>
+/** Whether a read shows the app itself in front, with its whole native tree and no error screen. */
+export const appFront = (screen: Screen): boolean =>
   screen.front === 'app' && nativeComplete(screen) && !screen.devError && !screen.renderError;
 
 export function frameKey(element: Element): string | undefined {

@@ -6,6 +6,7 @@ import {
   elementFrame,
   elementViewport,
   elementWindowOrigin,
+  literalLine,
   type Element,
   type NativeNode,
   type Screen,
@@ -163,14 +164,14 @@ const joined = (lines: readonly ReadLine[]): string =>
       .join(''),
   );
 
-export function literalCarriers(screen: Screen, literal: string): Element[] {
+export function literalCarriers(
+  screen: Screen,
+  literal: string,
+  match: 'contains' | 'equals' = 'contains',
+): Element[] {
   return literalTextProjection(screen).elements.filter((element) => {
-    if (!contributesLiteralText(element)) return false;
-    const line =
-      element.kind === 'input' && element.value !== undefined
-        ? `${element.label ?? element.placeholder ?? element.testID ?? 'input'}: ${element.value}`
-        : element.label;
-    return !!line?.includes(literal);
+    const line = contributesLiteralText(element) ? literalLine(element) : undefined;
+    return match === 'contains' ? !!line?.includes(literal) : line === literal;
   });
 }
 
