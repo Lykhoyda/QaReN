@@ -4700,7 +4700,6 @@ async function walkBlockScoped(
       drawnText?: 'cut';
       // A view hides the list: nothing tells whether the target is in it.
       listCovered?: boolean;
-      // The step stopped at the app's own alert.
       openAlert?: true;
     },
   ): WalkOutcome => {
@@ -9189,12 +9188,8 @@ async function walkBlockScoped(
             reason: string,
             { cover, openAlert }: { cover?: ListCover; openAlert?: true } = {},
           ): Promise<WalkOutcome> => {
-            // After a sent drag a walk cannot start over, so the alert is the cause, not the stored selector.
-            if (
-              replayMiss &&
-              !(openAlert && attempts > 0) &&
-              (!cover || (replay && !mutationStarted))
-            ) {
+            // Only a replay that sent nothing can start over; otherwise a cover or alert is the cause.
+            if (replayMiss && (!(cover || openAlert) || (replay && !mutationStarted))) {
               if (cover) sequence.coverWaited = { operation: operationFor(item.line), by: cover };
               throw replayMiss;
             }
@@ -9295,7 +9290,8 @@ async function walkBlockScoped(
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            // A drag outside the alert's scrolling area lands as a press on whatever the alert has there.
+            // A drag that starts and ends on one button presses it. Where a finger lands in a still
+            // area is not predicted, so only a drag in a scrolling area of the alert is sent.
             if (deps.platform === 'android' && appAlertProven(observation.screen)) {
               const area = sideways
                 ? ownerNow(observation.screen)
@@ -9304,7 +9300,12 @@ async function walkBlockScoped(
                 typeof area === 'string' ? undefined : area,
                 observation.screen,
               );
-              if (at !== 'scrolls') return await unreached(APP_ALERT_SEEN, { openAlert: true });
+              // Awaited only for a stored selector's miss, which the catch re-walks. Unresolved text
+              // stays out of its recovery, which could dismiss what is in front and pass on a retry.
+              if (at !== 'scrolls') {
+                const stopped = unreached(APP_ALERT_SEEN, { openAlert: true });
+                return replayMiss ? await stopped : stopped;
+              }
             }
             const cover = look?.rule.blocks?.(observation.screen, lastDrag?.short);
             if (look && cover) {
@@ -9360,8 +9361,10 @@ async function walkBlockScoped(
               continue;
             }
             next ??= await nextDrag(cover);
-            // Without the await, a miss that unreached throws would skip the catch that re-walks the line.
-            if (typeof next === 'string') return await unreached(next);
+            if (typeof next === 'string') {
+              const stopped = unreached(next);
+              return replayMiss ? await stopped : stopped;
+            }
             const { direction, distance, within, short } = next;
             const row = sideways && next.list;
             let endAtRest: EndAtRest = distance !== undefined;
@@ -10844,8 +10847,8 @@ async function walkBlockScoped(
                   ...receipt
                 } = plainBand;
                 scrollBands.set(item.line, receipt);
-                // A drag in a still area of the app's own alert presses the button it starts on.
-                // An area without a button, such as the message, has none to press.
+                // A drag that starts and ends on one button of the app's own alert presses it. A still
+                // area holding a button is refused whole; one without, such as the message, has none.
                 if (
                   deps.platform === 'android' &&
                   plainBand.container &&

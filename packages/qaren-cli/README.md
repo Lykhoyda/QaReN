@@ -1379,11 +1379,14 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
-A `Scroll ... until` line sends no drag while such an alert is in front, because
-a drag there can press one of its buttons. It fails with the same subreason and
+A `Scroll ... until` line whose target is already on screen passes without a
+drag. Otherwise it sends no drag while such an alert is in front, because a drag
+there can press one of its buttons. It fails with the same subreason and
 `failure.seen`, and suggests answering the alert in a step before it. The one
 exception is a list inside the alert that can scroll: when that is the area the
-drag would use, it is scrolled. A plain `Scroll down` or `Scroll up` stops the
+drag would use, it is scrolled. The alert is looked at before each drag: when an
+alert takes away a list the line had already dragged, the line refuses
+`SCROLL_NAVIGATED` instead. A plain `Scroll down` or `Scroll up` stops the
 same way when the area it would drag lies in the alert, cannot scroll and holds
 a button. A custom dialog or a `Modal` is not recognised
 as such an alert.
@@ -9240,8 +9243,10 @@ the block from that line; earlier completed steps are kept. The exception is the
 run's first Tap on Android when its stored identity is absent from a launch screen
 that shows neither it nor the authored text: that step waits for its stored
 identity, as [Step recovery](#step-recovery) describes, and re-walks only to start the
-[saved login](#late-login-screens). A stored wait or
-scroll-until that looks for its identity first polls its full budget; the re-walk follows only if the identity
+[saved login](#late-login-screens). A stored wait that looks for its identity
+first polls its full budget and such a scroll-until first uses its drags; a
+scroll-until that stops sooner, such as at an app's alert or a sideways list it
+cannot drag, ends there. The re-walk follows only if the identity
 never appears and the step has not authorized a mutation. Once that step authorizes
 a mutation, its selector failure is terminal; recovered selector misses follow
 [Step recovery](#step-recovery). On PASS only the commands under that

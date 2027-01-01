@@ -1,5 +1,5 @@
 // Intent: on Android, neither Scroll until nor a plain Scroll presses a button of the app's own
-// open alert, which a drag over that alert does outside a list.
+// open alert. A drag that starts and ends on one button presses it.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { runPlan, type BlockStore } from '../../../dist/qa/walker.js';
-import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import type { Judge } from '../../../dist/qa/jev.js';
+import { replayBlock, runPlan, walkBlock, type BlockStore } from '../../../dist/qa/walker.js';
+import { choice, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const { page, alert, after } = JSON.parse(
   readFileSync(
@@ -18,21 +19,24 @@ const { page, alert, after } = JSON.parse(
   ),
 );
 type Reply = typeof alert;
-const long = JSON.parse(
+const { alert: long, after: longAfter } = JSON.parse(
   readFileSync(
     new URL('../../fixtures/android-app-alert/keep-which-copy.json', import.meta.url),
     'utf8',
   ),
-).alert;
+);
 
 const SEEN = 'a native alert from the app is in front';
 const NEXT = 'Answer the alert in a step before this Scroll, such as a Tap on one of its buttons.';
 const MISSING = '1. Scroll down until "The draft will be deleted."';
 
-function read(reply: Reply) {
+// With `presence`, the reply also carries the complete platform presence a model-read line needs.
+function read(reply: Reply, presence = false) {
+  const appId = 'com.rndevagent.testapp';
   return captureScreen({
-    appId: 'com.rndevagent.testapp',
-    native: async () => ({
+    appId,
+    platformPresence: presence,
+    native: async (budget) => ({
       ...structuredClone(reply),
       snapshotVerdict: {
         state: 'ok',
@@ -40,6 +44,38 @@ function read(reply: Reply) {
         nodeCount: reply.nodes.length,
         reasons: [],
       },
+      ...(presence
+        ? {
+            nodes: reply.nodes.map(
+              (node: { index: number; depth: number; label?: string; enabled?: boolean }) => ({
+                ...node,
+                enabled: node.enabled ?? true,
+                presence: {
+                  captureId: 'generation-one',
+                  generation: 1,
+                  nodeIndex: node.index,
+                  status: node.depth < 2 ? 'unknown' : 'observed',
+                  labelSource: node.label ? 'direct' : 'none',
+                  ...(node.depth < 2 ? {} : { observedUptimeMs: 120 }),
+                },
+              }),
+            ),
+            snapshotGeneration: 1,
+            presenceCapture: {
+              version: 2,
+              source: 'android-a11y-live',
+              enumeration: 'app-windows',
+              captureId: 'generation-one',
+              appId,
+              generation: 1,
+              startedUptimeMs: 100,
+              endedUptimeMs: 150,
+              appliedBudgetMs: budget,
+              pointScale: 1,
+              complete: true,
+            },
+          }
+        : {}),
     }),
     react: async () => ({
       verdict: { state: 'ok', path: 'interactive', complete: true },
@@ -49,25 +85,67 @@ function read(reply: Reply) {
   });
 }
 
-// The app shows `replies` in turn: only a sent drag or press moves it to the next one.
-async function run(line: string, replies: Reply[], store?: BlockStore) {
+const noModel = () => scriptedJudge(() => assert.fail('quoted lines need no model'));
+type Area = { x: number; y: number; width: number; height: number };
+
+// The app shows `replies` in turn: only a sent drag or press moves it to the next one. The first
+// `refused` drags fail before they are sent, while the app moves on by itself.
+async function run(
+  line: string,
+  replies: Reply[],
+  { store, judge = noModel(), refused = 0 }: Options = {},
+) {
   let at = 0;
-  const fixture = walker(
-    [],
-    scriptedJudge(() => assert.fail('quoted lines need no model')),
-  );
+  const fixture = walker([], judge);
+  const drags: Area[] = [];
+  const advance = () => {
+    at = Math.min(at + 1, replies.length - 1);
+  };
   const move = async (what: string) => {
     fixture.actions.push(what);
-    at = Math.min(at + 1, replies.length - 1);
+    advance();
     return { ok: true, proven: true };
   };
   fixture.deps.platform = 'android';
-  fixture.deps.presenceUnavailable = true;
-  fixture.deps.captureScreen = () => read(replies[at]);
-  fixture.deps.scroll = (direction) => move(`scroll ${direction}`);
+  fixture.deps.captureScreen = (input) => read(replies[at], input?.platformPresence === true);
+  fixture.deps.scroll = async (direction, context, _distance, within) => {
+    if (refused > 0) {
+      refused -= 1;
+      advance();
+      return { ok: false, proven: false, error: 'SCROLL_BAND_TOO_SMALL' };
+    }
+    context.authorize();
+    drags.push(within as Area);
+    return move(`scroll ${direction}`);
+  };
   fixture.deps.press = () => move('press');
   const result = await runPlan(parsePlan(line).blocks!, fixture.deps, [], store);
-  return { result, actions: fixture.actions };
+  const rows = result.steps.map((row) => row.outcome);
+  return { result, actions: fixture.actions, drags, rows };
+}
+type Options = { store?: BlockStore; judge?: Judge; refused?: number };
+
+// The recorded page as the app's window, with the recorded alert's window in front of it.
+function over(base: Reply, front: Reply = alert): Reply {
+  const shift = base.nodes.length - 1;
+  const window = front.nodes.slice(1).map((node: { index: number; parentIndex: number }) => ({
+    ...node,
+    ref: `@e${node.index + shift}`,
+    index: node.index + shift,
+    parentIndex: node.index === 1 ? 0 : node.parentIndex + shift,
+  }));
+  return { ...front, nodes: [...base.nodes, ...window], appAlertWindowIndex: base.nodes.length };
+}
+
+// Where a recorded view lies, and that every drag stayed inside it.
+const areaOf = (reply: Reply, index: string): Area =>
+  reply.nodes.find((node: { index: number }) => String(node.index) === index).rect;
+function assertWithin(drags: Area[], area: Area) {
+  for (const drag of drags)
+    assert.ok(
+      drag.y >= area.y && drag.y + drag.height <= area.y + area.height,
+      JSON.stringify({ drag, area }),
+    );
 }
 
 // The recorded page as one that has no scroll area. A drag on it leaves no list that could go
@@ -130,9 +208,110 @@ test('a Tap that answers the alert lets the next Scroll until drag', async () =>
 });
 
 test("a scrollable button area of the app's alert is still scrolled", async () => {
-  const { result, actions } = await run('1. Scroll down until "Keep a third copy"', [long]);
+  const { result, actions, drags } = await run('1. Scroll down until "Keep a third copy"', [long]);
   assert.deepEqual(actions, Array(6).fill('scroll down'), JSON.stringify(result));
   assert.match(String(result.failure?.seen), /did not come into view after 6 scrolls/);
+  assertWithin(drags, areaOf(long, BUTTON_AREA));
+});
+
+test("one drag in the alert's button area brings its third button into view", async () => {
+  const third = longAfter.nodes.find((node: { identifier?: string }) =>
+    node.identifier?.endsWith('button3'),
+  ).label;
+  const { result, actions, drags } = await run(`1. Scroll down until "${third}"`, [
+    long,
+    longAfter,
+  ]);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(actions, ['scroll down']);
+  assertWithin(drags, areaOf(long, BUTTON_AREA));
+});
+
+// Only the message scrolls: the drag would use the still buttons, so none goes out. Without the
+// mark the same step drags those buttons, not the message.
+test('a message that scrolls does not let a drag over still buttons through', async () => {
+  const line = '1. Scroll down until "Keep a third copy"';
+  const stopped = await run(line, [stillAreas(BUTTON_AREA)]);
+  assert.deepEqual(stopped.actions, [], JSON.stringify(stopped.result));
+  assertAlert(stopped.result);
+  const { appAlertWindowIndex: _mark, ...unmarked } = stillAreas(BUTTON_AREA);
+  const sent = await run(line, [unmarked]);
+  assert.deepEqual(sent.actions, Array(6).fill('scroll down'), JSON.stringify(sent.result));
+  assertWithin(sent.drags, areaOf(long, BUTTON_AREA));
+});
+
+test('words listed further down the page behind the alert get no drag', async () => {
+  const { result, actions } = await run('1. Scroll down until "Listed further down"', [over(page)]);
+  assert.deepEqual(actions, [], JSON.stringify(result));
+  assertAlert(result);
+});
+
+// The recorded page with a row of chips that scrolls sideways.
+const chipRow: Reply = (() => {
+  const index = page.nodes.length;
+  const view = (offset: number, parentIndex: number, type: string, rect: Area, more = {}) => ({
+    ...page.nodes[27],
+    ref: `@e${index + offset}`,
+    index: index + offset,
+    parentIndex,
+    type,
+    identifier: `chip-${offset}`,
+    label: offset ? `Chip ${offset}` : '',
+    rect,
+    ...more,
+  });
+  const row = { x: 0, y: 2000, width: 1080, height: 120 };
+  return {
+    ...page,
+    nodes: [
+      ...page.nodes,
+      view(0, 24, 'android.widget.HorizontalScrollView', row, {
+        scrollable: true,
+        clickable: false,
+      }),
+      view(1, index, 'android.widget.Button', { ...row, x: 20, width: 400 }),
+      view(2, index, 'android.widget.Button', { ...row, x: 440, width: 400 }),
+    ],
+  };
+})();
+
+test('a sideways list behind the alert gets no drag', async () => {
+  const line = '1. Scroll right until "Chip 9"';
+  const open = await run(line, [chipRow]);
+  assert.equal(open.actions[0], 'scroll right', JSON.stringify(open.result));
+  const { result, actions } = await run(line, [over(chipRow)]);
+  assert.deepEqual(actions, [], JSON.stringify(result));
+  assertAlert(result);
+});
+
+test('an unquoted Scroll until judged absent sends no drag and names the alert', async () => {
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(
+      Object.entries(questions).map(([key, question]) => [
+        key,
+        question.type === 'noul' ? { type: 'noul', noul: 0.01 } : choice(question, 'none'),
+      ]),
+    ),
+  );
+  const { result, actions } = await run('1. Scroll down until the delete warning', [alert], {
+    judge,
+  });
+  assert.deepEqual(actions, [], JSON.stringify(result));
+  assert.ok(judge.requests.length > 0);
+  assertAlert(result);
+});
+
+test('a plain Scroll of the page behind the alert still drags the page', async () => {
+  const { result, actions, drags } = await run('1. Scroll down', [over(page)]);
+  assert.equal(actions[0], 'scroll down', JSON.stringify(result));
+  assert.ok(drags[0].height > alert.nodes[1].rect.height, JSON.stringify(drags));
+});
+
+// The list the step had dragged is gone from the read, which is refused before the alert is looked at.
+test('a page list that the alert takes away after a drag refuses as navigated', async () => {
+  const { result, actions } = await run(MISSING, [page, alert]);
+  assert.deepEqual(actions, ['scroll down']);
+  assert.match(JSON.stringify(result), /SCROLL_NAVIGATED/);
 });
 
 test('without the alert mark the drag goes out', async () => {
@@ -180,14 +359,16 @@ const BUTTON_AREA = '16';
 
 // A plain Scroll drags the largest area: here the message, which holds no button to press.
 test('a plain Scroll over a message that cannot scroll is still sent', async () => {
-  const { actions } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA, BUTTON_AREA)]);
+  const { actions, drags } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA, BUTTON_AREA)]);
   assert.equal(actions[0], 'scroll down');
+  assertWithin(drags, areaOf(long, MESSAGE_AREA));
 });
 
 // With only the buttons scrollable, the drag moves to their area.
 test("a plain Scroll over a scrollable button area of the app's alert is still sent", async () => {
-  const { actions } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA)]);
+  const { actions, drags } = await run('1. Scroll down', [stillAreas(MESSAGE_AREA)]);
   assert.equal(actions[0], 'scroll down');
+  assertWithin(drags, areaOf(long, BUTTON_AREA));
 });
 
 // The alert with its title under another testID, as after an app update.
@@ -200,43 +381,133 @@ const retitled = (label?: string): Reply => ({
   ),
 });
 
-async function replay(replies: Reply[]) {
+// A store holding what one passing run on `first` saved for `line`.
+async function saved(line: string, first: Reply) {
   const appRoot = mkdtempSync(join(tmpdir(), 'qaren-alert-scroll-'));
   mkdirSync(join(appRoot, '.qaren'));
-  const store = {
-    appRoot,
-    platform: 'android' as const,
-    appId: 'com.rndevagent.testapp',
-  };
-  const line = '1. Scroll down until "Send this draft?"';
+  const store = { appRoot, platform: 'android' as const, appId: 'com.rndevagent.testapp' };
   const file = join(appRoot, '.qaren', 'actions', `${parsePlan(line).blocks![0].slug}.yaml`);
-  const saved = await run(line, [alert], store);
-  assert.equal(saved.result.verdict, 'PASS', JSON.stringify(saved.result));
+  const { result } = await run(line, [first], { store });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  return { appRoot, store, file };
+}
+
+async function replay(
+  replies: Reply[],
+  {
+    line = '1. Scroll down until "Send this draft?"',
+    first = alert,
+    stored = /alert_title/,
+    refused = 0,
+  } = {},
+) {
+  const { appRoot, store, file } = await saved(line, first);
   const before = readFileSync(file, 'utf8');
-  assert.match(before, /alert_title/);
-  const replayed = await run(line, replies, store);
+  assert.match(before, stored);
+  const replayed = await run(line, replies, { store, refused });
   const now = readFileSync(file, 'utf8');
   rmSync(appRoot, { recursive: true, force: true });
   return { ...replayed, before, now };
 }
 
 test('a saved step whose testID is gone is walked again and passes on the words', async () => {
-  const { result, actions, now } = await replay([retitled(), after]);
+  const { result, actions, now, rows } = await replay([retitled(), after]);
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.deepEqual(actions, []);
+  assert.deepEqual(rows, ['retry', 'pass']);
   assert.match(now, /dialog_heading/);
 });
 
 test('a saved step walked again without its words names the alert and keeps its file', async () => {
-  const { result, actions, before, now } = await replay([retitled('Send later?'), after]);
+  const { result, actions, before, now, rows } = await replay([retitled('Send later?'), after]);
   assert.deepEqual(actions, [], JSON.stringify(result));
+  assert.deepEqual(rows, ['retry', 'fail']);
   assertAlert(result);
   assert.equal(now, before);
 });
 
-test('after a sent drag the alert is named, not the stored testID', async () => {
-  const { result, actions, before, now } = await replay([noList, retitled('Send later?')]);
-  assert.deepEqual(actions, ['scroll down'], JSON.stringify(result));
+test('a step saved by its text is walked again without its words and names the alert', async () => {
+  const unnamed: Reply = {
+    ...alert,
+    nodes: alert.nodes.map((node: { identifier?: string }) =>
+      node.identifier?.endsWith('alert_title') ? { ...node, identifier: '' } : node,
+    ),
+  };
+  const { result, actions, before, now, rows } = await replay([retitled('Send later?'), after], {
+    first: unnamed,
+    stored: /text: "Send this draft\?"/,
+  });
+  assert.deepEqual(actions, [], JSON.stringify(result));
+  assert.deepEqual(rows, ['retry', 'fail']);
   assertAlert(result);
   assert.equal(now, before);
+});
+
+test('a saved step that passes behind the alert is walked again and repaired', async () => {
+  const renamed: Reply = {
+    ...page,
+    nodes: page.nodes.map((node: { identifier?: string }) =>
+      node.identifier === 'qa-ea-draft-answer' ? { ...node, identifier: 'draft-state' } : node,
+    ),
+  };
+  const { result, actions, now } = await replay([over(renamed), after], {
+    line: '1. Scroll down until "Draft answer: none"',
+    first: page,
+    stored: /qa-ea-draft-answer/,
+  });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(actions, []);
+  assert.match(now, /draft-state/);
+});
+
+test('after a sent drag the alert is named, not the stored testID', async () => {
+  const { result, actions, before, now, rows } = await replay([noList, retitled('Send later?')]);
+  assert.deepEqual(actions, ['scroll down'], JSON.stringify(result));
+  assert.deepEqual(rows, ['fail']);
+  assertAlert(result);
+  assert.equal(now, before);
+});
+
+test('a drag refused before it was sent still lets the saved step be walked again', async () => {
+  const { result, actions, now, rows } = await replay([noList, retitled()], { refused: 1 });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(actions, []);
+  assert.deepEqual(rows, ['retry', 'pass']);
+  assert.match(now, /dialog_heading/);
+});
+
+// A saved login block acts on stored testIDs in a walk that cannot start over.
+test('a saved login whose testID is gone names the alert', async () => {
+  const fixture = walker([], noModel());
+  fixture.deps.platform = 'android';
+  fixture.deps.presenceUnavailable = true;
+  fixture.deps.captureScreen = () => read(alert);
+  const [block] = parsePlan('1. Scroll down until "The draft will be deleted."').blocks!;
+  const login = replayBlock(block, {
+    steps: [{ until: { id: 'login-heading' } }],
+  } as unknown as Parameters<typeof replayBlock>[1]);
+  const { failure } = await walkBlock(login, fixture.deps, 0, [], undefined, undefined, {
+    login: true,
+  });
+  assert.equal(failure?.subreason, 'app-alert-in-front', JSON.stringify(failure));
+});
+
+// Recovery would dismiss the prompt that follows and could then pass the step on a retry.
+test('unresolved words at an alert refuse without a recovery', async () => {
+  const fixture = walker([], noModel());
+  let reads = 0;
+  fixture.deps.platform = 'android';
+  fixture.deps.presenceUnavailable = true;
+  fixture.deps.hideDevMenu = async () => assert.fail('unexpected overlay action');
+  fixture.deps.captureScreen = async () => {
+    const screen = await read(alert);
+    reads += 1;
+    if (reads === 1) return Object.assign(screen, { unresolvedText: ['Offer'] });
+    return fixture.actions.length ? screen : Object.assign(screen, { front: 'dialog' as const });
+  };
+  await assert.rejects(
+    runPlan(parsePlan('1. Scroll down until "Offer"').blocks!, fixture.deps),
+    /VISIBILITY_UNSURE/,
+  );
+  assert.deepEqual(fixture.actions, []);
 });

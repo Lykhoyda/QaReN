@@ -407,10 +407,10 @@ test('an incomplete capture refuses with its own cause instead of failing the st
 
 // Intent: a saved sideways Scroll whose stored testID is gone is walked again from its plan line,
 // as other saved steps are.
-async function replayAfterRename(now: Screen) {
+async function replayAfterRename(platform: 'ios' | 'android', now: Screen, outsideId = 'chip-z') {
   const appRoot = mkdtempSync(joinPath(tmpdir(), 'qaren-sideways-'));
   mkdirSync(joinPath(appRoot, '.qaren'));
-  const store = { appRoot, platform: 'ios' as const, appId: 'com.example.app' };
+  const store = { appRoot, platform, appId: 'com.example.app' };
   const plan = parsePlan('1. Scroll right until "chip-z"').blocks!;
   const file = joinPath(appRoot, '.qaren', 'actions', `${plan[0].slug}.yaml`);
   const run = async (screen: Screen) => {
@@ -418,36 +418,78 @@ async function replayAfterRename(now: Screen) {
       [screen],
       scriptedJudge(() => assert.fail('quoted lines need no model')),
     );
+    f.deps.platform = platform;
     const result = await runPlan(plan, f.deps, [], store);
-    return { result, actions: f.actions };
+    return { result, actions: f.actions, rows: result.steps.map((row) => row.outcome) };
   };
-  const saved = await run(chipScreen(0, { sideways: false, outside: 'chip-z' }));
+  const saved = await run(chipScreen(0, { sideways: false, outside: 'chip-z', outsideId }));
   assert.equal(saved.result.verdict, 'PASS', JSON.stringify(saved.result));
   const before = readFileSync(file, 'utf8');
-  assert.match(before, /id: "chip-z"/);
+  assert.match(before, outsideId ? /id: "chip-z"/ : /text: "chip-z"/);
   const replayed = await run(now);
   const after = readFileSync(file, 'utf8');
   rmSync(appRoot, { recursive: true, force: true });
   return { ...replayed, before, after };
 }
 
-test('a saved sideways Scroll whose testID is gone is walked again and passes on the words', async () => {
-  const { result, actions, after } = await replayAfterRename(
-    chipScreen(0, { sideways: false, outside: 'chip-z', outsideId: 'renamed' }),
-  );
-  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
-  assert.deepEqual(actions, []);
-  assert.match(after, /id: "renamed"/);
-});
+for (const platform of ['ios', 'android'] as const) {
+  test(`a saved sideways Scroll whose testID is gone is walked again and passes on the words (${platform})`, async () => {
+    const { result, actions, after, rows } = await replayAfterRename(
+      platform,
+      chipScreen(0, { sideways: false, outside: 'chip-z', outsideId: 'renamed' }),
+    );
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+    assert.deepEqual(actions, []);
+    assert.deepEqual(rows, ['retry', 'pass']);
+    assert.match(after, /id: "renamed"/);
+  });
 
-test('a saved sideways Scroll walked again without its words fails on the screen, not the testID', async () => {
-  const { result, actions, before, after } = await replayAfterRename(
-    chipScreen(0, { sideways: false }),
+  for (const [saved, outsideId] of [
+    ['testID', 'chip-z'],
+    ['text', ''],
+  ]) {
+    test(`a sideways Scroll saved by ${saved} and walked again without its words fails on the screen (${platform})`, async () => {
+      const { result, actions, before, after, rows } = await replayAfterRename(
+        platform,
+        chipScreen(0, { sideways: false }),
+        outsideId,
+      );
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.match(reasonOf(result), /is not on screen/);
+      assert.deepEqual(actions, []);
+      assert.deepEqual(rows, ['retry', 'fail']);
+      assert.equal(after, before);
+    });
+  }
+}
+
+// Intent: a saved step's miss is the only new pass a sideways stop may add, so unresolved words
+// still refuse without a recovery that dismisses a later prompt and passes on a retry.
+test('unresolved words with no sideways list refuse without a recovery', async () => {
+  const f = walker(
+    [],
+    scriptedJudge(() => assert.fail('quoted lines need no model')),
   );
-  assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
-  assert.match(reasonOf(result), /is not on screen/);
-  assert.deepEqual(actions, []);
-  assert.equal(after, before);
+  const screen = chipScreen(0, { sideways: false });
+  let reads = 0;
+  let dismissed = false;
+  f.deps.hideDevMenu = async () => assert.fail('unexpected overlay action');
+  f.deps.dialog = async () => {
+    dismissed = true;
+    return { ok: true, proven: true };
+  };
+  f.deps.captureScreen = async () => {
+    reads += 1;
+    if (reads === 1) return { ...screen, unresolvedText: ['Offer'] };
+    return dismissed
+      ? chipScreen(0, { sideways: false, outside: 'Offer' })
+      : { ...screen, front: 'dialog' as const };
+  };
+  await assert.rejects(
+    runPlan(parsePlan('1. Scroll right until "Offer"').blocks!, f.deps),
+    /VISIBILITY_UNSURE/,
+  );
+  assert.equal(dismissed, false);
 });
 
 // A screen made of the app, its window and a full-screen page of `pageType`, then `nodes`, whose
