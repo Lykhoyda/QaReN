@@ -174,6 +174,70 @@ for (const direction of ['down', 'up']) {
   });
 }
 
+// An alert with a button list nested in a taller list, and a narrow view beside them that hides two
+// words of the inner list. The picture leaves the inner list no room on the plain read, but a full
+// drag starts beside the view, so the drag's band is the inner list's.
+function besideCover(scrolls: { outer: boolean; inner: boolean }): Reply {
+  const [application, window] = alert.nodes;
+  const full = { x: 0, y: 0, width: 1080, height: 2340 };
+  const node = (parentIndex: number, type: string, rect: Area, more: object = {}) => ({
+    type: `android.${type}`,
+    rect,
+    parentIndex,
+    visibleToUser: true,
+    hittable: true,
+    enabled: true,
+    clickable: false,
+    scrollable: false,
+    label: '',
+    identifier: '',
+    ...more,
+  });
+  const word = (label: string, x: number, y: number, painted: boolean) =>
+    node(
+      4,
+      painted ? 'widget.Button' : 'widget.TextView',
+      { x, y, width: 160, height: 80 },
+      {
+        label,
+        clickable: painted,
+        textPainted: painted,
+      },
+    );
+  const nodes = [
+    node(1, 'view.View', { x: 100, y: 1200, width: 200, height: 600 }, { drawingOrder: 2 }),
+    node(
+      1,
+      'widget.ScrollView',
+      { x: 100, y: 500, width: 880, height: 1300 },
+      {
+        scrollable: scrolls.outer,
+        drawingOrder: 1,
+      },
+    ),
+    node(3, 'widget.ScrollView', INNER, { scrollable: scrolls.inner }),
+    word('First copy', 120, 1250, false),
+    word('Second copy', 120, 1450, false),
+    word('KEEP DRAFT', 460, 1300, true),
+    word('SEND DRAFT', 460, 1650, true),
+  ].map((added, at) => ({ ...added, ref: `@e${at + 2}`, index: at + 2 }));
+  return { ...alert, nodes: [application, { ...window, rect: full }, ...nodes] };
+}
+const INNER = { x: 100, y: 1200, width: 880, height: 600 };
+
+test('a view beside the alert does not send the drag over an inner list that cannot scroll', async () => {
+  const { result, actions } = await run(MISSING, [besideCover({ outer: true, inner: false })]);
+  assert.deepEqual(actions, [], JSON.stringify(result));
+  assertAlert(result);
+});
+
+test('a view beside the alert still lets a scrollable inner list take the drag', async () => {
+  const { result, drags } = await run(MISSING, [besideCover({ outer: false, inner: true })]);
+  assert.ok(drags.length > 0, JSON.stringify(result));
+  assertWithin(drags, INNER);
+  assert.notEqual(result.failure?.subreason, 'app-alert-in-front');
+});
+
 test('a sideways Scroll until names the alert instead of a list it cannot see', async () => {
   const { result, actions } = await run('1. Scroll right until "Chip"', [alert]);
   assert.deepEqual(actions, []);

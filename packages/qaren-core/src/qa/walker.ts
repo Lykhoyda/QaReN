@@ -9297,9 +9297,19 @@ async function walkBlockScoped(
             // A drag that starts and ends on one button can press it. Where a finger lands in a still
             // area is not predicted, so only a drag in a scrolling area of the alert is sent.
             if (deps.platform === 'android' && appAlertProven(observation.screen)) {
+              // A picture of the alert can move a vertical drag's band to another list, so ask the
+              // list of the screen nextDrag cuts the band from.
               const area = sideways
                 ? ownerNow(observation.screen)
-                : scrollUntilContainer(item.until, observation.screen);
+                : scrollUntilContainer(
+                    item.until,
+                    nextUntilDrag(
+                      item.until,
+                      observation.screen,
+                      verticalScroll(item.direction),
+                      lastDrag?.short,
+                    ).room,
+                  );
               const at = areaAtAlert(
                 typeof area === 'string' ? undefined : area,
                 observation.screen,
