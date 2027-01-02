@@ -719,6 +719,25 @@ async function brieflyListed(
   );
   return { ledger, line: ledger.steps.at(-1)!.line, row: row(2), pictures };
 }
+// The asked rule: a Wait whose reads held its words only whole says nothing about a longer text, also when it
+// fails for another reason.
+test('a Wait for a whole text that a view hides does not say it read a longer one', async () => {
+  const { ledger, row } = await walkAfterTap({
+    android: true,
+    plan: '1. Wait for "Row 4" to appear',
+    after: () => screen('release cover'),
+    setup: (deps) => {
+      deps.captureScreen = async (read) => {
+        await deps.sleep(720);
+        return screen('release cover', read?.textPaint === true ? 'measured' : 'none');
+      };
+    },
+  });
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.match(ledger.failure!.seen, /is under a view that hides it/);
+  assert.doesNotMatch(JSON.stringify([ledger, row(1)]), /inside a longer text/);
+});
+
 const from =
   (start: number, moment: Moment) =>
   (age: number): Moment =>

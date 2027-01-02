@@ -413,6 +413,7 @@ import {
   type MediaLatch,
   concealsScreen,
   INPUT_SCREEN_TEXT_WITHHELD,
+  isPossibleInput,
   isPrivateInput,
   privateInputCause,
   MASK,
@@ -1142,6 +1143,8 @@ function keyboardState(...screens: Screen[]): KeyboardState {
 const movedKeyboard = ({ keyboard }: { keyboard: KeyboardState }): string =>
   keyboard === 'unknown' ? '' : ` (keyboard ${keyboard})`;
 
+const SIGHTING_SAID = '; a read showed the quoted words inside a longer text';
+
 type WalkRow = Omit<LedgerRow, 'reason'> & { reason?: Reason };
 type WalkFailure = Omit<LedgerFailure, 'seen'> & { seen: Reason };
 
@@ -1355,6 +1358,9 @@ export interface WalkSequence {
     selector: Selector | undefined;
     afterMs: number;
   };
+  // The lines of the plan's quoted Waits a read showed inside a longer text: a Wait may open the block after its
+  // Tap, and a re-walk keeps what the replay read.
+  partials?: Set<number>;
   // Authorized dispatches a top-level plan item made for its own action that reached or may have
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
   // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
@@ -2258,6 +2264,8 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
+      // Noted on arrival: a look for a cover may replace a read before the Wait judges it.
+      if (step?.kind === 'wait') seePartial(step, latest);
       // Not every read is one a step decides on, and any of them can tell that a view hid the words of an early reading.
       if (sequence.seenAfterTap) sightingOn(sequence.seenAfterTap.item, latest);
       const observation = {
@@ -2943,6 +2951,12 @@ async function walkBlockScoped(
         }
         // A view that these reads lose, and find again, may be another one.
         sightingOn(next, screen);
+        // Words the old screen already held inside a longer text are not a message the Tap brought.
+        if (
+          ![...old, screen].some(alertOpen) &&
+          old.every((o) => literalEvidence(o, quoted, 'contains').verdict !== 'pass')
+        )
+          seePartial(next, screen);
         // Words in an alert are not the page's message, and one open before the Tap may have covered the words.
         if (
           (!sequence.seenAfterTap || sequence.seenAfterTap.over.length) &&
@@ -4378,6 +4392,34 @@ async function walkBlockScoped(
   const withheldRows = new Map<number, NonNullable<LedgerRow['screenshotWithheld']>>();
   // Per line, what interruption recovery last decided; a dismissal stays on this line's later rows.
   const interruptions = new Map<number, InterruptionReceipt>();
+  // Notes a read of the app that shows a Wait's words inside a longer text, by the rule a check line passes on.
+  // A system prompt or an app alert shows its own words, not the app's. Saved logins and recovery steps number
+  // their own lines, so only the plan's walk notes anything.
+  const seePartial = (item: Item, screen: Screen): void => {
+    if (opts.origin !== 'plan' || item.kind !== 'wait') return;
+    if (screen.front !== 'app' || appAlertInFront(screen) || appAlertProven(screen)) return;
+    const target = item.declared ?? item.target;
+    const { quoted } = target;
+    if (quoted === undefined || target.exact === 'id') return;
+    // A read of the whole text is not one of a longer text, even where the keyboard or the screen edge hides it.
+    // A field's line, `label: value`, is no element's label, and `literalEvidence` leaves the keyboard's lines out.
+    const whole =
+      literalEvidence(screen, quoted, 'equals').verdict === 'pass' ||
+      (screen.paintedText ?? screen.visibleText).includes(quoted) ||
+      screen.labelText?.includes(quoted) === true ||
+      screen.elements.some((element) => element.label === quoted);
+    // An element with others listed inside may only copy or join their words, a field's among them.
+    const outer = new Set(screen.elements.flatMap(ancestorsOf));
+    const own = literalCarriers(screen, quoted).some((e) => !isPossibleInput(e) && !outer.has(e));
+    if (
+      whole ||
+      !own ||
+      literalEvidence(screen, quoted, 'contains').verdict !== 'pass' ||
+      screen.unresolvedText?.includes(quoted)
+    )
+      return;
+    (sequence.partials ??= new Set()).add(item.line);
+  };
   const emit = (row: WalkRow): void => {
     row = proveDraw(row);
     if (coverLook && row.line === coverLook.line && row.outcome !== 'retry') {
@@ -4989,6 +5031,15 @@ async function walkBlockScoped(
         }`,
       };
     }
+    if (appAlertMiss) reason = APP_ALERT_SEEN;
+    // A saved login's walk shares the plan's partial lines and numbers its own lines. A replay miss is no failure yet.
+    if (
+      !miss &&
+      opts.origin === 'plan' &&
+      item.kind === 'wait' &&
+      sequence.partials?.has(item.line)
+    )
+      reason = [...segments(reason), SIGHTING_SAID];
     const withheld = privacy.textWithheld(last);
     emit({
       ...row,
@@ -4997,11 +5048,7 @@ async function walkBlockScoped(
       ...(screenshot ? { screenshot } : {}),
       ...(options?.drawnText ? { drawnText: options.drawnText } : {}),
       outcome: miss ? 'retry' : 'fail',
-      reason: appAlertMiss
-        ? APP_ALERT_SEEN
-        : miss
-          ? [...segments(reason), '; re-walking from this line']
-          : reason,
+      reason: miss && !appAlertMiss ? [...segments(reason), '; re-walking from this line'] : reason,
     });
     const outcome: WalkOutcome = {
       block: { key: block.slug, outcome: 'fail', source: 'discovered' },
@@ -5012,7 +5059,7 @@ async function walkBlockScoped(
       failure: {
         step: item.line,
         seen: appAlertMiss
-          ? APP_ALERT_SEEN
+          ? reason
           : [
               ...segments(reason),
               '; last observed on screen: ',
@@ -6958,6 +7005,8 @@ async function walkBlockScoped(
       unread?.(error);
       return undefined;
     }
+    // A read made for this Wait like any poll of it, and it may be the only one that shows the words.
+    seePartial(item, fresh.screen);
     if (dialogOnly && fresh.screen.front !== 'dialog') return undefined;
     if (fresh.screen.front === 'dev-redbox') {
       // An overlay dismissal never spends the step's interruption recovery.
@@ -8658,6 +8707,8 @@ async function walkBlockScoped(
           }
           cached = undefined;
           const heldRead = observation;
+          // A held read was not made for this Wait, so nothing has noted it yet.
+          seePartial(item, observation.screen);
           if (look) observation = await lookAgain(look, deadline, observation);
           const heldDecision = observation === heldRead ? held?.decision : undefined;
           const probe = visibilityProbe(item, deadline);

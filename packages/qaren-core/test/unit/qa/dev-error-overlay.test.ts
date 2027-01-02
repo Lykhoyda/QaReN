@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { runPlan } from '../../../dist/qa/walker.js';
-import { devErrorOverlay, frontFromSurface } from '../../../dist/qa/screen.js';
+import { devErrorOverlay, frontFromSurface, join } from '../../../dist/qa/screen.js';
 import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
 import { nativeDevOverlayObservation } from '../../../dist/qa/capture.js';
 import { DEV_ERROR_DISMISSALS } from '../../../dist/qa/walker.js';
@@ -384,6 +384,44 @@ test('a RedBox at 14s cannot restart a 15s wait and accept a target at 20s', asy
   assert.equal(result.verdict, 'FAIL');
   assert.ok(clock <= 15_000);
   assert.deepEqual(f.actions, ['press @dismiss']);
+});
+
+// The asked rule: the failure says only what one read showed, so a whole text that only the read after Dismiss
+// held makes no claim of it false.
+test('a Wait says a read showed its words inside a longer text, whatever the read after Dismiss held', async () => {
+  const f = app(overlay());
+  // Joined from native nodes: only a joined read says which elements give the screen its text.
+  const longer = join(
+    tree([{ type: 'StaticText', label: 'Settings updated', rect: rect(16, 120, 220, 24) }]),
+    [],
+  );
+  longer.coverage = { native: 'complete', react: 'complete' };
+  let dismissed = false;
+  const afterDismiss: Screen[] = [];
+  let clock = 0;
+  f.deps.now = () => clock;
+  f.deps.sleep = async (ms) => {
+    clock += ms;
+  };
+  f.deps.captureScreen = async () => {
+    clock += 100;
+    if (!dismissed) return overlay();
+    const read = afterDismiss.length ? longer : home();
+    afterDismiss.push(read);
+    return read;
+  };
+  f.deps.press = async (_ref, context) => {
+    context!.authorize();
+    dismissed = true;
+    return { ok: true, executed: true };
+  };
+  const result = await runPlan(parsePlan('1. Wait for "Settings"').blocks!, f.deps);
+  assert.equal(result.verdict, 'FAIL');
+  assert.ok(afterDismiss.length > 1, 'no retry read followed the read after Dismiss');
+  const failed = result.steps.filter((row) => row.outcome === 'fail');
+  assert.equal(failed.length, 1);
+  for (const text of [String(failed[0].reason), result.failure!.seen])
+    assert.match(text, /a read showed the quoted words inside a longer text/);
 });
 
 for (const boundary of ['dismiss', 'clearance', 'resume', 'within-budget'] as const) {
