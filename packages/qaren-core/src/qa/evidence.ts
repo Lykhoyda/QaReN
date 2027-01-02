@@ -6,6 +6,7 @@ import {
   contributesLiteralText,
   dockedBarOf,
   elementFrame,
+  hasPlainViewWords,
   isKeyboardLayer,
   isWindow,
   keyboardCoversElement,
@@ -233,8 +234,9 @@ function higherWindowMayCover(
 function nearMissOf(screen: Screen, hit: (line: string) => boolean): LiteralNearMiss | undefined {
   const carriers = screen.elements.filter((e) => !!e.label && hit(e.label));
   const hidden = (e: Screen['elements'][number]) => e.visibilityEvidence === 'offscreen';
-  if (carriers.some((e) => hidden(e) && e.kind !== 'other')) return 'not-visible';
-  if (carriers.some((e) => !hidden(e) && e.kind === 'other')) return 'not-literal-kind';
+  const literalKind = (e: Element) => e.kind !== 'other' || hasPlainViewWords(e);
+  if (carriers.some((e) => hidden(e) && literalKind(e))) return 'not-visible';
+  if (carriers.some((e) => !hidden(e) && !literalKind(e))) return 'not-literal-kind';
   return carriers.some(hidden) ? 'not-visible' : undefined;
 }
 

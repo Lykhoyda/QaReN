@@ -1,0 +1,925 @@
+{
+ "source": "A release build on an Android 16 emulator (1080x2340): one list whose even rows are React Native Texts with the button role and whose odd rows are Texts with the link role, every row with an onPress. Android's own accessibility dump before any scroll and after three drags, from the list down, in the runner's node shape: `label` is the dump's text, and `ownText` marks a node whose text is not empty.",
+ "top": [
+  {
+   "ref": "@e0",
+   "index": 0,
+   "depth": 0,
+   "type": "Application",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": false,
+   "visibleToUser": true
+  },
+  {
+   "ref": "@e1",
+   "index": 1,
+   "depth": 1,
+   "parentIndex": 0,
+   "type": "Window",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": false,
+   "visibleToUser": true
+  },
+  {
+   "ref": "@e2",
+   "index": 2,
+   "depth": 2,
+   "parentIndex": 1,
+   "type": "android.widget.ScrollView",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": true,
+   "drawingOrder": 1,
+   "identifier": "lab-list"
+  },
+  {
+   "ref": "@e3",
+   "index": 3,
+   "depth": 3,
+   "parentIndex": 2,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 1
+  },
+  {
+   "ref": "@e4",
+   "index": 4,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 154
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 1,
+   "identifier": "row-0"
+  },
+  {
+   "ref": "@e5",
+   "index": 5,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 0,
+    "width": 948,
+    "height": 51
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 2,
+   "label": "Row 0",
+   "ownText": true
+  },
+  {
+   "ref": "@e6",
+   "index": 6,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 154,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 3,
+   "identifier": "row-1"
+  },
+  {
+   "ref": "@e7",
+   "index": 7,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 256,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 4,
+   "label": "Row 1",
+   "ownText": true
+  },
+  {
+   "ref": "@e8",
+   "index": 8,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 418,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 5,
+   "identifier": "row-2"
+  },
+  {
+   "ref": "@e9",
+   "index": 9,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 520,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 6,
+   "label": "Row 2",
+   "ownText": true
+  },
+  {
+   "ref": "@e10",
+   "index": 10,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 682,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 7,
+   "identifier": "row-3"
+  },
+  {
+   "ref": "@e11",
+   "index": 11,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 784,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 8,
+   "label": "Row 3",
+   "ownText": true
+  },
+  {
+   "ref": "@e12",
+   "index": 12,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 946,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 9,
+   "identifier": "row-4"
+  },
+  {
+   "ref": "@e13",
+   "index": 13,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 1048,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 10,
+   "label": "Row 4",
+   "ownText": true
+  },
+  {
+   "ref": "@e14",
+   "index": 14,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 1210,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 11,
+   "identifier": "row-5"
+  },
+  {
+   "ref": "@e15",
+   "index": 15,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 1312,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 12,
+   "label": "Row 5",
+   "ownText": true
+  },
+  {
+   "ref": "@e16",
+   "index": 16,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 1474,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 13,
+   "identifier": "row-6"
+  },
+  {
+   "ref": "@e17",
+   "index": 17,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 1576,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 14,
+   "label": "Row 6",
+   "ownText": true
+  },
+  {
+   "ref": "@e18",
+   "index": 18,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 1738,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 15,
+   "identifier": "row-7"
+  },
+  {
+   "ref": "@e19",
+   "index": 19,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 1840,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 16,
+   "label": "Row 7",
+   "ownText": true
+  },
+  {
+   "ref": "@e20",
+   "index": 20,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 2002,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 17,
+   "identifier": "row-8"
+  },
+  {
+   "ref": "@e21",
+   "index": 21,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 2104,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 18,
+   "label": "Row 8",
+   "ownText": true
+  },
+  {
+   "ref": "@e22",
+   "index": 22,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 2266,
+    "width": 1080,
+    "height": 74
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 19,
+   "identifier": "row-9"
+  }
+ ],
+ "scrolled": [
+  {
+   "ref": "@e0",
+   "index": 0,
+   "depth": 0,
+   "type": "Application",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": false,
+   "visibleToUser": true
+  },
+  {
+   "ref": "@e1",
+   "index": 1,
+   "depth": 1,
+   "parentIndex": 0,
+   "type": "Window",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": false,
+   "visibleToUser": true
+  },
+  {
+   "ref": "@e2",
+   "index": 2,
+   "depth": 2,
+   "parentIndex": 1,
+   "type": "android.widget.ScrollView",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": true,
+   "drawingOrder": 1,
+   "identifier": "lab-list"
+  },
+  {
+   "ref": "@e3",
+   "index": 3,
+   "depth": 3,
+   "parentIndex": 2,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 2340
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 1
+  },
+  {
+   "ref": "@e4",
+   "index": 4,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 0,
+    "width": 1080,
+    "height": 196
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 45,
+   "identifier": "row-22"
+  },
+  {
+   "ref": "@e5",
+   "index": 5,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 34,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 46,
+   "label": "Row 22",
+   "ownText": true
+  },
+  {
+   "ref": "@e6",
+   "index": 6,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 196,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 47,
+   "identifier": "row-23"
+  },
+  {
+   "ref": "@e7",
+   "index": 7,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 298,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 48,
+   "label": "Row 23",
+   "ownText": true
+  },
+  {
+   "ref": "@e8",
+   "index": 8,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 460,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 49,
+   "identifier": "row-24"
+  },
+  {
+   "ref": "@e9",
+   "index": 9,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 562,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 50,
+   "label": "Row 24",
+   "ownText": true
+  },
+  {
+   "ref": "@e10",
+   "index": 10,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 724,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 51,
+   "identifier": "row-25"
+  },
+  {
+   "ref": "@e11",
+   "index": 11,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 826,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 52,
+   "label": "Row 25",
+   "ownText": true
+  },
+  {
+   "ref": "@e12",
+   "index": 12,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 988,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 53,
+   "identifier": "row-26"
+  },
+  {
+   "ref": "@e13",
+   "index": 13,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 1090,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 54,
+   "label": "Row 26",
+   "ownText": true
+  },
+  {
+   "ref": "@e14",
+   "index": 14,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 1252,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 55,
+   "identifier": "row-27"
+  },
+  {
+   "ref": "@e15",
+   "index": 15,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 1354,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 56,
+   "label": "Row 27",
+   "ownText": true
+  },
+  {
+   "ref": "@e16",
+   "index": 16,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 1516,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 57,
+   "identifier": "row-28"
+  },
+  {
+   "ref": "@e17",
+   "index": 17,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 1618,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 58,
+   "label": "Row 28",
+   "ownText": true
+  },
+  {
+   "ref": "@e18",
+   "index": 18,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 1780,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 59,
+   "identifier": "row-29"
+  },
+  {
+   "ref": "@e19",
+   "index": 19,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.View",
+   "rect": {
+    "x": 66,
+    "y": 1882,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 60,
+   "label": "Row 29",
+   "ownText": true
+  },
+  {
+   "ref": "@e20",
+   "index": 20,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 2044,
+    "width": 1080,
+    "height": 264
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 61,
+   "identifier": "row-30"
+  },
+  {
+   "ref": "@e21",
+   "index": 21,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.widget.Button",
+   "rect": {
+    "x": 66,
+    "y": 2146,
+    "width": 948,
+    "height": 59
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": true,
+   "scrollable": false,
+   "drawingOrder": 62,
+   "label": "Row 30",
+   "ownText": true
+  },
+  {
+   "ref": "@e22",
+   "index": 22,
+   "depth": 4,
+   "parentIndex": 3,
+   "type": "android.view.ViewGroup",
+   "rect": {
+    "x": 0,
+    "y": 2308,
+    "width": 1080,
+    "height": 32
+   },
+   "enabled": true,
+   "hittable": true,
+   "visibleToUser": true,
+   "clickable": false,
+   "scrollable": false,
+   "drawingOrder": 63,
+   "identifier": "row-31"
+  }
+ ]
+}

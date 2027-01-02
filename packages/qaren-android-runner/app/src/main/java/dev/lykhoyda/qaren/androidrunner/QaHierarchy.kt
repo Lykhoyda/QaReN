@@ -90,6 +90,9 @@ object QaHierarchy {
         val sampledParent: Any? = null,
         // [bounds] shows the node's full size, not the strip a viewport left of it.
         val whole: Boolean = true,
+        // AccessibilityNodeInfo.inputType is set: a text field. Android can report a read-only one as not [editable], but an
+        // EditText the app turned off stays [editable].
+        val textField: Boolean = false,
     )
 
     data class RawWindow(
@@ -133,6 +136,11 @@ object QaHierarchy {
         val textHandle: Boolean = false,
         // The view has no resource id, so [identifier] is its content description, which several views may share.
         val identifierIsLabel: Boolean = false,
+        // [label] is the view's own text: no content description, and no value or placeholder of a text field.
+        val ownText: Boolean = false,
+        // The view shows text that is no [ownText], such as a password or a read-only field's value: a place a view can
+        // hide, not words to read. Every text that is not [editable] is one of the two, however strict [ownText] is.
+        val frameOnlyText: Boolean = false,
     )
 
     sealed interface Front {
@@ -656,6 +664,8 @@ object QaHierarchy {
         if (bounds == null || bounds.isInverted) return null
         val desc = raw.contentDescription.orEmpty()
         val resourceId = normalizeIdentifier(raw.viewIdResourceName.orEmpty())
+        val fixedText = !raw.text.isNullOrBlank() && !raw.editable
+        val ownText = fixedText && !raw.textField && !raw.password
         return QaNode(
             index = 0,
             depth = 0,
@@ -681,6 +691,8 @@ object QaHierarchy {
             scrollable = raw.scrollable,
             textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
             identifierIsLabel = resourceId.isBlank() && desc.isNotBlank(),
+            ownText = ownText,
+            frameOnlyText = fixedText && !ownText,
         )
     }
 }

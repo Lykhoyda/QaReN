@@ -42,8 +42,10 @@ export interface FlatNode {
   identifierIsLabel?: boolean;
   /** Android QA reads: the node's place in the drawing order of its siblings, from 1; 0 when Android set none. */
   drawingOrder?: number;
-  /** Android QA reads: the label is the node's own text, not an accessibility label or a typed value, present only when true. */
+  /** Android QA reads: the label is the node's own text, not an accessibility label or a text field's value, present only when true. */
   ownText?: boolean;
+  /** Android QA reads: the node shows text that is no `ownText`, such as a read-only field's value, present only when true. */
+  frameOnlyText?: boolean;
   /** Android QA reads that ask for it: whether the screen shows this node's own text; absent without an answer. */
   textPainted?: boolean;
   /** GH #581: Android password fields; never cached beyond the snapshot nodes. */

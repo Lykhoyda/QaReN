@@ -59,6 +59,7 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'IDENTIFIER_IS_LABEL_V1',
         'FILL_CAUSE_V1',
         'QA_TEXT_PAINT_V1',
+        'OWN_TEXT_V1',
       ],
     ],
   ] as const) {

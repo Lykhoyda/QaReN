@@ -5799,9 +5799,11 @@ platform's own `AccessibilityNodeInfo.getDrawingOrder`: a number that places the
 among the children of one parent, with no screen text. The application, window and
 keyboard nodes that the runner adds carry none. The required `DRAWING_ORDER_V1`
 capability makes an older runner stale in the same way. Like `scrollable`, the number
-stays out of presence evidence, screen comparisons, run evidence and receipts. Only
-scroll-until and the rule for [views over an Android list](#views-over-an-android-list)
-use it, as the [clearance contract](#occluded-taps-and-focus) describes.
+stays out of presence evidence, screen comparisons, run evidence and receipts.
+Scroll-until and the rule for [views over an Android list](#views-over-an-android-list)
+use it, as the [clearance contract](#occluded-taps-and-focus) describes, and
+[literal evidence](#plan-checks-and-screen-evidence) uses it to leave out the spoken names
+of web page parts.
 
 A QA snapshot that asks for `textPaint` also carries `textPainted` on the app's text
 nodes: whether the screen shows the node's own text, judged from one picture that never
@@ -5820,6 +5822,19 @@ id and its `identifier` is therefore the `accessibilityLabel`, which several vie
 share. A step still finds the view by it. The required `IDENTIFIER_IS_LABEL_V1`
 capability makes an older runner stale in the same way, because the rule for
 [secure values the run did not type](#secure-values-the-run-did-not-type) depends on it.
+
+An Android QA snapshot node carries `ownText` only when its label is the view's own text:
+not an `accessibilityLabel`, not a password, and not the value or placeholder of a text
+field. A view that shows other text which Android does not report as editable, such as a
+masked text or the value or placeholder of a read-only text field, carries `frameOnlyText`
+instead. Android still reports a React Native `TextInput` with `editable={false}` as
+editable, so it carries neither. The required `OWN_TEXT_V1` capability makes an older runner stale
+in the same way. [Literal evidence](#plan-checks-and-screen-evidence) uses `ownText` alone
+to read the words of a link. The rule for
+[views over an Android list](#views-over-an-android-list) counts the places of both and
+never uses the text of the second. Neither fact decides how a view that Android reports as a
+`TextView` or an `EditText` is read: a step reads its text, also when that is the value or
+placeholder of a read-only field. A report lists such a `TextView` as ordinary text.
 
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
@@ -6040,8 +6055,24 @@ On Android API 28 and later, the runner exports `heading: true` when
 when its native class is `android.view.View`. Already typed controls keep their
 kind. For presses by a repeated heading label, see the
 [target-resolution rules](#check-a-plan). Earlier Android APIs omit the heading
-fact; other roles mapped to `android.view.View` receive no special treatment. This fact does not
-populate the heading evidence used by phrase checks.
+fact. This fact does not populate the heading evidence used by phrase checks.
+
+React Native also reports a `<Text>` with the role `link`, `tab`, `alert`, `summary`,
+`timer` or another role without an Android widget of its own as `android.view.View`. When
+the runner marks such a node's label as `ownText`, its words count as literal text, so a
+quoted check, Wait or scroll-until reads a list of links as it reads plain text, also in a
+release build, where no React role says what the view is. Without that role the node keeps
+its kind `other`: presses, cover checks and identities treat it as before. An
+`accessibilityLabel` alone on such a view is not text a person reads and still does not
+count. Neither does the text of a plain view without a `drawingOrder`, such as a section of
+a web page in the app: Android reports the name a screen reader says as its text. Stored
+text selectors count the words of a link too, as they already do in a development build, so
+one that matches the same words once as plain text and once as a link refuses
+`TARGET_AMBIGUOUS`.
+
+A failed check therefore lists the words of such links among its last observed text, also
+in a release build: a name or an address written in a link is shown there as it would be in
+plain text. The [privacy rules for ordinary text](#input-value-masking) hide them.
 
 A visible, hittable native `Other` element with
 a label and no accessibility text descendant contributes its merged label;
@@ -6126,9 +6157,10 @@ leaves the Wait on the rules above, which can end in `TARGET_REACT_ONLY`.
 When a literal check fails and a node's label contains the plan's literal, the
 failure can explain why that node did not count: `not-visible` means it was
 reported not visible to the user or was outside the viewport;
-`not-literal-kind` means its kind was `other`. If several nodes match, the
-explanation prefers hidden literal text, then a visible `other` node, then a
-hidden `other` node. The explanation repeats only the plan's literal, never
+`not-literal-kind` means its kind was `other` and its label was not the
+[own text of a plain Android view](#plan-checks-and-screen-evidence). If several
+nodes match, the explanation prefers hidden literal text, then a visible node of that
+other kind, then a hidden one. The explanation repeats only the plan's literal, never
 the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
@@ -6572,8 +6604,12 @@ view covers the list when the picture shows none of the words it holds and at le
 are missing. Words that a smaller view hides, or a sticky header of the list itself, are
 not charged to the page behind them. A picker's list counts whole when its rows hide
 them. A word is text that an element of the list paints itself, also in a button or a
-link. An accessibility label is not one, because no screen shows it. This works the same
-with and without Expo's layer, so also in an
+link. An accessibility label is not one, because no screen shows it. Here a masked text or a
+read-only text field counts by its place alone: it helps to tell that a view may hide the
+list. What a step or a report reads does not depend on this rule. QaReN takes no picture
+while a password is on the screen. A text field that Android reports as editable does not
+count here, and a React Native `TextInput` stays editable for Android when the app turns it
+off. This works the same with and without Expo's layer, so also in an
 [installed release build](#test-an-installed-release-build). A screen without such a view
 costs no picture. Android can list a page background as a separate view beside the list.
 When it spans two or more list words, QaReN may request a picture even without a cover.
@@ -6637,7 +6673,7 @@ cover that is raised less than the list:
 
 | Reason | Meaning |
 | --- | --- |
-| `screenshots-withheld` | A secure field, an input value or a setting [withholds screenshots](#why-were-my-screenshots-withheld). |
+| `screenshots-withheld` | A secure field, an input value, a code on the screen or a setting [withholds screenshots](#why-were-my-screenshots-withheld). |
 | `incomplete-read` | A screen read was not complete. |
 | `no-word` | The picture shows no whole word that could settle it. |
 | `time` | Two pictures, or the second look at a cover, did not finish in time. |
@@ -7069,7 +7105,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `echo` | A value already treated as private reappeared as text; `source` names its provenance. | For `typed`, use a test value the app does not echo, including saved-login literals. `observed` means a value previously seen in a field or other value carrier. `secret`, `code`, `input` and `concealed` are expected privacy guards. |
 | `runtime-input` | The run holds runtime inputs. | Expected for input runs; see [reusable sign-in](#reusable-sign-in-example) for login inputs. |
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
-| `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
+| `code-row` | One-character text on the screen could be part of a code. | Expected for code-entry screens and, on Android after a Fill, for a screen with a [one-character link](#input-value-masking). |
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 | `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
@@ -7659,6 +7695,24 @@ grouping. Native non-input, nonsecure cells labelled by one character, including
 pressable cells, also qualify when their row spells at least two characters in
 order within a stored private value after whitespace removal. React-only cells
 do not qualify, and text-only rows retain the three-box rule independently.
+
+On Android, a link with a single character can be a digit of a code, and Android does not
+say which views beside it belong to that code. So from the first fill dispatch, a screen
+that shows such a link hides every one-character text and link on it as `[code]`, wherever
+they stand, and a one-character button or view name when a stored private value contains
+its character. As after any code row, screenshots from then on and the video are withheld,
+and a [view over an Android list](#views-over-an-android-list) is judged without a picture.
+A typed value of one or two characters that those words can spell counts as a code from
+then on: it is masked as a whole token, and a later screen that shows it withholds them
+too, also after a saved login. No spacing is measured, so an empty or narrow view beside a
+link uncovers nothing. The cost is that harmless text is hidden too: two page links, a
+lone `×` link, or a count such as `3` elsewhere on that screen. Longer link words stay
+listed: a code split into two links of three digits reads as it does in plain text, unless
+it is a typed value. A screen without a one-character link follows the row rules alone.
+One limit follows from that: Android reports an empty link as it reports any other empty
+view, so ordinary digits in line with links that are all empty are listed when they form
+no row of their own.
+
 Enclosing labels composed of the row's characters, including separated forms,
 are concealed too. Inputs are not code boxes. The shared
 screen-text projection also protects failure history (`failure.seen`, including

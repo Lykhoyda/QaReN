@@ -347,6 +347,30 @@ class QaHierarchyTest {
         assertFalse(out.nodes[0].heading)
     }
 
+    // A list whose words are all links could not be read as text: a link's words come in a plain view. A panel over one
+    // text and one read-only field hid both unseen, because nothing told the core that the field shows text there.
+    @Test fun aTextNoOneCanTypeIntoIsAViewsOwnWordsOrCountsByItsPlaceOnly() {
+        val view = "android.view.View"
+        val nodes = mapOf(
+            "link" to node(view, text = "Row 4"),
+            "link with a spoken name" to node(view, text = "Row 4", desc = "Open row 4"),
+            "spoken name only" to node(view, text = "", desc = "Open row 4"),
+            "field" to node(view, text = "Ada").copy(editable = true),
+            "field with an input type" to node(view, text = "Ada").copy(editable = true, textField = true),
+            "turned-off field" to node(view, text = "Ada", enabled = false).copy(editable = true, textField = true),
+            "read-only field" to node(view, text = "Ada").copy(textField = true),
+            "empty read-only field" to node(view, text = "", desc = "Name").copy(textField = true),
+            "password" to node(view, text = "Ada", password = true),
+            "read-only password" to node(view, text = "Ada", password = true).copy(textField = true),
+        ).mapValues { (_, raw) -> QaHierarchy.node(raw)!! }
+
+        assertEquals(setOf("link", "link with a spoken name"), nodes.filterValues { it.ownText }.keys)
+        assertEquals(
+            setOf("read-only field", "password", "read-only password"),
+            nodes.filterValues { it.frameOnlyText }.keys,
+        )
+    }
+
     // AI-489: the core reads input focus to type into an input the app keeps transparent.
     @Test fun aFocusedNodeKeepsItsFocusFactAndOtherNodesDoNot() {
         val tree = node(

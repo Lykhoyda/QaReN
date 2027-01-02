@@ -1,7 +1,7 @@
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { redactApiKey } from '../util/redact.js';
-import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
+import { ancestorsOf, elementFrame, hasPlainViewWords, testIDIsLabel } from './screen.js';
 import {
   lineEdges,
   type ListedCause,
@@ -865,6 +865,18 @@ export function codeBoxRows(screen: Screen, filled: readonly string[] = []): Ele
   return [...rows, ...own.filter((row) => !row.every((element) => covered.has(element)))];
 }
 
+// A one-character link can be a digit of a code, and Android does not say which views beside it belong to that code. So
+// after a Fill a screen with such a link shows none of its one-character words, wherever they stand.
+function wordsBesideShortLink(screen: Screen, filled: readonly string[]): Element[] {
+  const words = screen.elements.filter((element) => {
+    const text = boxText(element);
+    if (element.offscreen || !elementFrame(element)?.width || chars(text) !== 1) return false;
+    if (element.kind === 'text' || hasPlainViewWords(element)) return true;
+    return element.kind !== 'input' && filled.some((value) => value.includes(text));
+  });
+  return words.some(hasPlainViewWords) ? words : [];
+}
+
 const NATIVE_TYPES = new Set([
   'Application',
   'Window',
@@ -1039,6 +1051,7 @@ export class ObservedPrivacy {
   private readonly preclassified: string[] = [];
   private readonly filledValues = new Set<string>();
   private readonly provenCodes = new Set<string>();
+  private readonly linkCodes = new Set<string>();
   private filled = false;
   private readonly codeRows = new WeakMap<Screen, Element[][]>();
   private readonly codeElements = new WeakSet<Element>();
@@ -1236,6 +1249,31 @@ export class ObservedPrivacy {
     this.record(screen);
   }
 
+  // The words beside a short link stand in no known order, so whatever their characters can spell counts.
+  private recordCodeRows(screen: Screen, rows: Element[][], besideLink = false): void {
+    const boxes = rows.flat();
+    const madeOf = (value: string, words: Element[]) =>
+      value !== '' && [...value].every((char) => words.some((word) => boxText(word) === char));
+    const spelled = (value: string) =>
+      besideLink ? madeOf(value, boxes) : rows.some((row) => row.map(boxText).join('') === value);
+    for (const value of this.filledValues)
+      if (chars(value) < SHORT && spelled(value))
+        (besideLink ? this.linkCodes : this.provenCodes).add(value);
+    for (const element of screen.elements) {
+      const members = boxes.filter((box) => ancestorsOf(box).includes(element));
+      const text = element.label || element.value || '';
+      const own = text.replace(new RegExp(DIGIT_GAP, 'gu'), '');
+      const merged = besideLink
+        ? madeOf(own, members)
+        : members.length > 0 && own === members.map(boxText).join('');
+      const echo = boxes.some(
+        (box) => ancestorsOf(element).includes(box) && text === (box.label || box.value || ''),
+      );
+      if (boxes.includes(element) || echo || merged) this.codeElements.add(element);
+    }
+    if (rows.length > 0) this.mark({ reason: 'code-row' });
+  }
+
   private record(screen: Screen): void {
     for (const value of privateScreens.get(screen)?.secrets ?? []) this.secret.add(value);
     for (const value of inputValues(screen)) this.observed.add(value);
@@ -1245,28 +1283,15 @@ export class ObservedPrivacy {
     for (const value of [...(privateScreens.get(screen)?.secrets ?? []), ...inputValues(screen)])
       if (!names.includes(value)) this.reads.add(value);
     if (this.filled) {
-      const rows = codeBoxRows(screen, [
+      const filled = [
         ...this.filledValues,
         ...this.privateSet('durable', false).values.map((value) => value.text),
-      ]);
-      this.codeRows.set(screen, rows);
-      for (const value of this.filledValues)
-        if (chars(value) < SHORT && rows.some((row) => row.map(boxText).join('') === value))
-          this.provenCodes.add(value);
-      const boxes = rows.flat();
-      for (const element of screen.elements) {
-        const members = boxes.filter((box) => ancestorsOf(box).includes(element));
-        const text = element.label || element.value || '';
-        const merged =
-          members.length > 0 &&
-          text.replace(new RegExp(DIGIT_GAP, 'gu'), '') ===
-            members.map((box) => box.label || box.value || '').join('');
-        const echo = boxes.some(
-          (box) => ancestorsOf(element).includes(box) && text === (box.label || box.value || ''),
-        );
-        if (boxes.includes(element) || echo || merged) this.codeElements.add(element);
-      }
-      if (rows.length > 0) this.mark({ reason: 'code-row' });
+      ];
+      const rows = codeBoxRows(screen, filled);
+      const words = wordsBesideShortLink(screen, filled);
+      this.codeRows.set(screen, words.length ? [...rows, words] : rows);
+      this.recordCodeRows(screen, rows);
+      if (words.length) this.recordCodeRows(screen, [words], true);
     }
     for (const element of screen.elements)
       if (element.secure) {
@@ -1558,13 +1583,14 @@ export class ObservedPrivacy {
         ),
       ],
       values: [
-        ...tagged(this.provenCodes, 'code'),
+        ...tagged(listed ? this.provenCodes : [...this.provenCodes, ...this.linkCodes], 'code'),
         ...tagged(this.secret, 'secret'),
         ...tagged(this.concealed, 'concealed'),
         ...tagged(this.inputValues, 'input'),
         ...tagged([...this.typed, ...this.preclassified], 'typed'),
         ...tagged(this.observed, 'observed'),
-        ...tagged(listed ? (this.listed?.texts ?? []) : [], 'listed-text'),
+        // Output masks a code from links like a listed text: a code's mask can cut a word that holds a part of a typed value.
+        ...tagged(listed ? [...this.linkCodes, ...(this.listed?.texts ?? [])] : [], 'listed-text'),
       ],
     };
   }
@@ -1698,7 +1724,7 @@ export class ObservedPrivacy {
         element.offscreen ||
         element.ref.startsWith('react:') ||
         element.kind === 'image' ||
-        (element.kind === 'other' && !this.codeElements.has(element))
+        (element.kind === 'other' && !this.codeElements.has(element) && !hasPlainViewWords(element))
       )
         continue;
       if (element.label) represented.add(element.label);

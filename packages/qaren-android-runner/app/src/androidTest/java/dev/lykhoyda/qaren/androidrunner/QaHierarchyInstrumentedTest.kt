@@ -24,6 +24,7 @@ import androidx.test.filters.LargeTest
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.json.JSONArray
@@ -292,16 +293,40 @@ class QaHierarchyInstrumentedTest {
         snapshotNodes(snapshot).filter { it.has("textPainted") }
             .associate { it.getString("label") to it.getBoolean("textPainted") }
 
-    private fun launchPaintOrderFixture(option: String? = null) {
+    private fun launchPaintOrderFixture(option: String? = null) =
+        launchFixture(QaHierarchyFixtureActivity.PAINT_ORDER, By.desc(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER), option)
+
+    private fun launchFixture(mode: String, shown: BySelector, option: String? = null) {
         val intent = Intent()
             .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            .putExtra(QaHierarchyFixtureActivity.PAINT_ORDER, true)
+            .putExtra(mode, true)
             .apply { option?.let { putExtra(it, true) } }
         instrumentation.targetContext.startActivity(intent)
-        val shown = Until.hasObject(By.desc(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER))
-        assertTrue(UiDevice.getInstance(instrumentation).wait(shown, 10_000))
+        assertTrue(UiDevice.getInstance(instrumentation).wait(Until.hasObject(shown), 10_000))
         awaitFixtureWindow()
+    }
+
+    // A list whose words are all links could not be read as text: Android gave the core only a plain view's label.
+    @Test
+    fun onlyWordsAPersonReadsInAPlainViewAreItsOwnText() {
+        launchFixture(QaHierarchyFixtureActivity.OWN_TEXT, By.desc(QaHierarchyFixtureActivity.OWN_TEXT_NAME))
+        val plain = snapshotNodes(qaSnapshot()).filter { it.getString("type") == "android.view.View" }
+        assertEquals(
+            mapOf(
+                QaHierarchyFixtureActivity.OWN_TEXT_WORDS to true,
+                QaHierarchyFixtureActivity.OWN_TEXT_NAME to false,
+                QaHierarchyFixtureActivity.OWN_TEXT_VALUE to false,
+                QaHierarchyFixtureActivity.OWN_TEXT_HINT to false,
+                QaHierarchyFixtureActivity.OWN_TEXT_TURNED_OFF to false,
+            ),
+            plain.filter { it.getString("label").isNotEmpty() }
+                .associate { it.getString("label") to it.optBoolean("ownText") },
+        )
+        assertEquals(
+            setOf(QaHierarchyFixtureActivity.OWN_TEXT_VALUE, QaHierarchyFixtureActivity.OWN_TEXT_HINT),
+            plain.filter { it.optBoolean("frameOnlyText") }.map { it.getString("label") }.toSet(),
+        )
     }
 
     @Test
