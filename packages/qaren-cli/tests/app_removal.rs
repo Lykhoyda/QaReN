@@ -1,7 +1,8 @@
 mod common;
 
+use common::owner_gone;
 use qaren::buildplan::{ArtifactKind, CachedArtifact};
-use qaren::commands::cleanup::{cleanup, cleanup_with};
+use qaren::commands::cleanup::{cleanup, cleanup_with, cleanup_with_orphan_locks};
 use qaren::exec::{CmdOutput, CmdSpec, MockRunner, Spawned};
 use qaren::failure::FailureCode;
 use qaren::receipt::ReceiptResult;
@@ -188,6 +189,7 @@ fn confirmed_removal_uninstalls_exact_package_before_disconnect_and_lease_releas
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -305,6 +307,7 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     assert_eq!(std::fs::read(&record_path).unwrap(), before);
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -325,6 +328,7 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     );
 
     let mut repeat_mock = MockRunner::new();
+    owner_gone(&mut repeat_mock);
     expect_teardown_dead(&mut repeat_mock);
     let repeated = cleanup_with(&mut repeat_mock, &runs_root, "androidrun1", Some(CONFIRM));
     assert_eq!(repeated.result, ReceiptResult::Cleaned);
@@ -352,6 +356,116 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     std::fs::remove_dir_all(repo).unwrap();
 }
 
+// Intent: the next step of a refused cleanup repeats the command that was refused. Without its removal part it would
+// clean the run up and keep the app the caller asked to remove.
+#[test]
+fn a_refused_confirmed_removal_repeats_its_confirmation_in_the_next_step() {
+    // The recorded start, no answer, and a start whole hours away: an older record's own process in another time zone.
+    for (started, commands) in [
+        (CmdOutput::success("Wed Aug 12 15:00:00 2026"), 1),
+        (CmdOutput::failed(1, "ps: cannot fork"), 1),
+        (CmdOutput::success("Wed Aug 12 18:00:00 2026"), 2),
+    ] {
+        let repo = common::temp_repo();
+        owned_record(&repo).save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        mock.expect_run("ps -p 999 -o lstart=", started.clone());
+        if commands == 2 {
+            mock.expect_run("ps -p 999 -o lstart=", started.clone());
+        } else if started.ok() {
+            mock.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
+        }
+
+        let receipt = cleanup_with_orphan_locks(&mut mock, &repo, None, "androidrun1", Some(CONFIRM));
+
+        let next = receipt.next_action;
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{next}");
+        assert_eq!(next.matches("qaren cleanup ").count(), commands, "{next}");
+        let whole = format!("qaren cleanup androidrun1 --remove-app --confirm-remove-app {CONFIRM}");
+        assert_eq!(next.matches(&whole).count(), commands, "{next}");
+        assert_eq!(receipt.failure.unwrap().next_action, next);
+        assert_eq!(mock.remaining(), 0, "{next}");
+    }
+}
+
+// Intent: following the next step passes on exactly what the caller confirmed. The emulator's serial in it comes from the
+// farm, so the shell must not read anything else in it.
+#[test]
+fn a_repeated_confirmation_stays_one_argument_whatever_the_farm_named_its_emulator() {
+    for serial in ["emulator-5554", "emulator-5554;echo", "emulator-$(echo)'5554"] {
+        let repo = common::temp_repo();
+        let mut record = owned_record(&repo);
+        record.resources.farm.as_mut().unwrap().remote_serial = serial.to_string();
+        record.save(&repo).unwrap();
+        let confirmation = format!("androidrun1/{serial}/{APP}");
+        let mut mock = MockRunner::new();
+        mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "ps: cannot fork"));
+
+        let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(&confirmation));
+
+        let (_, command) = receipt.next_action.split_once("then run ").unwrap();
+        let command = command.strip_suffix(" again").unwrap();
+        let script = format!("qaren() {{ printf '%s\\n' \"$@\"; }}; {command}");
+        let told = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert_eq!(
+            String::from_utf8(told.stdout).unwrap(),
+            format!("cleanup\nandroidrun1\n--remove-app\n--confirm-remove-app\n{confirmation}\n--json\n"),
+            "{command}"
+        );
+    }
+}
+
+// Intent: the next step asks for the removal again only where that can still work. A second try is refused, and without
+// a readable record there is none to remove, while the plain command still frees the run's locks.
+#[test]
+fn an_unclear_process_gets_the_plain_command_once_the_removal_was_tried_or_has_no_record() {
+    // Whole hours away from the recorded start: the run's own in another time zone, or another program.
+    let hours_away = || CmdOutput::success("Wed Aug 12 19:01:00 2026\n");
+
+    let after = common::temp_repo();
+    let mut record = owned_record(&after);
+    record.resources.tunnel = None;
+    record.save(&after).unwrap();
+    let mut after_the_try = MockRunner::new();
+    owner_gone(&mut after_the_try);
+    after_the_try.expect_run("ps -p 7100 -o lstart=", hours_away()); // the connection's server
+    after_the_try.expect_run("ps -p 7100 -o lstart=", hours_away()); // the server's own group
+    after_the_try.expect_run("lsof", free_port());
+    after_the_try.expect_run("~/bin/android-farm status", CmdOutput::success(FARM_FREE));
+    after_the_try.expect_run("ps -p 7100 -o lstart=", hours_away()); // what the advice is about
+
+    let no_record = common::temp_repo();
+    let lock = no_record.join("native-build-android");
+    std::fs::create_dir_all(&lock).unwrap();
+    let holder = qaren::buildplan::LockHolder {
+        holder: "qaren-androidrun1".into(),
+        run_id: "androidrun1".into(),
+        identity: Some(common::identity(7100, LSTART)),
+        at: "2026-08-12T16:00:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    std::fs::write(lock.join("holder.json"), serde_json::to_vec(&holder).unwrap()).unwrap();
+    let mut without_a_record = MockRunner::new();
+    without_a_record.expect_run("ps -p 7100 -o lstart=", hours_away());
+
+    for (repo, mut mock, tried) in [
+        (&after, after_the_try, true),
+        (&no_record, without_a_record, false),
+    ] {
+        let receipt =
+            cleanup_with_orphan_locks(&mut mock, repo, Some(repo.as_ref()), "androidrun1", Some(CONFIRM));
+
+        let next = receipt.next_action;
+        assert_eq!(receipt.cleanup.contains_key("app_install"), tried, "{:?}", receipt.cleanup);
+        assert!(next.contains("run `qaren cleanup androidrun1` in the time zone"), "{next}");
+        assert!(!next.contains("--remove-app"), "{next}");
+        assert_eq!(receipt.failure.unwrap().next_action, next);
+        assert_eq!(mock.remaining(), 0, "{next}");
+    }
+}
+
 #[test]
 fn repeat_after_proven_removal_never_readdresses_the_device() {
     let repo = common::temp_repo();
@@ -367,6 +481,7 @@ fn repeat_after_proven_removal_never_readdresses_the_device() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_dead(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(
@@ -406,6 +521,7 @@ fn repeat_after_failed_removal_refuses_the_now_unowned_device() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_dead(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -450,6 +566,7 @@ fn interrupted_unresolved_removal_is_preserved_even_while_resources_are_owned() 
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -487,6 +604,7 @@ fn unsuccessful_removal_after_legacy_cleanup_clears_cleaned_phase() {
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut legacy = MockRunner::new();
+        owner_gone(&mut legacy);
         expect_teardown_alive(&mut legacy);
         assert_eq!(
             cleanup(&mut legacy, &repo, "androidrun1").result,
@@ -504,6 +622,7 @@ fn unsuccessful_removal_after_legacy_cleanup_clears_cleaned_phase() {
             ReceiptResult::Failed
         };
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         mock.expect_run("~/bin/android-farm status", farm_status);
         expect_teardown_dead(&mut mock);
         let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
@@ -530,6 +649,7 @@ fn legacy_cleanup_without_opt_in_never_touches_the_package() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup(&mut mock, &repo, "androidrun1");
     assert_eq!(
@@ -645,6 +765,7 @@ fn missing_install_provenance_refuses_removal_while_resources_still_clean_up() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert_eq!(
@@ -677,6 +798,7 @@ fn provenance_bound_to_another_server_or_serial_is_refused_without_commands() {
     record.resources.app_install.as_mut().unwrap().server_port = 15038;
     record.save(&repo).unwrap();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_teardown_alive(&mut mock);
     let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
     assert!(receipt
@@ -694,6 +816,7 @@ fn foreign_lease_refuses_removal_with_no_device_command() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run(
         "~/bin/android-farm status",
         CmdOutput::success("slot=1 avd=Pixel_10a serial=emulator-5554 adb_port=5555 lease=someone-else claimed_at=x state=device\n"),
@@ -745,6 +868,7 @@ fn slot_identity_drift_refuses_removal() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // Same holder, different emulator behind the slot.
     mock.expect_run(
         "~/bin/android-farm status",
@@ -767,6 +891,7 @@ fn foreign_adb_server_identity_refuses_removal() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("~/bin/android-farm status", CmdOutput::success(FARM_OURS));
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n"))); // tunnel ok
     mock.expect_run("ps", CmdOutput::success("S\n"));
@@ -820,6 +945,7 @@ fn installed_apk_hash_mismatch_refuses_removal() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     mock.expect_run(
         &format!("-s {SERIAL} shell pm path {APP}"),
@@ -859,6 +985,7 @@ fn installed_apk_hash_read_failure_is_unresolved_not_removed() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     mock.expect_run(
         &format!("-s {SERIAL} shell pm path {APP}"),
@@ -899,6 +1026,7 @@ fn partial_installed_path_errors_never_authorize_hashing_or_uninstall() {
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         mock.expect_run(
             &format!("-s {SERIAL} shell pm path {APP}"),
@@ -945,6 +1073,7 @@ fn split_or_unexpected_apk_paths_refuse_removal() {
         "package:/data/app/x/base.apk; rm -rf /\n".to_string(),
     ] {
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         mock.expect_run(
             &format!("-s {SERIAL} shell pm path {APP}"),
@@ -986,6 +1115,7 @@ fn uninstall_failure_leaves_a_durable_unresolved_outcome_and_still_cleans_resour
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1039,6 +1169,7 @@ fn package_still_present_after_a_reported_success_is_unresolved() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1066,6 +1197,7 @@ fn absence_probe_transport_errors_are_unknown_not_absent() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1109,6 +1241,7 @@ fn absence_probe_stderr_never_proves_absence_before_or_after_uninstall() {
                 let repo = common::temp_repo();
                 owned_record(&repo).save(&repo).unwrap();
                 let mut mock = MockRunner::new();
+                owner_gone(&mut mock);
                 expect_ownership_proof(&mut mock);
                 if after_uninstall {
                     expect_installed_matching(&mut mock);
@@ -1154,6 +1287,7 @@ fn an_app_gone_before_removal_is_absent_only_when_android_kept_none_of_its_data(
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), exit1_silent());
         mock.expect_run(
@@ -1203,6 +1337,7 @@ fn removal_save_failure_retains_lease_but_cleans_owned_local_resources() {
     std::fs::create_dir(&blocked_save).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1255,6 +1390,7 @@ fn removal_evidence_preserves_complete_streams_in_record_and_receipt() {
         })
         .collect();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     for (command, output) in [
@@ -1304,6 +1440,7 @@ fn sibling_package_in_list_does_not_hide_absence() {
     owned_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     mock.expect_run(
@@ -1331,6 +1468,7 @@ fn removal_evidence_redacts_dotenv_output_before_saving_the_record() {
     let repo = common::temp_repo();
     owned_record(&repo).save(&repo).unwrap();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     expect_ownership_proof(&mut mock);
     expect_installed_matching(&mut mock);
     for command in [
@@ -1364,6 +1502,7 @@ fn uninstall_probe_evidence_withholds_a_key_split_across_streams() {
         let repo = common::temp_repo();
         owned_record(&repo).save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         expect_ownership_proof(&mut mock);
         expect_installed_matching(&mut mock);
         mock.expect_run(

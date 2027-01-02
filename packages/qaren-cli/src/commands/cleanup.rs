@@ -292,7 +292,14 @@ pub fn cleanup_with_orphan_locks_policy(
     // This entry belongs to command-line cleanup; cleanup invoked by a run stays unchanged.
     let os = runner.host_os();
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
-    name_unclear_processes(&mut cleanup_runner, &mut receipt, runs_root, lock_root, run_id);
+    name_unclear_processes(
+        &mut cleanup_runner,
+        &mut receipt,
+        runs_root,
+        lock_root,
+        run_id,
+        remove_app,
+    );
     let helpers = crate::device_helpers::stop_orphans(&mut cleanup_runner, os, true);
     super::attach_device_helpers(&mut receipt, &helpers);
     receipt.commands_executed = cleanup_runner.commands_executed();
@@ -307,18 +314,25 @@ fn name_unclear_processes(
     runs_root: &Path,
     lock_root: Option<&Path>,
     run_id: &str,
+    remove_app: Option<&str>,
 ) {
     if receipt.result == ReceiptResult::Cleaned {
         return;
     }
-    let recorded = match RunRecord::load(runs_root, run_id) {
-        Ok(record) => crate::runrecord::recorded_processes(&record),
-        Err(_) => lock_root
-            .map(|root| held_by(root, run_id))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(_, held)| held.identity)
-            .collect(),
+    // The removal is repeated only while it was not tried: a second try is refused, and without a readable record only
+    // the plain command frees the locks.
+    let untried = remove_app.filter(|_| !receipt.cleanup.contains_key("app_install"));
+    let (recorded, repeat): (Vec<_>, _) = match RunRecord::load(runs_root, run_id) {
+        Ok(record) => (crate::runrecord::recorded_processes(&record), untried),
+        Err(_) => (
+            lock_root
+                .map(|root| held_by(root, run_id))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(_, held)| held.identity)
+                .collect(),
+            None,
+        ),
     };
     let mut unclear: Vec<i32> = recorded
         .iter()
@@ -335,8 +349,9 @@ fn name_unclear_processes(
         .map(i32::to_string)
         .collect::<Vec<_>>()
         .join(",");
+    let retry = cleanup_command(run_id, repeat);
     let advice = format!(
-        "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `qaren cleanup {run_id}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
+        "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `{retry}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
     );
     let with_advice = |next: &str| format!("{}. {advice}", next.trim_end_matches('.'));
     receipt.next_action = with_advice(&receipt.next_action);
@@ -477,6 +492,68 @@ pub fn cleanup_with_policy(
     )
 }
 
+// The next step repeats the removal the caller confirmed, or following it would clean the run up and keep the app.
+fn cleanup_command(run_id: &str, remove_app: Option<&str>) -> String {
+    match remove_app {
+        Some(confirmation) => {
+            let confirmation = super::doctor::sh(confirmation);
+            format!("qaren cleanup {run_id} --remove-app --confirm-remove-app {confirmation}")
+        }
+        None => format!("qaren cleanup {run_id}"),
+    }
+}
+
+// A refusal's own next step sends the reader to resolve the resources by hand, which would end a run that still uses them.
+fn name_owner_step(
+    receipt: &mut Receipt,
+    owner: PidLiveness,
+    prepare: &crate::runrecord::PidIdentity,
+    remove_app: Option<&str>,
+) {
+    let run_id = &receipt.run_id;
+    let pid = prepare.pid;
+    let retry = cleanup_command(run_id, remove_app);
+    // The number can be another program's by the time someone follows this step, so the start time decides there too.
+    let (zone, started) = match &prepare.started_utc {
+        Some(utc) => ("TZ=UTC0 LC_ALL=C ", utc),
+        None => ("", &prepare.started_at),
+    };
+    let look = format!("`{zone}ps -p {pid} -o pid=,lstart=,command=`");
+    let next = match owner {
+        PidLiveness::AliveMatching => format!(
+            "run {run_id} is still going in its qaren process {pid}: wait until it ends, or end it with Ctrl+C in its terminal; if you cannot reach that terminal, use `kill {pid}` only right after {look} still shows the run's qaren, started {started}; then run {retry} --json"
+        ),
+        _ => format!(
+            "qaren could not tell whether process {pid} is still run {run_id}, so it left the run alone: look with {look}; if it shows the run's qaren, started {started}, wait until it ends or end it; then run {retry} --json again"
+        ),
+    };
+    if let Some(failure) = &mut receipt.failure {
+        failure.next_action = crate::redact::OutputText::from_output(&next);
+    }
+    receipt.next_action = next;
+}
+
+fn ask_owner(
+    runner: &mut dyn Runner,
+    runs_root: &Path,
+    record: &mut RunRecord,
+) -> Result<Option<PidLiveness>, Failure> {
+    let Some(prepare) = &record.prepare else {
+        return Ok(None);
+    };
+    let owner = Some(probe_pid_identity(runner, prepare));
+    // The owner may have saved one more resource and died since this record was read. Cleanup saves the record it works
+    // on, so the older view would erase that resource from the record and leave it held.
+    if owner_is_gone(owner) {
+        *record = RunRecord::load(runs_root, &record.run_id)?;
+    }
+    Ok(owner)
+}
+
+fn owner_is_gone(owner: Option<PidLiveness>) -> bool {
+    matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign))
+}
+
 fn cleanup_with_authority(
     runner: &mut dyn Runner,
     runs_root: &Path,
@@ -488,23 +565,23 @@ fn cleanup_with_authority(
 ) -> Receipt {
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
+    let unreadable = |runner: &mut dyn Runner, failure: Failure| {
+        let mut receipt = Receipt::new(
+            "cleanup",
+            run_id,
+            ReceiptResult::Refused,
+            "load",
+            timefmt::iso8601_utc(runner.now_epoch_ms()),
+        );
+        receipt.next_action = failure.next_action.to_string();
+        receipt.failure = Some(failure);
+        receipt.commands_executed = runner.commands_executed();
+        receipt
+    };
     let mut record = match RunRecord::load(runs_root, run_id) {
         Ok(record) => record,
-        Err(failure) => {
-            let mut receipt = Receipt::new(
-                "cleanup",
-                run_id,
-                ReceiptResult::Refused,
-                "load",
-                timefmt::iso8601_utc(runner.now_epoch_ms()),
-            );
-            receipt.next_action = failure.next_action.to_string();
-            receipt.failure = Some(failure);
-            receipt.commands_executed = runner.commands_executed();
-            return receipt;
-        }
+        Err(failure) => return unreadable(runner, failure),
     };
-    record.resources.runner_cleanup_cause = None;
     if let Some(confirmation) = remove_app {
         if let Err(detail) = removal_confirmed(&record, confirmation) {
             let mut receipt = Receipt::new(
@@ -536,6 +613,11 @@ fn cleanup_with_authority(
             return receipt;
         }
     }
+    let owner = match ask_owner(runner, runs_root, &mut record) {
+        Ok(owner) => owner,
+        Err(failure) => return unreadable(runner, failure),
+    };
+    record.resources.runner_cleanup_cause = None;
 
     let owner_refusal =
         || Outcome::Refused("the run's qaren process is alive or unproven gone".to_string());
@@ -569,29 +651,17 @@ fn cleanup_with_authority(
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("deps-install-"))
     });
-    // A run holds its lease before it has a core, and its build lock before and after the build slot.
-    let holds_lock = record.resources.lease.is_some() || record.resources.build_lock.is_some();
-    let owner = match (
-        producers
+    let owner_gone = owner_is_gone(owner);
+    // A recorded owner decides for the whole run, whatever it holds: a live run also has what no leg here names, and
+    // saves its next resource while cleanup works. One that was never recorded can never be proven gone, so it keeps
+    // only what a live run would lose for good.
+    if !owner_gone
+        && (owner.is_some()
             || guarded_simulator
-            || guarded_phone
-            || guarded_iphone
-            || cache_owned
-            || guarded_build_slot
-            || holds_lock,
-        &record.prepare,
-    ) {
-        (true, Some(prepare)) => Some(probe_pid_identity(runner, prepare)),
-        _ => None,
-    };
-    let owner_gone = matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign));
-    if owner == Some(PidLiveness::AliveMatching)
-        || ((guarded_simulator
             || guarded_phone
             || guarded_iphone
             || guarded_build_slot
             || guarded_install)
-            && !owner_gone)
     {
         // Retired drivers can leave their host on the simulator: the receipt names why it stays.
         let runner_host_owed = record.resources.runner_driver_cleanup.is_some()
@@ -599,34 +669,37 @@ fn cleanup_with_authority(
         if had_runner || runner_host_owed {
             mark_runner_reason(&mut record, crate::failure::RecoveryReason::OwnerUnproven);
         }
-        let mut legs = vec![(
-            if guarded_simulator {
-                "simulator"
-            } else if guarded_phone {
-                "android_device"
-            } else if guarded_iphone {
-                "iphone_runner"
-            } else if guarded_build_slot {
-                "build_slot"
-            } else if guarded_install {
-                "build_lock"
-            } else if producers || cache_owned {
-                "core"
-            } else if record.resources.lease.is_some() {
-                "device_lease"
-            } else {
-                "build_lock"
-            }
-            .to_string(),
-            owner_refusal(),
-        )];
+        let held = [
+            (guarded_simulator, "simulator"),
+            (guarded_phone, "android_device"),
+            (guarded_iphone, "iphone_runner"),
+            (guarded_build_slot, "build_slot"),
+            (guarded_install, "build_lock"),
+            (producers || cache_owned, "core"),
+            (record.resources.lease.is_some(), "device_lease"),
+            (record.resources.build_lock.is_some(), "build_lock"),
+            (record.resources.usb_device.is_some(), "usb_device_claim"),
+            (record.resources.farm.is_some(), "farm_lease"),
+            (record.resources.ios_simulator.is_some(), "simulator"),
+            (record.resources.metro.is_some(), "metro"),
+            (record.resources.recorder.is_some(), "recorder"),
+            (record.resources.pr_worktree.is_some(), "pr_worktree"),
+        ]
+        .into_iter()
+        .find_map(|(held, leg)| held.then_some(leg));
+        let mut legs = vec![(held.unwrap_or("run").to_string(), owner_refusal())];
         if record.resources.device_borrowed && record.resources.ios_simulator.is_some() {
             legs.push((
                 "simulator_log".to_string(),
                 recorded_log_outcome(&record.resources),
             ));
         }
-        return finish_cleanup(runner, runs_root, run_id, remove_app, &mut record, legs, false);
+        let mut receipt =
+            finish_cleanup(runner, runs_root, run_id, remove_app, &mut record, legs, false);
+        if let (Some(owner), Some(prepare)) = (owner, &record.prepare) {
+            name_owner_step(&mut receipt, owner, prepare, remove_app);
+        }
+        return receipt;
     }
 
     let mut outcomes: Vec<(String, Outcome)> = Vec::new();
@@ -692,14 +765,8 @@ fn cleanup_with_authority(
         outcomes.push(("runner_host".to_string(), outcome));
     }
 
-    let owner_alive = !guarded_simulator
-        && (record.resources.recorder.is_some() || record.resources.pr_worktree.is_some())
-        && !record.prepare.as_ref().is_some_and(|owner| {
-            matches!(
-                probe_pid_identity(runner, owner),
-                PidLiveness::Dead | PidLiveness::AliveForeign
-            )
-        });
+    let owner_alive = !owner_gone
+        && (record.resources.recorder.is_some() || record.resources.pr_worktree.is_some());
     if record.resources.recorder.is_some() {
         let outcome = if owner_alive {
             owner_refusal()
@@ -989,7 +1056,7 @@ fn cleanup_with_authority(
         .filter(|r| r.reader || r.staging)
     {
         // An unknown owner keeps its markers.
-        let outcome = if owner_alive || !owner_gone {
+        let outcome = if !owner_gone {
             owner_refusal()
         } else {
             let cleanup_identity =

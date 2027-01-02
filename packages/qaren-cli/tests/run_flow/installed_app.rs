@@ -876,6 +876,12 @@ fn script_android_installed_preflight(mock: &mut MockRunner, repo: &Path) {
 }
 
 fn script_android_installed_after_borrow(mock: &mut MockRunner, repo: &Path) {
+    script_android_installed_until_identity(mock, repo);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren check\n"));
+}
+
+fn script_android_installed_until_identity(mock: &mut MockRunner, repo: &Path) {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -887,8 +893,34 @@ fn script_android_installed_after_borrow(mock: &mut MockRunner, repo: &Path) {
         );
     }
     mock.expect_run("df", df_ok());
-    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
-    mock.expect_run("ps", CmdOutput::success("qaren check\n"));
+}
+
+// Intent: cleanup leaves a live run alone, which it can only tell from the run's recorded process. An installed-app
+// check has no dependency install that refuses a run without one, so it would walk and could be cleaned up meanwhile.
+#[test]
+fn a_check_whose_own_process_ps_cannot_read_refuses_before_its_lease_and_record() {
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
+    script_borrow(&mut mock, ONE_EMULATOR, EMULATOR);
+    script_android_installed_until_identity(&mut mock, &repo);
+    mock.expect_run("-o lstart=", CmdOutput::failed(1, "ps: cannot fork"));
+    mock.expect_run("-o command=", CmdOutput::success("qaren check\n"));
+    let req = android_installed_request(&repo, &app);
+
+    let receipt = run(&mut mock, &req);
+
+    let failure = receipt.failure.unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code),
+        ("lease", FailureCode::OwnershipUnproven),
+        "{failure:?}"
+    );
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(mock.remaining(), 0);
+    assert!(!req.lock_root.exists());
+    assert!(!req.runs_root.join(run_id()).exists());
 }
 
 // The admission reads of the installed APK, then its plain launcher start and the process that proves it.

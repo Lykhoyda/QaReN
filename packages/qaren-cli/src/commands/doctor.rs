@@ -398,7 +398,7 @@ fn printable(text: &str) -> String {
 }
 
 // One shell word for a name or path pasted into a fix command.
-fn sh(word: impl std::fmt::Display) -> String {
+pub(super) fn sh(word: impl std::fmt::Display) -> String {
     let word = word.to_string();
     if word.chars().any(char::is_control) {
         // Bash/zsh ANSI-C quoting preserves bytes without emitting terminal controls.

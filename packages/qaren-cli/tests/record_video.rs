@@ -1126,8 +1126,13 @@ fn a_live_owners_recorder_and_worktree_are_untouched() {
 
     let receipt = qaren::commands::cleanup::cleanup(&mut mock, &root, &record.run_id);
 
-    assert!(receipt.cleanup["recorder"].starts_with("refused"));
-    assert!(receipt.cleanup["pr_worktree"].starts_with("refused"));
+    assert_eq!(
+        receipt.cleanup,
+        std::collections::BTreeMap::from([(
+            "recorder".to_string(),
+            "refused: the run's qaren process is alive or unproven gone".to_string(),
+        )])
+    );
     assert!(wt.exists());
     let saved = RunRecord::load(&root, &record.run_id).unwrap();
     assert!(saved.resources.recorder.is_some());
@@ -1264,16 +1269,13 @@ fn dead_owner_worktrees_wait_for_each_producer_then_retry_removal() {
         }
         record.save(&root).unwrap();
         let mut mock = MockRunner::new();
-        if producer == "core" {
-            mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
-        }
+        common::owner_gone(&mut mock);
         if producer == "metro" {
             mock.expect_run("ps -p 5000", CmdOutput::failed(1, ""));
             mock.expect_run("lsof", CmdOutput::failed(2, "inventory unavailable"));
         } else {
             mock.expect_run("ps -A", CmdOutput::failed(1, "inventory unavailable"));
         }
-        mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
         let mut runner = GitRemoves(mock, None);
         let receipt = qaren::commands::cleanup::cleanup(&mut runner, &root, &record.run_id);
         assert!(
@@ -1293,9 +1295,7 @@ fn dead_owner_worktrees_wait_for_each_producer_then_retry_removal() {
             .any(|c| c.label == "git-worktree-remove"));
         assert_eq!(runner.0.remaining(), 0);
         let mut mock = MockRunner::new();
-        if producer == "core" {
-            mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
-        }
+        common::owner_gone(&mut mock);
         if producer == "metro" {
             mock.expect_run("ps -p 5000", CmdOutput::failed(1, ""));
             mock.expect_run("lsof", CmdOutput::failed(1, ""));
@@ -1303,7 +1303,6 @@ fn dead_owner_worktrees_wait_for_each_producer_then_retry_removal() {
         } else {
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
         }
-        mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
         mock.expect_run("du -sk", CmdOutput::success("4\n"));
         mock.expect_run("worktree remove --force", CmdOutput::success(""));
         let mut runner = GitRemoves(mock, None);
@@ -1357,7 +1356,7 @@ fn unbound_metro_groups_retain_worktrees_and_leases_until_positive_absence() {
             record.save(&root).unwrap();
             for attempt in 0..2 {
                 let mut mock = MockRunner::new();
-                mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
+                common::owner_gone(&mut mock);
                 if signaled && attempt == 0 {
                     mock.expect_run("ps -p 5000", CmdOutput::success(&format!("{LSTART}\n")));
                     mock.expect_run("ps -p 5000", CmdOutput::success("S\n"));
@@ -1372,7 +1371,6 @@ fn unbound_metro_groups_retain_worktrees_and_leases_until_positive_absence() {
                 mock.expect_run("ps -p 5000", CmdOutput::failed(1, ""));
                 mock.expect_run("lsof", CmdOutput::failed(1, ""));
                 mock.expect_run("ps -A", inventory.clone());
-                mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
                 let mut runner = GitRemoves(mock, None);
                 let receipt = qaren::commands::cleanup::cleanup(&mut runner, &root, &record.run_id);
                 assert!(receipt.cleanup["metro"].starts_with("unresolved"));
@@ -1387,11 +1385,10 @@ fn unbound_metro_groups_retain_worktrees_and_leases_until_positive_absence() {
                 assert_eq!(runner.0.remaining(), 0);
             }
             let mut mock = MockRunner::new();
-            mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
+            common::owner_gone(&mut mock);
             mock.expect_run("ps -p 5000", CmdOutput::failed(1, ""));
             mock.expect_run("lsof", CmdOutput::failed(1, ""));
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
-            mock.expect_run("ps -p 999", CmdOutput::failed(1, ""));
             mock.expect_run("du -sk", CmdOutput::success("4\n"));
             mock.expect_run("worktree remove --force", CmdOutput::success(""));
             let mut runner = GitRemoves(mock, None);

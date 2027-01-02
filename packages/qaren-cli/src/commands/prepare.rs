@@ -672,12 +672,7 @@ fn prepare_validated(
     if selected.is_some() && identity.is_none() {
         // Like check's run-directory claim, an unrecorded claim is dropped on refusal.
         let _ = std::fs::remove_dir_all(&run_dir);
-        return Err(Failure::new(
-            "lease",
-            FailureCode::OwnershipUnproven,
-            "this prepare process's birth identity could not be proven, so it cannot hold a device lease",
-            "ensure ps can read this process's start time, then re-run",
-        ));
+        return Err(crate::lease::owner_unproven());
     }
     let node = std::env::var_os("QAREN_NODE")
         .filter(|v| !v.is_empty())
@@ -788,11 +783,15 @@ fn prepare_validated(
         continuation: None,
         pace_ms: None,
     };
-    if let Err(f) = record.save(&args.runs_root) {
-        return Err(match &record.resources.lease {
-            Some(lease) => crate::lease::release_or_annotate(lease, f),
-            None => f,
-        });
+    // The install lock below refuses a run without an owner. Until then cleanup would take its record for an ended run's
+    // and answer over it, so the refusal is the first thing such a run saves.
+    if record.prepare.is_some() {
+        if let Err(f) = record.save(&args.runs_root) {
+            return Err(match &record.resources.lease {
+                Some(lease) => crate::lease::release_or_annotate(lease, f),
+                None => f,
+            });
+        }
     }
 
     let mut ctx = Ctx {

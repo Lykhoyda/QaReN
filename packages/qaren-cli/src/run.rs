@@ -1260,7 +1260,9 @@ fn run_inner(
         run_dir = claim.path.clone();
         run_claim = Some(claim);
     }
-    let identity = capture_pid_identity(runner, std::process::id() as i32);
+    let Some(identity) = capture_pid_identity(runner, std::process::id() as i32) else {
+        return Err(lease::owner_unproven());
+    };
     let mut recovered = None;
     let lease = match lease::try_acquire(
         runner,
@@ -1268,7 +1270,7 @@ fn run_inner(
         req.platform,
         &device.id,
         &run_id,
-        identity.clone(),
+        Some(identity.clone()),
     ) {
         Ok(lease) => lease,
         Err(busy) if busy.failure.code == FailureCode::DeviceBusy && physical.is_some() => {
@@ -1301,7 +1303,7 @@ fn run_inner(
                 req.platform,
                 &device.id,
                 &run_id,
-                identity.clone(),
+                Some(identity.clone()),
             )?
         }
         Err(busy) => return Err(busy.failure),
@@ -1388,7 +1390,7 @@ fn run_inner(
         candidate: cand,
         phase: Phase::Created,
         substage: None,
-        prepare: identity,
+        prepare: Some(identity),
         build: None,
         handoff: None,
         resources,

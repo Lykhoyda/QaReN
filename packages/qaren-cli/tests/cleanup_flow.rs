@@ -1,5 +1,6 @@
 mod common;
 
+use common::owner_gone;
 use qaren::commands::cleanup::cleanup;
 use qaren::exec::Spawned;
 use qaren::exec::{CmdOutput, MockRunner, RealRunner, Runner};
@@ -147,10 +148,6 @@ fn core_record(repo: &std::path::Path) -> RunRecord {
         .unwrap(),
     );
     record
-}
-
-fn owner_gone(mock: &mut MockRunner) {
-    mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
 }
 
 const IPHONE_TEAM: &str = "ABCDE12345";
@@ -1056,6 +1053,10 @@ fn assert_core_kept_for(mut mock: MockRunner, edit: impl FnOnce(&mut RunRecord),
     assert!(!mock.calls.iter().any(|spec| spec.label == "ps-groups"));
     if live_owner {
         assert_live_owner_refusal(&receipt, &record, &mock, &repo, &before);
+    } else if record.prepare.is_some() {
+        assert_eq!(receipt.cleanup.len(), 1, "{:?}", receipt.cleanup);
+        let path = RunRecord::run_dir(&repo, "core-run").join("run.json");
+        assert_eq!(std::fs::read(path).unwrap(), before);
     } else {
         assert!(receipt.cleanup["device_lease"].starts_with("unresolved: retained"));
     }
@@ -1064,6 +1065,10 @@ fn assert_core_kept_for(mut mock: MockRunner, edit: impl FnOnce(&mut RunRecord),
     assert_eq!(stored.resources.core.unwrap().pgid, 9000);
     assert!(stored.resources.core_cleanup.is_none());
     assert_eq!(mock.remaining(), 0);
+}
+
+fn waits_for_owner(run_id: &str, pid: i32) -> String {
+    format!("run {run_id} is still going in its qaren process {pid}: wait until it ends, or end it with Ctrl+C in its terminal; if you cannot reach that terminal, use `kill {pid}` only right after `ps -p {pid} -o pid=,lstart=,command=` still shows the run's qaren, started Wed Aug 12 15:00:00 2026; then run qaren cleanup {run_id} --json")
 }
 
 fn assert_live_owner_refusal(
@@ -1085,10 +1090,7 @@ fn assert_live_owner_refusal(
     let failure = receipt.failure.as_ref().unwrap();
     assert_eq!(failure.code, FailureCode::OwnershipUnproven);
     assert_eq!(failure.detail, "not proven ours or unresolved: core (refused: the run's qaren process is alive or unproven gone)");
-    assert_eq!(
-        receipt.next_action,
-        "resolve the listed resources manually; qaren will not touch them"
-    );
+    assert_eq!(receipt.next_action, waits_for_owner("core-run", 999));
     assert_eq!(failure.next_action, receipt.next_action);
     assert!(!receipt.outcomes.contains_key("record_saved"));
     let scenario = receipt.scenario.as_ref().unwrap();
@@ -1411,6 +1413,13 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
 
     let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
     run.assert_kept(&serde_json::to_value(&receipt).unwrap(), &before);
+    // The look the next step asks for before `kill` shows the start time it names, in every time zone.
+    let (_, after_kill) = receipt.next_action.split_once("`kill ").unwrap();
+    let look = after_kill.split('`').nth(2).unwrap();
+    let started = after_kill.split_once("started ").unwrap().1.split_once(';').unwrap().0;
+    let shown = std::process::Command::new("sh").args(["-c", look]).env("TZ", "WEST12").output().unwrap();
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.contains(started) && shown.contains("sleep 120"), "{look}: {shown}");
 
     run.end_owner();
     let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
@@ -1497,6 +1506,137 @@ fn a_live_run_that_holds_only_one_lock_keeps_it_and_its_metro() {
         assert_eq!(receipt["cleanup"]["metro"], "removed", "{receipt}");
         assert!(!lock.exists());
         assert!(!process_exists(run.metro_pid));
+    }
+}
+
+// A prepare on a warm start takes no build lock, so its phone claim, its farm lease or the simulator it created can be
+// all it holds, and a prepare that just started holds nothing.
+#[test]
+fn a_live_prepare_keeps_whatever_it_holds_and_cleanup_says_to_wait_for_it_or_end_it() {
+    for (leg, owner) in ["usb_device_claim", "farm_lease", "simulator", "metro", "run"]
+        .into_iter()
+        .flat_map(|leg| ["alive", "unreadable"].map(|owner| (leg, owner)))
+    {
+        let repo = common::temp_repo();
+        let scenario = match leg {
+            "usb_device_claim" | "farm_lease" => common::android_scenario_yaml(8792),
+            _ => common::ios_scenario_yaml(8791),
+        };
+        let mut record = common::base_record(&repo, &scenario, "core-run", Phase::Created);
+        match leg {
+            "usb_device_claim" => {
+                let lock = claim_build_lock(&mut record, &repo, "usb-R5CT123ABC");
+                let claimed = record.resources.build_lock.take().unwrap();
+                record.resources.usb_device = Some(qaren::runrecord::UsbDeviceResource {
+                    serial: "R5CT123ABC".into(),
+                    lock_dir: lock,
+                    holder: claimed.holder,
+                });
+            }
+            "farm_lease" => {
+                record.resources.farm = Some(FarmResource {
+                    ssh_host: "farm-host".into(),
+                    farm_path: "bin/android-farm".into(),
+                    slot: 1,
+                    holder: "qaren-core-run".into(),
+                    avd: "farm-1".into(),
+                    remote_serial: "emulator-5554".into(),
+                    adb_port: 5555,
+                })
+            }
+            "simulator" => {
+                record.resources.ios_simulator = Some(IosSimResource {
+                    udid: "AAAA-1111".into(),
+                    name: "qaren-core-run".into(),
+                    owned_by_run: true,
+                    boot_authorized: true,
+                    ..Default::default()
+                })
+            }
+            "metro" => record.resources.metro = ios_ready_record(&repo).resources.metro,
+            _ => {}
+        }
+        record.save(&repo).unwrap();
+        let before = std::fs::read(RunRecord::path(&repo, "core-run")).unwrap();
+        // Nothing but the question about the owner is scripted, so a command that frees something fails the test.
+        let mut mock = MockRunner::new();
+        if owner == "alive" {
+            mock.expect_run(
+                "ps -p 999 -o lstart=",
+                CmdOutput::success("Wed Aug 12 15:00:00 2026"),
+            );
+            mock.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
+        } else {
+            mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "ps denied"));
+        }
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        let case = format!("{leg}, owner {owner}: {:?}", receipt.cleanup);
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+        let only = std::collections::BTreeMap::from([(leg.to_string(), OWNER_REFUSAL.to_string())]);
+        assert_eq!(receipt.cleanup, only, "{case}");
+        assert_eq!(std::fs::read(RunRecord::path(&repo, "core-run")).unwrap(), before, "{case}");
+        if let Some(claim) = &record.resources.usb_device {
+            assert!(claim.lock_dir.exists(), "{case}");
+        }
+        let next = if owner == "alive" {
+            waits_for_owner("core-run", 999)
+        } else {
+            "qaren could not tell whether process 999 is still run core-run, so it left the run alone: look with `ps -p 999 -o pid=,lstart=,command=`; if it shows the run's qaren, started Wed Aug 12 15:00:00 2026, wait until it ends or end it; then run qaren cleanup core-run --json again".to_string()
+        };
+        assert_eq!(receipt.next_action, next, "{case}");
+        assert_eq!(receipt.failure.unwrap().next_action, next, "{case}");
+        assert_eq!(mock.remaining(), 0, "{case}");
+    }
+}
+
+// A run can save its next resource after cleanup read its record. The question about its qaren comes after that read, so
+// the newer record is put in place there.
+#[test]
+fn a_lock_saved_while_cleanup_asks_about_the_owner_stays_in_the_record_or_is_freed() {
+    for alive in [true, false] {
+        let repo = common::temp_repo();
+        let mut record = common::base_record(
+            &repo,
+            &common::android_scenario_yaml(8792),
+            "core-run",
+            Phase::Created,
+        );
+        record.save(&repo).unwrap();
+        let path = RunRecord::path(&repo, "core-run");
+        let lock = claim_build_lock(&mut record, &repo, "native-build-android");
+        let newer = serde_json::to_vec_pretty(&record).unwrap();
+        let mut runner = common::IosBuildRunner::default();
+        if alive {
+            runner.inner.expect_run(
+                "ps -p 999 -o lstart=",
+                CmdOutput::success("Wed Aug 12 15:00:00 2026"),
+            );
+            runner.inner.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
+        } else {
+            owner_gone(&mut runner.inner);
+        }
+        let (run, runs) = (record, repo.to_path_buf());
+        runner.observe = Some(Box::new(move |spec| {
+            if spec.rendered().contains("ps -p 999 -o lstart=") {
+                run.save(&runs).unwrap();
+            }
+        }));
+
+        let receipt = cleanup(&mut runner, &repo, "core-run");
+
+        let case = format!("alive {alive}: {:?}", receipt.cleanup);
+        if alive {
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+            assert_eq!(std::fs::read(&path).unwrap(), newer, "{case}");
+            assert!(lock.exists(), "{case}");
+        } else {
+            assert_eq!(receipt.result, ReceiptResult::Cleaned, "{case}");
+            assert_eq!(receipt.cleanup["build_lock"], "removed", "{case}");
+            assert!(!lock.exists(), "{case}");
+        }
+        assert_eq!(runner.inner.remaining(), 0, "{case}");
     }
 }
 
@@ -1702,6 +1842,7 @@ fn ios_happy_cleanup_then_idempotent_rerun() {
     ios_ready_record(&repo).save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // metro group: leader alive+matching, port owned by a child of the group
     // -> TERM, KILL, leader gone, port free
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
@@ -1745,6 +1886,7 @@ fn ios_happy_cleanup_then_idempotent_rerun() {
 
     // Second run: everything already gone -> cleaned again, no kill attempted.
     let mut mock2 = MockRunner::new();
+    owner_gone(&mut mock2);
     mock2.expect_run("ps", CmdOutput::failed(1, ""));
     mock2.expect_run(
         "lsof",
@@ -1776,6 +1918,7 @@ fn refuses_foreign_named_simulator() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run(
         "simctl list",
         CmdOutput::success(&sim_list_json("Someone-Elses-Sim", "Booted")),
@@ -1793,8 +1936,8 @@ fn refuses_foreign_named_simulator() {
     );
     assert_eq!(
         mock.calls.len(),
-        1,
-        "the list probe must be the only command against a foreign sim"
+        2,
+        "after the owner question, the list probe must be the only command against a foreign sim"
     );
     let reloaded = RunRecord::load(&repo, "iosrun1").unwrap();
     assert_ne!(reloaded.phase, Phase::Cleaned);
@@ -1808,6 +1951,7 @@ fn port_group_equality_cannot_override_unproven_leader_identity() {
         record.resources.ios_simulator = None;
         record.save(&repo).unwrap();
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         mock.expect_run(
             "ps",
             match birth {
@@ -1840,10 +1984,11 @@ fn refuses_corrupt_pgid() {
     }
     record.save(&repo).unwrap();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     let receipt = cleanup(&mut mock, &repo, "iosrun1");
     assert_eq!(receipt.result, ReceiptResult::Refused);
     assert!(receipt.cleanup.get("metro").unwrap().contains("pgid"));
-    assert!(mock.calls.is_empty());
+    assert_eq!(mock.calls.len(), 1);
 }
 
 #[test]
@@ -1892,6 +2037,7 @@ fn android_cleanup_stops_only_own_lease() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // adb connection: server identity alive -> disconnect through it
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
     mock.expect_run("ps", CmdOutput::success("S\n")); // not a zombie
@@ -1986,6 +2132,7 @@ fn tunnel_cleanup_retains_group_when_identity_missing_despite_port_match() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("lsof", CmdOutput::success("7050\n"));
     mock.expect_run("ps", CmdOutput::success("7000\n"));
     let receipt = cleanup(&mut mock, &repo, "androidrun4");
@@ -2021,6 +2168,7 @@ fn tunnel_cleanup_leaves_foreign_listener_on_local_port() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("lsof", CmdOutput::success("8123\n"));
     mock.expect_run("ps", CmdOutput::success("9999\n")); // foreign pgid
     let receipt = cleanup(&mut mock, &repo, "androidrun5");
@@ -2064,6 +2212,7 @@ fn identity_missing_with_free_port_is_unresolved_not_absent() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // A free port does not prove a just-spawned, not-yet-bound group is gone.
     mock.expect_run(
         "lsof",
@@ -2112,6 +2261,7 @@ fn cleanup_retains_farm_lease_when_tunnel_unproven() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // Tunnel port probe is inconclusive -> tunnel unresolved -> the lease must
     // be retained: releasing it would let the next lease share a port with a
     // possibly-live foreign forward.
@@ -2183,6 +2333,7 @@ fn farm_lease_is_released_when_unresolved_tunnel_port_is_proven_free() {
         .unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     // No identity and a free port: the group stays unresolved (never guessed
     // absent), but the forwarded port is positively free.
     mock.expect_run("lsof", free_port());
@@ -2226,6 +2377,7 @@ fn farm_lease_is_released_after_the_recorded_group_owning_the_port_is_killed() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("ps", CmdOutput::success(LSTART));
     mock.expect_run("ps", CmdOutput::success("S"));
     mock.expect_run("lsof", CmdOutput::success("7050\n"));
@@ -2268,6 +2420,7 @@ fn farm_lease_is_retained_when_the_tunnel_port_has_a_foreign_owner() {
         .unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("lsof", CmdOutput::success("8123\n"));
     mock.expect_run("ps", CmdOutput::success("9999\n")); // foreign pgid
     mock.expect_run("lsof", CmdOutput::success("8123\n")); // lease gate: still occupied
@@ -2343,6 +2496,7 @@ fn cleanup_recovers_pending_simulator_by_run_scoped_name() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run(
         "simctl list",
         CmdOutput::success(&sim_list_json("qaren-iosrun1", "Booted")),
@@ -2366,6 +2520,7 @@ fn cleanup_pending_simulator_absent_when_create_never_ran() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run(
         "simctl list",
         CmdOutput::success(r#"{"devices":{"rt":[{"udid":"BBBB-2222","name":"Someone-Elses-Sim","state":"Booted"}]}}"#),
@@ -2375,7 +2530,7 @@ fn cleanup_pending_simulator_absent_when_create_never_ran() {
     assert_eq!(receipt.result, ReceiptResult::Cleaned);
     assert_eq!(
         mock.calls.len(),
-        1,
+        2,
         "a foreign-named simulator must never be touched during name recovery"
     );
 }
@@ -2400,6 +2555,7 @@ fn cleanup_save_failure_downgrades_cleaned_to_failed() {
     }
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("ps", CmdOutput::failed(1, ""));
     mock.expect_run(
         "lsof",
@@ -2450,6 +2606,7 @@ fn android_cleanup_refuses_foreign_lease() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run("ssh", CmdOutput::success(
         "slot=1 avd=Pixel_10a serial=emulator-5554 adb_port=5555 lease=someone-else state=device\n",
     ));
@@ -2462,7 +2619,7 @@ fn android_cleanup_refuses_foreign_lease() {
         .contains("someone-else"));
     assert_eq!(
         mock.calls.len(),
-        1,
+        2,
         "must not issue farm stop for a foreign lease"
     );
 }
@@ -2488,6 +2645,7 @@ fn android_cleanup_unreachable_farm_is_unresolved_not_cleaned() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     mock.expect_run(
         "ssh",
         CmdOutput::failed(255, "ssh: connect to host nuc: timed out"),
@@ -2544,6 +2702,7 @@ fn vendor_key_is_deleted_even_when_the_adb_server_never_spawned() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     let receipt = cleanup(&mut mock, &repo, "androidrun6");
     assert_eq!(receipt.cleanup.get("adb_vendor_key").unwrap(), "removed");
     assert_eq!(receipt.result, ReceiptResult::Cleaned);
@@ -2551,6 +2710,7 @@ fn vendor_key_is_deleted_even_when_the_adb_server_never_spawned() {
         !vendor_key.exists(),
         "the fetched vendor key must not survive a run that died before the server spawned"
     );
+    assert_eq!(mock.remaining(), 0);
 }
 
 #[test]
@@ -2817,7 +2977,7 @@ fn an_unproven_owner_keeps_its_runner_driver_without_signaling() {
     let mut mock = MockRunner::new();
     mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "denied"));
     let receipt = cleanup(&mut mock, &repo, "core-run");
-    assert!(receipt.cleanup["runner_driver"].starts_with("refused"));
+    assert_eq!(receipt.cleanup["core"], OWNER_REFUSAL);
     assert!(mock.calls.iter().all(|spec| spec.label != "kill-group"));
     let stored = RunRecord::load(&repo, "core-run").unwrap();
     assert_eq!(stored.resources.runner_drivers.len(), 1);
@@ -3614,6 +3774,7 @@ fn an_app_redialing_metro_does_not_end_the_runs_own_adb_server() {
     });
     record.save(&repo).unwrap();
     let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
     for _ in ["reverse mapping", "connection"] {
         mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
         mock.expect_run("ps", CmdOutput::success("S\n"));
@@ -4174,9 +4335,6 @@ fn android_phone_cleanup_requires_its_usb_claim_even_while_holding_the_lease() {
             let lease = record.resources.lease.as_ref().unwrap().clone();
             record.save(&repo).unwrap();
             let mut mock = borrowed_mock();
-            if with_recorder {
-                owner_gone(&mut mock);
-            }
 
             let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -4272,9 +4430,6 @@ fn android_borrowed_cleanup_refuses_without_the_runs_lease() {
             }
             record.save(&repo).unwrap();
             let mut mock = borrowed_mock();
-            if with_recorder {
-                owner_gone(&mut mock);
-            }
 
             let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -4537,9 +4692,6 @@ fn android_borrowed_cleanup_never_runs_an_adb_the_borrowed_server_would_not_acce
             let mut mock = MockRunner::new();
             owner_gone(&mut mock);
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
-            if with_recorder {
-                owner_gone(&mut mock);
-            }
             if let Some(version) = server {
                 mock.adb_servers.push((5037, version));
                 mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
@@ -4739,7 +4891,6 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
         let mut mock = MockRunner::new();
         mock.adb_servers.push((5037, 41));
         owner_gone(&mut mock);
-        owner_gone(&mut mock);
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
         mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
         mock.expect_run(
@@ -4838,7 +4989,6 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
             }
             let mut retry = MockRunner::new();
             retry.adb_servers.push((5037, 41));
-            owner_gone(&mut retry);
             owner_gone(&mut retry);
             retry.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
             retry.expect_run("shell pkill -INT -f", CmdOutput::failed(1, ""));
@@ -5007,7 +5157,6 @@ fn android_recorder_cleanup_recovers_after_device_rm_before_retirement_is_saved(
             .is_some());
         assert_eq!(runner.mock.remaining(), 0);
         runner.mock.calls.clear();
-        owner_gone(&mut runner.mock);
         owner_gone(&mut runner.mock);
         runner
             .mock
@@ -6748,9 +6897,10 @@ fn an_interrupted_dependency_install_keeps_its_install_lock_until_the_installer_
 }
 
 // A qaren that cannot be proven gone may still be waiting for its installer, so an install lock stops the whole cleanup
-// before the installer's group is looked at. Any other build lock keeps itself and the lease, and the group is settled.
+// before the installer's group is looked at, and so does any recorded qaren. Only without one does another build lock
+// keep itself and the lease while the group is settled.
 #[test]
-fn an_unproven_owner_stops_the_whole_cleanup_only_during_a_dependency_install() {
+fn an_unproven_owner_stops_the_whole_cleanup_when_recorded_or_during_a_dependency_install() {
     for (lock_name, installing) in [("deps-install-0123456789abcdef", true), ("native-build-ios", false)] {
         for owner in ["unreadable", "unrecorded"] {
             let repo = common::temp_repo();
@@ -6763,12 +6913,13 @@ fn an_unproven_owner_stops_the_whole_cleanup_only_during_a_dependency_install() 
                 .record_build_spawned(5000, Some(common::identity(5000, LSTART)))
                 .unwrap();
             let mut mock = MockRunner::new();
+            let stopped = installing || owner == "unreadable";
             if owner == "unreadable" {
                 mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "ps denied"));
             } else {
                 record.prepare = None;
             }
-            if !installing {
+            if !stopped {
                 mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
             }
             record.save(&repo).unwrap();
@@ -6778,13 +6929,16 @@ fn an_unproven_owner_stops_the_whole_cleanup_only_during_a_dependency_install() 
 
             let case = format!("{lock_name}, owner {owner}: {:?}", receipt.cleanup);
             assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
-            assert_eq!(receipt.cleanup["build_lock"], OWNER_REFUSAL, "{case}");
             assert!(lock.exists() && lease.exists(), "{case}");
             let after = std::fs::read(RunRecord::path(&repo, "core-run")).unwrap();
-            assert_eq!(after == before, installing, "{case}");
-            let others = ["build_process", "device_lease"].map(|leg| receipt.cleanup.get(leg).map(String::as_str));
-            let expected = if installing { [None, None] } else { [Some("absent"), Some(OWNER_REFUSAL)] };
-            assert_eq!(others, expected, "{case}");
+            assert_eq!(after == before, stopped, "{case}");
+            let expected: &[(&str, &str)] = match (installing, owner) {
+                (true, _) => &[("build_lock", OWNER_REFUSAL)],
+                (false, "unreadable") => &[("device_lease", OWNER_REFUSAL)],
+                _ => &[("build_process", "absent"), ("device_lease", OWNER_REFUSAL), ("build_lock", OWNER_REFUSAL)],
+            };
+            let expected = expected.iter().map(|(leg, outcome)| (leg.to_string(), outcome.to_string()));
+            assert_eq!(receipt.cleanup, expected.collect(), "{case}");
             assert_eq!(mock.remaining(), 0, "{case}");
         }
     }

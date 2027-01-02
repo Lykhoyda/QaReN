@@ -1468,6 +1468,7 @@ fn usb_claim_is_retained_while_the_build_process_group_is_unresolved() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    common::owner_gone(&mut mock);
     // metro group: leader alive+matching, port owned by the group -> TERM,
     // KILL, and the leader is still alive afterwards.
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));

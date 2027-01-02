@@ -77,6 +77,8 @@ Cleanup with a run ID releases resources retained for inspection or left behind 
 incomplete teardown, then releases its device lease. Use it when a receipt's `next_action` names it. It only
 touches resources the run recorded as its own; anything it cannot prove is listed and left
 alone.
+While the run's own qaren process is alive, cleanup refuses and leaves everything of that run
+alone: wait for the run or end it, then run cleanup again.
 See the [iOS admission and cleanup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup)
 for inspection holds and their release.
 

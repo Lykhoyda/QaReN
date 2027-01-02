@@ -750,6 +750,7 @@ fn cleanup_of_handoff_run_cleans_only_the_allocation() {
     seed_handoff_record(&repo, "coop-7");
 
     let mut mock = MockRunner::new();
+    common::owner_gone(&mut mock);
     let sim_name = "qaren-coop-7";
     mock.expect_run(
         "simctl list",
@@ -766,8 +767,8 @@ fn cleanup_of_handoff_run_cleans_only_the_allocation() {
         receipt.cleanup
     );
     assert_eq!(mock.remaining(), 0);
-    // Only the simulator was touched — no kill, no lsof, no adb, no Metro.
-    assert!(mock.calls.iter().all(|c| c.rendered().contains("simctl")));
+    // After the question about the run's qaren only the simulator was touched — no kill, no lsof, no adb, no Metro.
+    assert!(mock.calls[1..].iter().all(|c| c.rendered().contains("simctl")));
     let record = RunRecord::load(&repo, "coop-7").unwrap();
     assert_eq!(record.phase, Phase::Cleaned);
 }
@@ -809,6 +810,7 @@ fn cleanup_of_interrupted_usb_handoff_releases_only_the_owned_claim() {
     record.save(&repo).unwrap();
 
     let mut mock = MockRunner::new();
+    common::owner_gone(&mut mock);
     let receipt = cleanup(&mut mock, &repo, "coop-8");
     assert_eq!(
         receipt.result,
@@ -816,9 +818,10 @@ fn cleanup_of_interrupted_usb_handoff_releases_only_the_owned_claim() {
         "cleanup: {:?}",
         receipt.cleanup
     );
-    // Zero external commands: releasing the claim is pure filesystem work,
+    // One external command, the question about the run's qaren: releasing the claim is pure filesystem work,
     // and no foreign process, device, or adb server is ever addressed.
-    assert!(mock.calls.is_empty());
+    assert_eq!(mock.calls.len(), 1);
+    assert_eq!(mock.remaining(), 0);
     assert!(!lock_dir.exists());
 }
 
@@ -858,6 +861,7 @@ fn cleanup_of_usb_handoff_run_never_releases_a_foreign_claim() {
 
     let foreign_bytes = std::fs::read(lock_dir.join("holder.json")).unwrap();
     let mut mock = MockRunner::new();
+    common::owner_gone(&mut mock);
     let receipt = cleanup(&mut mock, &repo, "coop-9");
     // Foreign proves this run's claim never succeeded; nothing of ours
     // remains, the foreign claim survives byte-identical, and no external
@@ -867,7 +871,8 @@ fn cleanup_of_usb_handoff_run_never_releases_a_foreign_claim() {
         std::fs::read(lock_dir.join("holder.json")).unwrap(),
         foreign_bytes
     );
-    assert!(mock.calls.is_empty());
+    assert_eq!(mock.calls.len(), 1, "only the question about the run's qaren");
+    assert_eq!(mock.remaining(), 0);
 }
 
 #[test]
