@@ -2651,6 +2651,11 @@ types on the phone and never answers a system prompt there; a prompt in front of
 the app ends the run with `IOS_OWNER_PROMPT_PRESENT`. A [`starts on:` line that it
 covers](#saved-blocks) can refuse with `BLOCK_START_MISSING` instead.
 
+**Untested on a physical iPhone:** whether QaReN reports `IOS_OWNER_PROMPT_PRESENT`
+when the 15-second `Wait for` deadline interrupts a slow screen read with a
+system prompt open. We verified recovery from a slow read on the iOS simulator,
+which handles system prompts differently.
+
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
 `--fresh-install` reset, build or install, it looks the app up once with
@@ -7238,8 +7243,15 @@ it, no press that may have acted, no post-action read. Only the plan's own walk
 asks; a nested recovery or login walk does not. The walker probes QaReN's own
 runner; if it answers, the step's failure stands, including when it answers for
 another identity, version or credential, which QaReN does not restart or reap
-while the host still tracks it. If it does not answer, QaReN reads the app's
-process, restarts the runner once with an attach-only start (iOS: the reap and
+while the host still tracks it. An iOS runner answers one request at a time and
+first finishes a reading that a step's time limit cut off. The health check
+allows two seconds or the time left until 22 seconds after that reading was
+sent, whichever is longer. The next reading gets its own budget. On a physical
+iPhone, once a `Wait for` expires, QaReN checks only for an open system prompt.
+A target found on that last read cannot pass the line.
+
+If the runner does not answer, QaReN reads the app's process, restarts the
+runner once with an attach-only start (iOS: the reap and
 relaunch above, inside one `READY_TIMEOUT_MS` window; a timeout containment
 already relaunching it is waited for and counts against the limit; Android: the
 ordinary runner start, without the stale-artifact rebuild, after force-stopping an

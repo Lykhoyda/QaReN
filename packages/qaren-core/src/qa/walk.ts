@@ -137,6 +137,7 @@ import {
   observeRunnerDrivers,
   observeRunnerRelaunches,
   recoverDownFastRunner,
+  finishCutCommand,
 } from '../runners/qaren-ios-runner-client.js';
 import type { ToolResult } from '../utils.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
@@ -172,6 +173,7 @@ import {
   observeTiming,
   type TimingContext,
   type TimingEvent,
+  type TimingObserver,
 } from './timing.js';
 import { preflightPlan } from './preflight.js';
 import { summarizeJev } from './ledger.js';
@@ -1829,6 +1831,12 @@ export async function openSession(
         });
     },
     settleScreen: (read) => settleReadScreen(read, { appId, releaseApp: installed }),
+    ...(platform === 'ios'
+      ? {
+          finishCutRead: (t?: TimingObserver, ms?: number) =>
+            stop.track(() => boundedCapture(ms, () => finishCutCommand(t && { now, observe: t }))),
+        }
+      : {}),
     captureScreen: (options) =>
       stop.track(() =>
         boundedCapture(options?.budgetMs, async () => {

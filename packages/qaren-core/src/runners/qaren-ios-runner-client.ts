@@ -33,6 +33,7 @@ import {
 import { DEVICE_LEASE_REQUIRED, leaseFromEnvironment } from './lease-env.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
 import {
+  CAPTURE_BUDGET_MS,
   measureTiming,
   observeTiming,
   RUNNER_MARKERS,
@@ -325,6 +326,10 @@ function cancelStartingRunner(child: ChildProcess): void {
 // caller can tell a READY-timeout apart from a failure before the launch step.
 let runnerLaunchCount = 0;
 let runnerState: FastRunnerState | null = null;
+// The newest command still without a reply, kept when a caller's deadline cuts it: the runner serves one request at
+// a time and finishes that command first, so /health waits behind it. It is set at the send because the next probe
+// can start before the cut call has unwound.
+let unanswered: { runner: FastRunnerState | null; sentAt: number } | undefined;
 let runnerPoisoned = false;
 let poisonReap: Promise<RunnerPostMortem> | null = null;
 let relaunchCapturePending = false;
@@ -1597,7 +1602,7 @@ export interface LivenessProbeDeps {
   httpProbe?: (port: number, timeoutMs: number) => Promise<HttpProbeResult>;
   /** Called when probe discovers 'dead' state. Defaults to the real teardown. */
   clearState?: () => void;
-  /** HTTP probe timeout in ms. Default 2000 (matches existing fastHealthCheck). */
+  /** HTTP probe timeout in ms. Default: the greater of 2000 and the cut command's remaining budget. */
   timeoutMs?: number;
   /** GH #383: injected plugin version for hermetic tests; undefined → getPluginVersion(). */
   pluginVersion?: string | null;
@@ -1860,10 +1865,13 @@ export async function probeFastRunnerLivenessDetailed(
   const processAlive = deps.processAlive ?? defaultProcessAlive;
   const httpProbe = deps.httpProbe ?? defaultHttpProbe;
   const clearState = deps.clearState ?? clearStateFile;
-  const timeoutMs = deps.timeoutMs ?? 2000;
 
   const state = getState();
   if (!state) return { liveness: 'dead' };
+  // A cut command's budget runs from its send, but even a probe near the end gets at least 2 s.
+  const held = unanswered?.runner === state ? unanswered : undefined;
+  const busyMs = held ? held.sentAt + CAPTURE_BUDGET_MS - performance.now() : 0;
+  const timeoutMs = deps.timeoutMs ?? Math.max(2000, busyMs);
 
   if (!processAlive(state.pid)) {
     clearState();
@@ -1925,6 +1933,7 @@ export async function probeFastRunnerLivenessDetailed(
     if (typeof res.protocolVersion === 'number') {
       state.protocolVersion = res.protocolVersion;
     }
+    if (unanswered === held) unanswered = undefined;
     return {
       liveness: 'alive',
       ...(res.protocolVersion !== undefined ? { runnerProtocolVersion: res.protocolVersion } : {}),
@@ -2230,6 +2239,10 @@ async function sendCommandOnce(
   const now = qaTiming?.now ?? (() => performance.now());
   let typeStarted: number | undefined;
   let typeOutcome: 'ok' | 'failed' = 'failed';
+  let sent: typeof unanswered;
+  const settled = () => {
+    if (unanswered === sent) unanswered = undefined;
+  };
   try {
     const capability = runnerState?.port === port ? runnerState.capability : undefined;
     if (!capability) {
@@ -2248,6 +2261,7 @@ async function sendCommandOnce(
           at: typeStarted,
         });
       }
+      unanswered = sent = { runner: runnerState, sentAt: performance.now() };
       return readerFetch(
         fetchImpl,
         `http://${runnerHostForPort(port)}:${port}/command`,
@@ -2264,6 +2278,7 @@ async function sendCommandOnce(
         resend,
       );
     });
+    settled();
     if (!resp)
       return {
         ok: false,
@@ -2294,6 +2309,7 @@ async function sendCommandOnce(
     return parsed;
   } catch (err) {
     throwIfCancelled();
+    settled();
     if ((err as { name?: string } | undefined)?.name === 'AbortError') {
       throw new Error(
         `RUNNER_TIMEOUT: qaren-ios-runner did not respond to "${String(body.command)}" within ${timeoutMs}ms — listener may be wedged`,
@@ -2907,6 +2923,17 @@ async function probeQaReadiness(
       at: qaTiming.now(),
     });
   return readiness;
+}
+
+// Waits for the runner to finish a command that a caller's deadline cut, before the next read starts its own clock.
+// True when there was one.
+export async function finishCutCommand(qaTiming?: TimingContext): Promise<boolean> {
+  const held = unanswered;
+  if (!held || held.runner !== runnerState) return false;
+  await probeQaReadiness(qaTiming, 1);
+  // It answered, is gone or used up its time, so no later probe waits for that command again.
+  if (unanswered === held) unanswered = undefined;
+  return true;
 }
 
 function runnerHostPostMortem(): Partial<TimingEvent> {
@@ -3583,6 +3610,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     const code = resp.error?.code;
     const shown = runnerMessage(message, code, args);
     if (presenceRequested && resp.error?.reason !== 'app-not-running') {
+      if (code === 'IOS_OWNER_PROMPT_PRESENT') return failResult(shown, code, { mutation: 'none' });
       if (
         !advisorySnapshot &&
         (code === 'RUNNER_TIMEOUT' || message.includes('main thread execution timed out'))

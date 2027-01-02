@@ -11,6 +11,8 @@ import { cancellationSignal } from '../../../dist/domain/cancellation.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
 import { HandlerError } from '../../../dist/qa/adapt.js';
 import { openSession } from '../../../dist/qa/walk.js';
+import { boundedCapture, CaptureDeadline } from '../../../dist/qa/capture.js';
+import { walkBlock } from '../../../dist/qa/walker.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { JevError } from '../../../dist/qa/questions.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
@@ -24,6 +26,8 @@ import {
 import {
   _setFastRunnerStateForTest,
   _setFetchForTest,
+  finishCutCommand,
+  runIOS,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
 import {
   REQUIRED_IOS_COMMANDS,
@@ -31,7 +35,7 @@ import {
   RUNNER_PROTOCOL_VERSION,
   getPluginVersion,
 } from '../../../dist/runners/protocol.js';
-import type { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
+import { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
 import { ownClock } from '../../helpers/own-clock.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -826,6 +830,7 @@ function startPhysical(
   handler: SnapshotHandler,
   appId = 'com.example.synthetic',
   interaction?: WireRequest['interaction'],
+  open = openSession,
 ) {
   const plan = '1. Wait for "Start"\n✓ "Start"';
   const request: WireRequest = {
@@ -851,7 +856,7 @@ function startPhysical(
     appSource: 'installed',
     ...(interaction ? { interaction } : {}),
   };
-  return openSession(
+  return open(
     request,
     () => undefined,
     () => undefined,
@@ -964,13 +969,74 @@ test('a phone with listed testIDs hands them to the runner and opens only press 
   }
 });
 
-// Intent: a system prompt on a phone stops the run; the next gesture must not be sent.
-test('a prompt that answers a phone gesture stops the walk with its own refusal', async () => {
-  const session = await startPhysical(
-    physicalHandler([], [], iosPhysical.appPid),
-    'com.example.synthetic',
-    { policy: 'navigation-only', targets: ['tab-home'] },
-  );
+test('an installed session aborts the pending health request at the next Wait deadline', async (t) => {
+  const session = await startPhysical(physicalHandler([], [], iosPhysical.appPid));
+  const advance = ownClock(t);
+  const deviceId = iosPhysical.hardwareUdid;
+  const bundleId = 'com.example.synthetic';
+  _setFastRunnerStateForTest({
+    schemaVersion: 1,
+    pid: process.pid,
+    port: 12345,
+    deviceId,
+    bundleId,
+    startedAt: new Date().toISOString(),
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+  });
+  const health = () =>
+    Response.json({
+      ok: true,
+      protocolVersion: RUNNER_PROTOCOL_VERSION,
+      runnerVersion: getPluginVersion(),
+      commands: REQUIRED_IOS_COMMANDS,
+      capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'],
+    });
+  let sent = false;
+  let probe: AbortSignal | undefined;
+  const late = Promise.withResolvers<Response>();
+  _setFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health')) {
+      if (!sent) return health();
+      probe = init?.signal ?? undefined;
+      return late.promise;
+    }
+    sent = true;
+    return new Promise(() => undefined);
+  });
+  try {
+    const cut = assert.rejects(
+      boundedCapture(10, () =>
+        runIOS({ command: 'snapshot', qaReadOnly: true, deviceId, bundleId }),
+      ),
+      CaptureDeadline,
+    );
+    await advance(0);
+    assert.ok(sent);
+    await advance(10);
+    await cut;
+    const waiting = walkBlock(parsePlan('1. Wait for "Start" within 1 s').blocks![0], {
+      ...session.deps,
+      now: Date.now,
+      recoverRunner: undefined,
+      captureScreen: async () => assert.fail('the reader was not ready'),
+    });
+    await advance(0);
+    assert.equal(probe?.aborted, false);
+    await advance(1_000);
+    assert.equal(probe?.aborted, true);
+    assert.match(String((await waiting).failure?.seen), /TARGET_WAIT_TIMEOUT/);
+    late.resolve(health());
+    await advance(0);
+    assert.equal(await finishCutCommand(), true, 'the late reply did not clear the pending read');
+  } finally {
+    late.resolve(health());
+    _setFastRunnerStateForTest(null);
+    _setFetchForTest(fetch);
+    await session.close();
+  }
+});
+
+function promptRunner(t: TestContext) {
   const sends: string[] = [];
   setActiveSessionInMemoryForTest({
     name: 'synthetic-installed-physical',
@@ -994,18 +1060,67 @@ test('a prompt that answers a phone gesture stops the walk with its own refusal'
         protocolVersion: RUNNER_PROTOCOL_VERSION,
         runnerVersion: getPluginVersion(),
         commands: REQUIRED_IOS_COMMANDS,
-        capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'],
+        capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1', 'PLATFORM_PRESENCE_V2'],
       });
-    sends.push(JSON.parse(String(init?.body)).command);
+    const { command, platformPresence } = JSON.parse(String(init?.body));
+    sends.push(platformPresence ? `${command}:presence` : command);
+    if (command === 'snapshot' && !platformPresence) return new Promise(() => undefined);
     return Response.json({
       ok: false,
       error: {
         code: 'IOS_OWNER_PROMPT_PRESENT',
-        message: 'IOS_OWNER_PROMPT_PRESENT: a system prompt is open on the device.',
+        // A presence read must keep the typed refusal even without a code in the message.
+        message: platformPresence
+          ? 'A system prompt is open on the device.'
+          : 'IOS_OWNER_PROMPT_PRESENT: a system prompt is open on the device.',
         mutation: 'none',
       },
     });
   });
+  t.after(() => {
+    _setFastRunnerStateForTest(null);
+    _setFetchForTest(fetch);
+    resetActiveSessionInMemoryForTest();
+  });
+  return sends;
+}
+
+test('a phone prompt latched during a cut Wait stops the walk on the presence read', async (t) => {
+  // A walk module owns one terminal stop, so independent walks need separate module instances.
+  const walk = await import(new URL('../../../dist/qa/walk.js?latched', import.meta.url).href);
+  const advance = ownClock(t);
+  const bind = physicalHandler([], [], iosPhysical.appPid);
+  const snapshot = createDeviceSnapshotHandler();
+  let admitted = false;
+  const session = await startPhysical(
+    (args) => (admitted && args.action === 'snapshot' ? snapshot(args) : bind(args)),
+    'com.example.synthetic',
+    { policy: 'navigation-only', targets: ['tab-home'] },
+    walk.openSession,
+  );
+  t.after(() => session.close());
+  admitted = true;
+  const sends = promptRunner(t);
+  const waiting = walkBlock(parsePlan('1. Wait for "Start"').blocks![0], {
+    ...session.deps,
+    walkDeadlineMs: 60_000,
+  });
+  await advance(0);
+  await advance(14_999);
+  assert.deepEqual(sends, ['snapshot']);
+  await Promise.all([assert.rejects(waiting, { code: 'IOS_OWNER_PROMPT_PRESENT' }), advance(1)]);
+  assert.equal(walk.stop.signal.reason.code, 'IOS_OWNER_PROMPT_PRESENT');
+  assert.equal((await session.deps.scroll('down', new QaDispatchContext(10, () => 1))).ok, false);
+  assert.deepEqual(sends, ['snapshot', 'snapshot:presence']);
+});
+
+test('a prompt that answers a phone gesture stops the walk with its own refusal', async (t) => {
+  const session = await startPhysical(
+    physicalHandler([], [], iosPhysical.appPid),
+    'com.example.synthetic',
+    { policy: 'navigation-only', targets: ['tab-home'] },
+  );
+  const sends = promptRunner(t);
   try {
     const scroll = () => session.deps.scroll('down', new QaDispatchContext(10, () => 1));
     await assert.rejects(scroll(), (error: { code?: string }) => {
@@ -1016,9 +1131,6 @@ test('a prompt that answers a phone gesture stops the walk with its own refusal'
     assert.equal((await scroll()).ok, false);
     assert.deepEqual(sends, ['drag'], 'nothing was sent after the prompt');
   } finally {
-    _setFastRunnerStateForTest(null);
-    _setFetchForTest(fetch);
-    resetActiveSessionInMemoryForTest();
     await session.close();
   }
 });

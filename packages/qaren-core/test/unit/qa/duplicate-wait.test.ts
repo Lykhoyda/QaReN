@@ -1,5 +1,8 @@
 import { OverlayHits } from '../../../dist/qa/live-hit.js';
-import { CaptureDeadline } from '../../../dist/qa/capture.js';
+import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
+import { RunCancelledError, withCancellation } from '../../../dist/domain/cancellation.js';
+import { CAPTURE_BUDGET_MS, WAIT_BUDGET_MS } from '../../../dist/qa/timing.js';
+import { navigationOnly } from '../../../dist/qa/interaction-policy.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
@@ -327,6 +330,95 @@ function overlayRead(withText: boolean): Screen {
     })),
   );
 }
+
+const expiry = [
+  'first read',
+  'first decision',
+  'cut poll',
+  'changing screen',
+  'last pause',
+] as const;
+const replies = [
+  'prompt',
+  'target',
+  'app alert',
+  'late prompt',
+  'unavailable',
+  'down',
+  'cancelled',
+] as const;
+
+async function expiredPhoneWait(at: (typeof expiry)[number], after: (typeof replies)[number]) {
+  const f = fake(() => assert.fail('unexpected capture'));
+  const stop = new AbortController();
+  let now = 0;
+  const events: string[] = [];
+  f.deps.readOnly = true;
+  f.deps.interaction = navigationOnly([]);
+  f.deps.now = () => now;
+  f.deps.sleep = async (ms) => {
+    now += ms;
+  };
+  f.deps.hideDevMenu = async () => assert.fail('a phone cannot dismiss an overlay');
+  f.deps.hitProbe = async () => {
+    events.push('hit');
+    now = WAIT_BUDGET_MS;
+    return 'hittable';
+  };
+  f.deps.recoverRunner = async () => {
+    events.push('health');
+    if (after === 'cancelled') stop.abort(new RunCancelledError());
+    if (at === 'first read') now = 19_000;
+    return after === 'down' ? 'down' : 'alive';
+  };
+  f.deps.captureScreen = async (options) => {
+    if (now >= WAIT_BUDGET_MS) {
+      events.push('diagnosis');
+      assert.equal(now, at === 'first read' ? 19_000 : WAIT_BUDGET_MS);
+      assert.equal(options?.budgetMs, CAPTURE_BUDGET_MS);
+      if (after === 'app alert') return capture([{ ...title, type: 'Alert' }]);
+      if (after === 'unavailable') throw new NativeCaptureError();
+      if (after === 'late prompt') now += CAPTURE_BUDGET_MS;
+      const target = capture([text(ID, inner)]);
+      return after === 'target' ? target : { ...target, front: 'dialog' };
+    }
+    if (at === 'first read' || (at === 'cut poll' && now >= 14_000)) {
+      now += options!.budgetMs!;
+      throw new CaptureDeadline();
+    }
+    if (at === 'first decision') {
+      now = 14_900;
+      return overlayRead(true);
+    }
+    if (at === 'changing screen') return capture([text(String(now), inner)]);
+    return capture([title]);
+  };
+  const walk = withCancellation(stop.signal, () => walkBlock(block(wait), f.deps));
+  if (after === 'cancelled') await assert.rejects(walk, RunCancelledError);
+  else {
+    const result = await walk;
+    assert.equal(result.block.outcome, 'fail');
+    if (after === 'prompt') assert.equal(result.refusal?.code, 'IOS_OWNER_PROMPT_PRESENT');
+    else if (after === 'down') assert.equal(result.refusal?.code, 'RN_FAST_RUNNER_DOWN');
+    else {
+      assert.equal(result.refusal, undefined);
+      if (at === 'first read') assert.match(seen(result), /^TARGET_WAIT_TIMEOUT/);
+      else if (at === 'first decision' || at === 'changing screen')
+        assert.match(seen(result), /ITEM_DEADLINE_EXCEEDED/);
+      else assert.match(seen(result), /did not appear within 15s/);
+    }
+  }
+  assert.deepEqual(f.actions, []);
+  assert.deepEqual(events, [
+    ...(at === 'first decision' ? ['hit'] : []),
+    'health',
+    ...(after === 'down' || after === 'cancelled' ? [] : ['diagnosis']),
+  ]);
+}
+
+for (const at of expiry)
+  for (const after of replies)
+    test(`expired iPhone Wait at ${at}: ${after}`, () => expiredPhoneWait(at, after));
 
 async function waitHitsAtDeadline(recoverRead?: Screen) {
   let now = 0;
