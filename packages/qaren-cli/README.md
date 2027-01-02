@@ -6694,13 +6694,16 @@ removing it.
 A quoted Wait's text target passes on a whole text, not on part of a longer one, while a
 `✓` check with the same words passes on part of a text. When a quoted Wait of the plan
 fails and a read of the app for it showed the quoted words inside a longer text, the
-failed row's reason and `failure.seen` add `a read showed the quoted words inside a
-longer text`. Reads taken while the Tap before the Wait settled count. The sentence states
-what one read showed, not that no other read showed the whole text, and names no cause and
-no edit: the failure keeps its suggestion, code and screenshots. A read holding the whole
-text, even where the keyboard or the screen edge hides it, is not counted. Only one text
-the app shows counts: a text field, filled or not, and a label QaReN joins from several
-texts give no such sentence. A saved login's Wait does not say it. QaReN takes no extra
+failed row's reason and `failure.seen` add
+`a read showed the quoted words inside a longer text`. Reads taken while the Tap before
+the Wait settled count. The sentence states what one read showed, not that no other read
+showed the whole text, and names no cause and no edit: the failure keeps its suggestion,
+code and screenshots. A read holding the whole text, even where the keyboard or the screen
+edge hides it, is not counted. It comes only from an element that is no text field and has
+no listed element inside it, so a container whose words are only its own gives none
+either. It can still rest on words the app does not show as one text where an element with
+nothing listed inside takes its label from hidden parts, or where QaReN does not recognise
+a custom text field as a field. A saved login's Wait does not say it. QaReN takes no extra
 screenshot, so a short message which vanished before the Wait ended may have no picture.
 
 A quoted `Wait for "…" to appear` directly after a Tap also counts what QaReN read

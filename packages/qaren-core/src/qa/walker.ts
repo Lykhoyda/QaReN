@@ -4404,13 +4404,12 @@ async function walkBlockScoped(
       (screen.paintedText ?? screen.visibleText).includes(quoted) ||
       screen.labelText?.includes(quoted) === true ||
       screen.elements.some((element) => element.label === quoted);
-    // Only one text the app shows counts: a field's line and a label joined from several texts are QaReN's wording.
-    const shown = literalCarriers(screen, quoted).some(
-      (e) => !isPossibleInput(e) && e.semantic?.nativePresence?.labelSource !== 'descendant',
-    );
+    // An element with others listed inside may only copy or join their words, a field's among them.
+    const outer = new Set(screen.elements.flatMap(ancestorsOf));
+    const own = literalCarriers(screen, quoted).some((e) => !isPossibleInput(e) && !outer.has(e));
     if (
       whole ||
-      !shown ||
+      !own ||
       literalEvidence(screen, quoted, 'contains').verdict !== 'pass' ||
       screen.unresolvedText?.includes(quoted)
     )

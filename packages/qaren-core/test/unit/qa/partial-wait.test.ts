@@ -147,14 +147,58 @@ for (const [name, words, screen] of [
     assert.doesNotMatch(JSON.stringify(w.ledger), SAID);
   });
 
-test('a longer text beside a field holding the same words still says so', async () => {
+// A container with nothing of its own takes its label from the field inside it, on an iOS read with no word on
+// where a label came from.
+const around = (
+  type: string,
+  label: string,
+  name?: string,
+  extra: Partial<NativeNode> = {},
+): Screen =>
+  phone([
+    list,
+    node(type, label, { ...LOW, height: 60 }),
+    node('TextField', name, LOW, { value: 'Berlin Mitte', depth: 3, parentIndex: 3, ...extra }),
+  ]);
+const emptied = { value: undefined, placeholder: 'Search tasks...' };
+
+for (const [name, words, screen] of [
+  ['an iOS cell that repeats its field’s value', 'Berlin', around('Cell', 'Berlin Mitte')],
+  ['an iOS view that repeats its field’s value', 'Berlin', around('Other', 'Berlin Mitte')],
+  [
+    'an iOS cell named by its field’s name and value',
+    'Berlin',
+    around('Cell', 'City, Berlin Mitte', 'City'),
+  ],
+  [
+    'an iOS cell that repeats an empty field’s placeholder',
+    'Search tas',
+    around('Cell', 'Search tasks...', undefined, emptied),
+  ],
+] as const)
+  test(`no sentence from ${name}`, async () => {
+    const w = await walk({
+      android: false,
+      plan: `1. Tap "save"\n2. Wait for "${words}" to appear`,
+      after: () => screen,
+    });
+    assert.equal(w.ledger.verdict, 'FAIL', JSON.stringify(w.ledger));
+    assert.doesNotMatch(JSON.stringify(w.ledger), SAID);
+  });
+
+test('a separate longer text beside a field and its cell still says so once', async () => {
   const w = await walk({
+    android: false,
+    plan: '1. Tap "save"\n2. Wait for "Berlin" to appear',
     after: () =>
       phone([
         list,
-        node('TextField', 'City', LOW, { value: WORDS }),
-        node('StaticText', WORDS, save.rect!),
+        node('Cell', 'Berlin Mitte', { ...LOW, height: 60 }),
+        node('TextField', 'City', LOW, { value: 'Berlin Mitte', depth: 3, parentIndex: 3 }),
+        node('StaticText', 'Berlin tour', save.rect!),
       ]),
   });
-  assert.match(w.failure.seen, SAID);
+  const said = (text: string) => text.split(SAID).length - 1;
+  assert.equal(said(String(w.row(2)!.reason)), 1);
+  assert.equal(said(w.failure.seen), 1);
 });
