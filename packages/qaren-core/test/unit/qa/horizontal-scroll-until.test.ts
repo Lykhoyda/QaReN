@@ -1,10 +1,14 @@
 // Scroll right until / Swipe left until: the walker drags only the target's own sideways list,
 // places the target inside it, and stops with a typed refusal that says whether the list moved.
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { runPlan, walkBlock } from '../../../dist/qa/walker.js';
+import { runPlan } from '../../../dist/qa/walker.js';
 import {
   horizontalPlacement,
   horizontalScrollBand,
@@ -37,6 +41,8 @@ function chipScreen(
     alert?: boolean;
     // A button on the page below the rows, in no sideways list.
     outside?: string;
+    // That button's testID, when it is not its label.
+    outsideId?: string;
   } = {},
 ): Screen {
   const nodes: NativeNode[] = [
@@ -118,7 +124,7 @@ function chipScreen(
       index: nodes.length,
       parentIndex: 2,
       type: 'Button',
-      identifier: options.outside,
+      identifier: options.outsideId ?? options.outside,
       label: options.outside,
       hittable: true,
       rect: { x: 16, y: 420, width: 200, height: 44 },
@@ -399,21 +405,91 @@ test('an incomplete capture refuses with its own cause instead of failing the st
   assert.deepEqual(f.actions, []);
 });
 
-test('a stored ID missing before the first sideways drag keeps its replay miss, so the line re-walks', async () => {
-  const block = parsePlan('1. Scroll right until "chip-z"').blocks![0];
-  block.items[0] = {
-    ...block.items[0],
-    until: { quoted: 'chip-z', phrase: 'chip-z', exact: 'id' },
-  } as (typeof block.items)[0];
+// Intent: a saved sideways Scroll whose stored testID is gone is walked again from its plan line,
+// as other saved steps are.
+async function replayAfterRename(platform: 'ios' | 'android', now: Screen, outsideId = 'chip-z') {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'qaren-sideways-'));
+  mkdirSync(joinPath(appRoot, '.qaren'));
+  const store = { appRoot, platform, appId: 'com.example.app' };
+  const plan = parsePlan('1. Scroll right until "chip-z"').blocks!;
+  const file = joinPath(appRoot, '.qaren', 'actions', `${plan[0].slug}.yaml`);
+  const run = async (screen: Screen) => {
+    const f = walker(
+      [screen],
+      scriptedJudge(() => assert.fail('quoted lines need no model')),
+    );
+    f.deps.platform = platform;
+    const result = await runPlan(plan, f.deps, [], store);
+    return { result, actions: f.actions, rows: result.steps.map((row) => row.outcome) };
+  };
+  const saved = await run(chipScreen(0, { sideways: false, outside: 'chip-z', outsideId }));
+  assert.equal(saved.result.verdict, 'PASS', JSON.stringify(saved.result));
+  const before = readFileSync(file, 'utf8');
+  assert.match(before, outsideId ? /id: "chip-z"/ : /text: "chip-z"/);
+  const replayed = await run(now);
+  const after = readFileSync(file, 'utf8');
+  rmSync(appRoot, { recursive: true, force: true });
+  return { ...replayed, before, after };
+}
+
+for (const platform of ['ios', 'android'] as const) {
+  test(`a saved sideways Scroll whose testID is gone is walked again and passes on the words (${platform})`, async () => {
+    const { result, actions, after, rows } = await replayAfterRename(
+      platform,
+      chipScreen(0, { sideways: false, outside: 'chip-z', outsideId: 'renamed' }),
+    );
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+    assert.deepEqual(actions, []);
+    assert.deepEqual(rows, ['retry', 'pass']);
+    assert.match(after, /id: "renamed"/);
+  });
+
+  for (const [saved, outsideId] of [
+    ['testID', 'chip-z'],
+    ['text', ''],
+  ]) {
+    test(`a sideways Scroll saved by ${saved} and walked again without its words fails on the screen (${platform})`, async () => {
+      const { result, actions, before, after, rows } = await replayAfterRename(
+        platform,
+        chipScreen(0, { sideways: false }),
+        outsideId,
+      );
+      assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+      assert.match(reasonOf(result), /is not on screen/);
+      assert.deepEqual(actions, []);
+      assert.deepEqual(rows, ['retry', 'fail']);
+      assert.equal(after, before);
+    });
+  }
+}
+
+// Intent: a saved step's miss is the only new pass a sideways stop may add, so unresolved words
+// still refuse without a recovery that dismisses a later prompt and passes on a retry.
+test('unresolved words with no sideways list refuse without a recovery', async () => {
   const f = walker(
-    [chipScreen(0, { sideways: false })],
-    scriptedJudge(() => assert.fail('exact replay cannot ask Jev')),
+    [],
+    scriptedJudge(() => assert.fail('quoted lines need no model')),
   );
+  const screen = chipScreen(0, { sideways: false });
+  let reads = 0;
+  let dismissed = false;
+  f.deps.hideDevMenu = async () => assert.fail('unexpected overlay action');
+  f.deps.dialog = async () => {
+    dismissed = true;
+    return { ok: true, proven: true };
+  };
+  f.deps.captureScreen = async () => {
+    reads += 1;
+    if (reads === 1) return { ...screen, unresolvedText: ['Offer'] };
+    return dismissed
+      ? chipScreen(0, { sideways: false, outside: 'Offer' })
+      : { ...screen, front: 'dialog' as const };
+  };
   await assert.rejects(
-    walkBlock(block, f.deps, 0, [], undefined, undefined, { mode: 'replay' }),
-    /REPLAY_SELECTOR: 0 identities match the stored id "chip-z"/,
+    runPlan(parsePlan('1. Scroll right until "Offer"').blocks!, f.deps),
+    /VISIBILITY_UNSURE/,
   );
-  assert.deepEqual(f.actions, []);
+  assert.equal(dismissed, false);
 });
 
 // A screen made of the app, its window and a full-screen page of `pageType`, then `nodes`, whose
