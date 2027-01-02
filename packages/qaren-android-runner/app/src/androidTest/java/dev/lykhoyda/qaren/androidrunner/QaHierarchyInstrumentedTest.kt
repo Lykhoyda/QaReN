@@ -318,6 +318,7 @@ class QaHierarchyInstrumentedTest {
                 QaHierarchyFixtureActivity.OWN_TEXT_NAME to false,
                 QaHierarchyFixtureActivity.OWN_TEXT_VALUE to false,
                 QaHierarchyFixtureActivity.OWN_TEXT_HINT to false,
+                QaHierarchyFixtureActivity.OWN_TEXT_TURNED_OFF to false,
             ),
             plain.filter { it.getString("label").isNotEmpty() }
                 .associate { it.getString("label") to it.optBoolean("ownText") },

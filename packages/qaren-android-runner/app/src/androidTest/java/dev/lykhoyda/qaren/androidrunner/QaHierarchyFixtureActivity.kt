@@ -160,28 +160,33 @@ class QaHierarchyFixtureActivity : Activity() {
         }
     }
 
-    // Views that all report the class android.view.View: words a person reads, a name only a screen reader says, and
-    // a text field the app turned off, once with a value and once with its placeholder.
+    // Views that all report the class android.view.View: words a person reads, a name only a screen reader says, a
+    // read-only text field, once with a value and once with its placeholder, and a text field the app turned off.
+    // Android reports that last one as editable and the read-only ones not: an EditText always holds editable text, and
+    // setRawInputType gives a TextView the input type of a field without making its text editable.
     private fun launchOwnTextFixture() {
         val words = TextView(this)
         words.setText(OWN_TEXT_WORDS)
         val named = View(this)
         named.contentDescription = OWN_TEXT_NAME
-        val filled = EditText(this)
+        val filled = TextView(this)
         filled.setText(OWN_TEXT_VALUE)
-        filled.isEnabled = false
-        val empty = EditText(this)
+        filled.setRawInputType(InputType.TYPE_CLASS_TEXT)
+        val empty = TextView(this)
         empty.hint = OWN_TEXT_HINT
-        empty.isEnabled = false
+        empty.setRawInputType(InputType.TYPE_CLASS_TEXT)
+        val turnedOff = EditText(this)
+        turnedOff.setText(OWN_TEXT_TURNED_OFF)
+        turnedOff.isEnabled = false
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        for (view in arrayOf(words, named, filled, empty)) {
+        for (view in arrayOf(words, named, filled, empty, turnedOff)) {
             view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             view.accessibilityDelegate = PlainViewRole()
             column.addView(view, LinearLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT))
         }
         val root = FrameLayout(this)
-        root.addView(column, rowParams(0, 4))
+        root.addView(column, rowParams(0, 5))
         setContentView(root)
     }
 
@@ -331,6 +336,7 @@ class QaHierarchyFixtureActivity : Activity() {
         const val OWN_TEXT_NAME = "Open the terms"
         const val OWN_TEXT_VALUE = "Locked value"
         const val OWN_TEXT_HINT = "Locked placeholder"
+        const val OWN_TEXT_TURNED_OFF = "Turned-off value"
         const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
         const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"

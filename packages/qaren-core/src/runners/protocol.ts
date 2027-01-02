@@ -73,7 +73,7 @@ export const REQUIRED_ANDROID_FEATURES = [
   'FILL_CAUSE_V1',
   // A runner without it takes no picture of a list's words, so a cover listed before the list is dragged and passed.
   'QA_TEXT_PAINT_V1',
-  // A runner without it does not mark the words of a Text with a role such as link, or marks a turned-off field's value as such words.
+  // A runner without it does not mark the words of a Text with a role such as link, or marks a read-only field's value as such words.
   'OWN_TEXT_V1',
 ] as const;
 

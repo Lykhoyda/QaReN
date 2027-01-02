@@ -5781,9 +5781,10 @@ capability makes an older runner stale in the same way, because the rule for
 
 An Android QA snapshot node carries `ownText` only when its label is the view's own text:
 not an `accessibilityLabel`, not a password, and not the value or placeholder of a text
-field, also one the app turned off. A view that shows other text which nobody can type
-into, such as a password or the value or placeholder of a turned-off field, carries
-`frameOnlyText` instead. The required `OWN_TEXT_V1` capability makes an older runner stale
+field. A view that shows other text which Android does not report as editable, such as a
+masked text or the value or placeholder of a read-only text field, carries `frameOnlyText`
+instead. Android still reports a React Native `TextInput` with `editable={false}` as
+editable, so it carries neither. The required `OWN_TEXT_V1` capability makes an older runner stale
 in the same way. [Literal evidence](#plan-checks-and-screen-evidence) uses `ownText` alone
 to read the words of a link. The rule for
 [views over an Android list](#views-over-an-android-list) counts the places of both and
@@ -6556,11 +6557,12 @@ view covers the list when the picture shows none of the words it holds and at le
 are missing. Words that a smaller view hides, or a sticky header of the list itself, are
 not charged to the page behind them. A picker's list counts whole when its rows hide
 them. A word is text that an element of the list paints itself, also in a button or a
-link. An accessibility label is not one, because no screen shows it. A text field the app
-turned off counts by its place alone, also one with a password: it helps to tell that a
-view may hide the list, but its value or placeholder does not become text for a step or a
-report. QaReN takes no picture while a password is on the screen. A field a person can
-type into does not count here. This works the same with and without Expo's layer, so also
+link. An accessibility label is not one, because no screen shows it. A masked text or a
+read-only text field counts by its place alone: it helps to tell that a view may hide the
+list, but its value or placeholder does not become text for a step or a report. QaReN
+takes no picture while a password is on the screen. A text field that Android reports as
+editable does not count here, and a React Native `TextInput` stays editable for Android
+when the app turns it off. This works the same with and without Expo's layer, so also
 in an [installed release build](#test-an-installed-release-build). A screen without such a
 view costs no picture. Android can list a page background as a separate view beside the
 list. When it spans two or more list words, QaReN may request a picture even without a

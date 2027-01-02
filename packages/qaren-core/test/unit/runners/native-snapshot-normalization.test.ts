@@ -381,7 +381,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
     nodes.map((n) => n.ownText),
     [undefined, true, undefined, undefined, undefined],
   );
-  // Without this fact a view over one text and a turned-off field holds one place, and QaReN does not look for a cover.
+  // Without this fact a view over one text and a read-only field holds one place, and QaReN does not look for a cover.
   assert.deepEqual(
     nodes.map((n) => n.frameOnlyText),
     [undefined, undefined, undefined, undefined, true],

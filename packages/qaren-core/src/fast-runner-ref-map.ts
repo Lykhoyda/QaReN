@@ -44,7 +44,7 @@ export interface FlatNode {
   drawingOrder?: number;
   /** Android QA reads: the label is the node's own text, not an accessibility label or a text field's value, present only when true. */
   ownText?: boolean;
-  /** Android QA reads: the node shows text that is no `ownText`, such as a turned-off field's value, present only when true. */
+  /** Android QA reads: the node shows text that is no `ownText`, such as a read-only field's value, present only when true. */
   frameOnlyText?: boolean;
   /** Android QA reads that ask for it: whether the screen shows this node's own text; absent without an answer. */
   textPainted?: boolean;

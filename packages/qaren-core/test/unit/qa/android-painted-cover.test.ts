@@ -658,7 +658,7 @@ test('a cover over rows whose words lie in buttons or links stops every line', a
   }
 });
 
-// A panel over one text and one field the app turned off passed the covered text: only words to read counted as places a
+// A panel over one text and one read-only field passed the covered text: only words to read counted as places a
 // view can hide, a field's value is none, and so no view held two places and no picture was asked for.
 const FIELD = 'Locked value';
 function textAndField({
@@ -684,7 +684,7 @@ function textAndField({
   return { on, ...row };
 }
 
-test('a panel over one text and one turned-off field stops every line and never names the field', async () => {
+test('a panel over one text and one read-only field stops every line and never names the field', async () => {
   const { on, id, text } = textAndField({ panel: true, hides: true });
   for (const plan of [
     '1. Scroll down until "row-59"\n',
@@ -698,7 +698,7 @@ test('a panel over one text and one turned-off field stops every line and never 
   }
 });
 
-test('a text beside a turned-off field passes with nothing over them, and the words of the field are never read', async () => {
+test('a text beside a read-only field passes with nothing over them, and the words of the field are never read', async () => {
   for (const panel of [false, true]) {
     const { on, id, text } = textAndField({ panel });
     for (const [line, plan] of PLANS({ id, text })) {
@@ -843,7 +843,7 @@ for (const [name, page, at] of [
 // The runner takes no picture while a password is on the screen, so only the places tell that a view held the message.
 const BESIDE_PASSWORD = textAndField({ panel: true, hides: true, password: true }).on;
 const PASSWORD_LEFT = textAndField({ panel: false, password: true }).on;
-test('a row that only a reading right after a Tap listed under a view, beside a turned-off password field, fails the Wait once the view left with it', async () => {
+test('a row that only a reading right after a Tap listed under a view, beside a read-only password field, fails the Wait once the view left with it', async () => {
   const { ledger, line, pictures } = await brieflyListed(
     BESIDE_PASSWORD,
     from(GONE_AT, { page: PASSWORD_LEFT }),
@@ -881,7 +881,7 @@ for (const [name, page, at, leaves] of [
   ],
   ['a second alike view', saved.screens['release cover'], oneOfTwoLeft(2_000, 9_000), 9_000],
   [
-    'a view over it and a turned-off password field leaving with it',
+    'a view over it and a read-only password field leaving with it',
     BESIDE_PASSWORD,
     from(GONE_AT, { page: PASSWORD_LEFT }),
     GONE_AT,

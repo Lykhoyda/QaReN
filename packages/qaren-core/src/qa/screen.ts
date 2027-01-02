@@ -578,8 +578,8 @@ export function hasNativeSheet(screen: Screen): boolean {
 }
 
 /**
- * Whether an element paints text that nobody can type into, whatever its class, so a view over it may hide something.
- * Android only. A password or a turned-off field's value counts by its place alone: this never makes it a word to read or
+ * Whether an element paints text that Android does not call editable, whatever its class, so a view over it may hide something.
+ * Android only. A password or a read-only field's value counts by its place alone: this never makes it a word to read or
  * to report, and it is no permission for a picture.
  */
 export function paintsText(element: Element): boolean {
@@ -723,7 +723,7 @@ export interface NativeNode {
   drawingOrder?: number;
   // Android only: the label is the node's own text, not an accessibility label or a text field's value.
   ownText?: boolean;
-  // Android only: the node shows text that is not its own words, such as a password or a turned-off field's value.
+  // Android only: the node shows text that is not its own words, such as a password or a read-only field's value.
   frameOnlyText?: boolean;
   // Android only, on a read that asked for it: whether the screen shows this node's own text.
   textPainted?: boolean;

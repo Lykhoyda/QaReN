@@ -90,7 +90,8 @@ object QaHierarchy {
         val sampledParent: Any? = null,
         // [bounds] shows the node's full size, not the strip a viewport left of it.
         val whole: Boolean = true,
-        // AccessibilityNodeInfo.inputType is set: a text field, also one that is disabled and so not [editable].
+        // AccessibilityNodeInfo.inputType is set: a text field. Android can report a read-only one as not [editable], but an
+        // EditText the app turned off stays [editable].
         val textField: Boolean = false,
     )
 
@@ -137,8 +138,8 @@ object QaHierarchy {
         val identifierIsLabel: Boolean = false,
         // [label] is the view's own text: no content description, and no value or placeholder of a text field.
         val ownText: Boolean = false,
-        // The view shows text that is no [ownText], such as a password or a turned-off field's value: a place a view can
-        // hide, not words to read. Every text a person cannot type into is one of the two, however strict [ownText] is.
+        // The view shows text that is no [ownText], such as a password or a read-only field's value: a place a view can
+        // hide, not words to read. Every text that is not [editable] is one of the two, however strict [ownText] is.
         val frameOnlyText: Boolean = false,
     )
 

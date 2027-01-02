@@ -348,7 +348,7 @@ class QaHierarchyTest {
     }
 
     // A list whose words are all links could not be read as text: a link's words come in a plain view. A panel over one
-    // text and one turned-off field hid both unseen, because nothing told the core that the field shows text there.
+    // text and one read-only field hid both unseen, because nothing told the core that the field shows text there.
     @Test fun aTextNoOneCanTypeIntoIsAViewsOwnWordsOrCountsByItsPlaceOnly() {
         val view = "android.view.View"
         val nodes = mapOf(
@@ -357,15 +357,16 @@ class QaHierarchyTest {
             "spoken name only" to node(view, text = "", desc = "Open row 4"),
             "field" to node(view, text = "Ada").copy(editable = true),
             "field with an input type" to node(view, text = "Ada").copy(editable = true, textField = true),
-            "disabled field" to node(view, text = "Ada", enabled = false).copy(textField = true),
-            "empty disabled field" to node(view, text = "", desc = "Name", enabled = false).copy(textField = true),
+            "turned-off field" to node(view, text = "Ada", enabled = false).copy(editable = true, textField = true),
+            "read-only field" to node(view, text = "Ada").copy(textField = true),
+            "empty read-only field" to node(view, text = "", desc = "Name").copy(textField = true),
             "password" to node(view, text = "Ada", password = true),
-            "disabled password" to node(view, text = "Ada", password = true, enabled = false).copy(textField = true),
+            "read-only password" to node(view, text = "Ada", password = true).copy(textField = true),
         ).mapValues { (_, raw) -> QaHierarchy.node(raw)!! }
 
         assertEquals(setOf("link", "link with a spoken name"), nodes.filterValues { it.ownText }.keys)
         assertEquals(
-            setOf("disabled field", "password", "disabled password"),
+            setOf("read-only field", "password", "read-only password"),
             nodes.filterValues { it.frameOnlyText }.keys,
         )
     }
