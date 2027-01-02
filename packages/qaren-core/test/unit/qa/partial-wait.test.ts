@@ -5,8 +5,10 @@ import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import type { Screen } from '../../../dist/qa/screen.js';
+import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import {
+  list,
+  LOW,
   node,
   phone,
   save,
@@ -93,4 +95,66 @@ test('a protected rest of the longer text stays out of the message, the ledger a
   assert.ok(!JSON.stringify(w.ledger).includes(secret), JSON.stringify(w.ledger));
   assert.ok(!JSON.stringify(w.rows).includes(secret), JSON.stringify(w.rows));
   assert.doesNotMatch(JSON.stringify(w.rows), SAID);
+});
+
+// The sentence rests only on words the app shows as one text. A field's `name: value` line and the label QaReN
+// joins from a header's texts are QaReN's own wording, and a text field gives no sentence at all.
+const field = (extra: Partial<NativeNode>, label?: string): Screen =>
+  phone([list, node('TextField', label, LOW, extra)]);
+
+// An Android header with no label of its own: QaReN names it from its texts, joined by a comma.
+function header(): Screen {
+  const at = { x: 0, y: 0, width: 402, height: 874 };
+  const text = (label: string, x: number) =>
+    node('android.widget.TextView', label, { ...LOW, x, width: 100 }, { depth: 3, parentIndex: 2 });
+  const nodes = [
+    node('Application', undefined, at, { depth: 0, parentIndex: undefined }),
+    node('Window', undefined, at, { depth: 1, parentIndex: 0 }),
+    node('android.view.ViewGroup', '', LOW, { heading: true }),
+    text('Search tasks', 21),
+    text('feed', 130),
+  ].map((n, index) => ({ ...n, index, ref: `@${index}` }));
+  const screen = join(nodes, [], 'app', undefined, undefined, {
+    source: 'android-a11y-live',
+    pointScale: 1,
+    nodes: nodes.map((_, i) => ({
+      status: 'observed',
+      labelSource: i === 2 ? 'descendant' : 'direct',
+    })),
+  });
+  screen.coverage = { native: 'complete', react: 'complete' };
+  screen.appProcessIdentifier = 41;
+  screen.noAlertOpen = true;
+  screen.keyboardVisible = false;
+  return screen;
+}
+
+for (const [name, words, screen] of [
+  ['a labelled field holding just the words', 'Berlin', field({ value: 'Berlin' }, 'City')],
+  ['a field label', 'Cit', field({ value: 'Berlin' }, 'City')],
+  ['a field testID', 'kb-input', field({ value: 'Berlin', identifier: 'qa-kb-input-1' })],
+  ['the name QaReN gives an unnamed field', 'inpu', field({ value: 'Berlin' })],
+  ['a part of a field value', 'Berlin', field({ value: 'Berlin Mitte' }, 'City')],
+  ['a part of an empty field label', 'Cit', field({}, 'City')],
+  ['the join of a header’s texts', 'tasks, feed', header()],
+] as const)
+  test(`no sentence from ${name}`, async () => {
+    const w = await walk({
+      plan: `1. Tap "save"\n2. Wait for "${words}" to appear`,
+      after: () => screen,
+    });
+    assert.equal(w.ledger.verdict, 'FAIL', JSON.stringify(w.ledger));
+    assert.doesNotMatch(JSON.stringify(w.ledger), SAID);
+  });
+
+test('a longer text beside a field holding the same words still says so', async () => {
+  const w = await walk({
+    after: () =>
+      phone([
+        list,
+        node('TextField', 'City', LOW, { value: WORDS }),
+        node('StaticText', WORDS, save.rect!),
+      ]),
+  });
+  assert.match(w.failure.seen, SAID);
 });

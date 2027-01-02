@@ -411,6 +411,7 @@ import {
   type MediaLatch,
   concealsScreen,
   INPUT_SCREEN_TEXT_WITHHELD,
+  isPossibleInput,
   isPrivateInput,
   privateInputCause,
   MASK,
@@ -4403,8 +4404,13 @@ async function walkBlockScoped(
       (screen.paintedText ?? screen.visibleText).includes(quoted) ||
       screen.labelText?.includes(quoted) === true ||
       screen.elements.some((element) => element.label === quoted);
+    // Only one text the app shows counts: a field's line and a label joined from several texts are QaReN's wording.
+    const shown = literalCarriers(screen, quoted).some(
+      (e) => !isPossibleInput(e) && e.semantic?.nativePresence?.labelSource !== 'descendant',
+    );
     if (
       whole ||
+      !shown ||
       literalEvidence(screen, quoted, 'contains').verdict !== 'pass' ||
       screen.unresolvedText?.includes(quoted)
     )

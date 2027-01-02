@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { runPlan } from '../../../dist/qa/walker.js';
-import { devErrorOverlay, frontFromSurface } from '../../../dist/qa/screen.js';
+import { devErrorOverlay, frontFromSurface, join } from '../../../dist/qa/screen.js';
 import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
 import { nativeDevOverlayObservation } from '../../../dist/qa/capture.js';
 import { DEV_ERROR_DISMISSALS } from '../../../dist/qa/walker.js';
@@ -390,7 +390,12 @@ test('a RedBox at 14s cannot restart a 15s wait and accept a target at 20s', asy
 // held makes no claim of it false.
 test('a Wait says a read showed its words inside a longer text, whatever the read after Dismiss held', async () => {
   const f = app(overlay());
-  const longer = screen([element('@settings', 'Settings updated')]);
+  // Joined from native nodes: only a joined read says which elements give the screen its text.
+  const longer = join(
+    tree([{ type: 'StaticText', label: 'Settings updated', rect: rect(16, 120, 220, 24) }]),
+    [],
+  );
+  longer.coverage = { native: 'complete', react: 'complete' };
   let dismissed = false;
   const afterDismiss: Screen[] = [];
   let clock = 0;
